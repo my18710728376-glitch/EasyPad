@@ -12,6 +12,8 @@
 #include <utility>
 #include <vector>
 
+#include <commdlg.h>
+
 #include "Scintilla.h"
 
 #include "core/DocumentIO.h"
@@ -19,6 +21,8 @@
 #include "core/MarkdownPreview.h"
 #include "core/TextUtils.h"
 #include "core/YamlService.h"
+
+#include "UiDialogs.h"
 
 #undef min
 #undef max
@@ -76,6 +80,94 @@ namespace easypad
                 static_cast<uint8_t>((rgb >> 16) & 0xFF));
         }
 
+        /** @brief 以 0xRRGGBB 形式声明设计规范色值，避免与 Scintilla 的 BGR 编码混淆。 */
+        ZufyUI::Color FromHex(int rrggbb, float alpha = 1.0f)
+        {
+            return ZufyUI::Color::FromArgb(
+                static_cast<uint8_t>(std::lround(alpha * 255.0f)),
+                static_cast<uint8_t>((rrggbb >> 16) & 0xFF),
+                static_cast<uint8_t>((rrggbb >> 8) & 0xFF),
+                static_cast<uint8_t>(rrggbb & 0xFF));
+        }
+
+        /** @brief 换行匹配：把查询中的字面量 \n 转为实际换行符。 */
+        std::string ExpandSearchQuery(const std::string& query, bool newlineMode)
+        {
+            if (!newlineMode)
+            {
+                return query;
+            }
+            std::string expanded;
+            expanded.reserve(query.size());
+            for (std::size_t i = 0; i < query.size(); ++i)
+            {
+                if (query[i] == '\\' && i + 1 < query.size() && query[i + 1] == 'n')
+                {
+                    expanded.push_back('\n');
+                    ++i;
+                }
+                else
+                {
+                    expanded.push_back(query[i]);
+                }
+            }
+            return expanded;
+        }
+
+        std::string AsciiLower(std::string value)
+        {
+            for (char& ch : value)
+            {
+                if (ch >= 'A' && ch <= 'Z')
+                {
+                    ch = static_cast<char>(ch - 'A' + 'a');
+                }
+            }
+            return value;
+        }
+
+        std::vector<std::pair<std::size_t, std::size_t>> FindMatchesInText(
+            const std::string& text, const std::string& query, bool matchCase)
+        {
+            std::vector<std::pair<std::size_t, std::size_t>> matches;
+            if (query.empty())
+            {
+                return matches;
+            }
+            const std::string haystack = matchCase ? text : AsciiLower(text);
+            const std::string needle = matchCase ? query : AsciiLower(query);
+            std::size_t position = 0;
+            while ((position = haystack.find(needle, position)) != std::string::npos)
+            {
+                matches.emplace_back(position, position + needle.size());
+                position += needle.size();
+            }
+            return matches;
+        }
+
+        std::string ReplaceAllInText(const std::string& text, const std::string& query,
+            const std::string& replacement, bool matchCase)
+        {
+            const auto matches = FindMatchesInText(text, query, matchCase);
+            if (matches.empty())
+            {
+                return text;
+            }
+            std::string result = text;
+            for (std::size_t index = matches.size(); index-- > 0;)
+            {
+                result.replace(matches[index].first,
+                    matches[index].second - matches[index].first, replacement);
+            }
+            return result;
+        }
+
+        /** @brief 纯文本与 Markdown 共用列表、加粗与预览能力。 */
+        bool SupportsMarkdownEditing(TextLanguage language)
+        {
+            return language == TextLanguage::MARKDOWN || language == TextLanguage::PLAIN_TEXT;
+        }
+
         COLORREF ToColorRef(const ZufyUI::Color& color)
         {
             return RGB(
@@ -84,59 +176,132 @@ namespace easypad
                 static_cast<int>(std::lround(color.b * 255.0f)));
         }
 
-        /** @brief 依据编辑器配色生成配套的界面主题，保证外壳与编辑区色调一致。 */
-        ZufyUI::Theme BuildChromeTheme(EditorThemeId themeId)
+        /** @brief 主题 JSON 的导入/导出文件选择框。 */
+        std::wstring BrowseThemeFile(HWND owner, bool save)
         {
-            if (themeId == EditorThemeId::LIGHT)
-            {
-                return ZufyUI::Theme::Light();
-            }
-            if (themeId == EditorThemeId::DARK)
-            {
-                return ZufyUI::Theme::Dark();
-            }
+            wchar_t file[1024] = {};
+            OPENFILENAMEW dialog = {};
+            dialog.lStructSize = sizeof(dialog);
+            dialog.hwndOwner = owner;
+            dialog.lpstrFilter = L"EasyPad 主题 (*.json)\0*.json\0所有文件 (*.*)\0*.*\0\0";
+            dialog.lpstrFile = file;
+            dialog.nMaxFile = 1024;
+            dialog.lpstrDefExt = L"json";
+            dialog.Flags = OFN_PATHMUSTEXIST | (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
+            const BOOL ok = save ? GetSaveFileNameW(&dialog) : GetOpenFileNameW(&dialog);
+            return ok ? std::wstring(file) : std::wstring();
+        }
 
-            const EditorPalette& palette = GetEditorPalette(themeId);
-            ZufyUI::Theme theme = palette.isDark ? ZufyUI::Theme::Dark() : ZufyUI::Theme::Light();
-            theme.isDark = palette.isDark;
-            theme.name = GetEditorThemeName(themeId);
+        /** @brief 由 JSON 主题配置构建 ZufyUI 外壳主题。 */
+        ZufyUI::Theme BuildChromeTheme(const ThemeConfig& config)
+        {
+            ZufyUI::Theme theme = config.dark ? ZufyUI::Theme::Dark() : ZufyUI::Theme::Light();
+            theme.isDark = config.dark;
+            theme.name = text::utf8ToWide(config.name);
+            theme.cornerRadius = 12.0f;
 
-            const int background = palette.background;
-            const int foreground = palette.foreground;
-            const int toward = palette.isDark ? 0xFFFFFF : 0x000000;
-            const int surfaceAlt = MixRgb(background, toward, palette.isDark ? 0.09f : 0.045f);
-            const int surfaceRaised = MixRgb(background, toward, palette.isDark ? 0.055f : 0.02f);
-            const int controlHover = MixRgb(background, toward, palette.isDark ? 0.15f : 0.08f);
-            const int controlPressed = MixRgb(background, toward, palette.isDark ? 0.22f : 0.13f);
-            const int accent = palette.link;
+            const uint32_t toward = config.dark ? 0xFFFFFF : 0x000000;
+            const uint32_t hover = MixThemeColor(config.surfaceAlt, toward, config.dark ? 0.10f : 0.05f);
+            const uint32_t pressed = MixThemeColor(config.surfaceAlt, toward, config.dark ? 0.18f : 0.10f);
+            const uint32_t disabled = MixThemeColor(config.surfaceAlt, config.background, 0.45f);
+            const uint32_t accentHover = MixThemeColor(config.accent, config.dark ? 0xFFFFFF : 0x000000,
+                config.dark ? 0.18f : 0.12f);
+            const uint32_t accentPressed = MixThemeColor(config.accent, 0x000000, 0.16f);
 
-            theme.Set(ZufyUI::ThemeRole::Text, FromRgb(foreground));
-            theme.Set(ZufyUI::ThemeRole::TextSecondary, FromRgb(MixRgb(foreground, background, 0.35f)));
-            theme.Set(ZufyUI::ThemeRole::TextDisabled, FromRgb(MixRgb(foreground, background, 0.55f)));
-            theme.Set(ZufyUI::ThemeRole::TextOnAccent, ZufyUI::Color::FromArgb(255, 255, 255, 255));
-            theme.Set(ZufyUI::ThemeRole::Surface, FromRgb(background));
-            theme.Set(ZufyUI::ThemeRole::SurfaceAlt, FromRgb(surfaceAlt));
-            theme.Set(ZufyUI::ThemeRole::SurfaceRaised, FromRgb(surfaceRaised));
-            theme.Set(ZufyUI::ThemeRole::Backdrop, FromRgb(background));
-            theme.Set(ZufyUI::ThemeRole::Control, FromRgb(surfaceAlt));
-            theme.Set(ZufyUI::ThemeRole::ControlHover, FromRgb(controlHover));
-            theme.Set(ZufyUI::ThemeRole::ControlPressed, FromRgb(controlPressed));
-            theme.Set(ZufyUI::ThemeRole::ControlDisabled, FromRgb(MixRgb(background, toward, 0.025f)));
-            theme.Set(ZufyUI::ThemeRole::Accent, FromRgb(accent));
-            theme.Set(ZufyUI::ThemeRole::AccentHover, FromRgb(MixRgb(accent, 0xFFFFFF, 0.14f)));
-            theme.Set(ZufyUI::ThemeRole::AccentPressed, FromRgb(MixRgb(accent, 0x000000, 0.14f)));
-            theme.Set(ZufyUI::ThemeRole::Border, FromRgb(MixRgb(background, foreground, palette.isDark ? 0.30f : 0.32f)));
-            theme.Set(ZufyUI::ThemeRole::Divider, FromRgb(MixRgb(background, foreground, palette.isDark ? 0.17f : 0.18f)));
-            theme.Set(ZufyUI::ThemeRole::FocusRing, FromRgb(accent));
-            theme.Set(ZufyUI::ThemeRole::Selection, FromRgb(palette.selection));
+            theme.Set(ZufyUI::ThemeRole::Text, UiColor(config.text));
+            theme.Set(ZufyUI::ThemeRole::TextSecondary, UiColor(config.textSecondary));
+            theme.Set(ZufyUI::ThemeRole::TextDisabled,
+                UiColor(MixThemeColor(config.text, config.background, 0.55f)));
+            theme.Set(ZufyUI::ThemeRole::TextOnAccent, UiColor(0xFFFFFF));
+            theme.Set(ZufyUI::ThemeRole::Surface, UiColor(config.surface));
+            theme.Set(ZufyUI::ThemeRole::SurfaceAlt, UiColor(config.surfaceAlt));
+            theme.Set(ZufyUI::ThemeRole::SurfaceRaised, UiColor(config.surface));
+            theme.Set(ZufyUI::ThemeRole::Backdrop, UiColor(config.background));
+            theme.Set(ZufyUI::ThemeRole::Overlay, UiColor(config.text, 0.12f));
+            theme.Set(ZufyUI::ThemeRole::Control, UiColor(config.surfaceAlt));
+            theme.Set(ZufyUI::ThemeRole::ControlHover, UiColor(hover));
+            theme.Set(ZufyUI::ThemeRole::ControlPressed, UiColor(pressed));
+            theme.Set(ZufyUI::ThemeRole::ControlDisabled, UiColor(disabled));
+            theme.Set(ZufyUI::ThemeRole::Accent, UiColor(config.accent));
+            theme.Set(ZufyUI::ThemeRole::AccentHover, UiColor(accentHover));
+            theme.Set(ZufyUI::ThemeRole::AccentPressed, UiColor(accentPressed));
+            theme.Set(ZufyUI::ThemeRole::Border, UiColor(config.border));
+            theme.Set(ZufyUI::ThemeRole::Divider, UiColor(config.divider));
+            theme.Set(ZufyUI::ThemeRole::FocusRing, UiColor(config.accent));
+            theme.Set(ZufyUI::ThemeRole::Selection, UiColor(config.selection));
             theme.Set(ZufyUI::ThemeRole::ScrollTrack,
-                WithAlpha(FromRgb(MixRgb(background, foreground, 0.18f)), 0.35f));
+                UiColor(MixThemeColor(config.background, config.text, 0.18f), 0.30f));
             theme.Set(ZufyUI::ThemeRole::ScrollThumb,
-                WithAlpha(FromRgb(MixRgb(background, foreground, 0.42f)), 0.75f));
+                UiColor(MixThemeColor(config.background, config.text, 0.42f), 0.70f));
             theme.Set(ZufyUI::ThemeRole::ScrollThumbHover,
-                WithAlpha(FromRgb(MixRgb(background, foreground, 0.62f)), 0.95f));
-            theme.Set(ZufyUI::ThemeRole::Info, FromRgb(accent));
+                UiColor(MixThemeColor(config.background, config.text, 0.62f), 0.90f));
+            theme.Set(ZufyUI::ThemeRole::Danger, UiColor(config.danger));
+            theme.Set(ZufyUI::ThemeRole::Warning, UiColor(config.warning));
+            theme.Set(ZufyUI::ThemeRole::Success, UiColor(config.success));
+            theme.Set(ZufyUI::ThemeRole::Info, UiColor(config.info));
+            theme.Set(ZufyUI::ThemeRole::Shadow, UiColor(config.shadow, config.dark ? 0.45f : 0.16f));
             return theme;
+        }
+
+        /** @brief 由主题配置生成 Scintilla 调色板（COLORREF 为 BGR 字节序）。 */
+        EditorPalette BuildEditorPalette(const ThemeConfig& config)
+        {
+            auto bgr = [](uint32_t rgb)
+            {
+                return static_cast<int>(((rgb & 0xFF) << 16) | (rgb & 0xFF00)
+                    | ((rgb >> 16) & 0xFF));
+            };
+            EditorPalette palette;
+            palette.isDark = config.dark;
+            palette.background = bgr(config.editorBackground);
+            palette.foreground = bgr(config.editorText);
+            palette.gutterBackground = bgr(config.gutterBackground);
+            palette.gutterForeground = bgr(config.gutterForeground);
+            palette.caret = bgr(config.caret);
+            palette.currentLine = bgr(config.currentLine);
+            palette.selection = bgr(config.selection);
+            palette.comment = bgr(config.syntax.comment);
+            palette.keyword = bgr(config.syntax.keyword);
+            palette.property = bgr(config.syntax.property);
+            palette.string = bgr(config.syntax.string);
+            palette.number = bgr(config.syntax.number);
+            palette.op = bgr(config.syntax.op);
+            palette.error = bgr(config.syntax.error);
+            palette.link = bgr(config.syntax.link);
+            palette.heading = bgr(config.syntax.heading);
+            palette.code = bgr(config.syntax.code);
+            palette.marker = bgr(config.syntax.marker);
+            palette.whitespace = bgr(config.syntax.whitespace);
+            return palette;
+        }
+
+        UiPalette BuildUiPalette(const ThemeConfig& config)
+        {
+            const uint32_t toward = config.dark ? 0xFFFFFF : 0x000000;
+            UiPalette palette;
+            palette.dark = config.dark;
+            palette.accent = UiColor(config.accent);
+            palette.accentHover = UiColor(MixThemeColor(config.accent, config.dark ? 0xFFFFFF : 0x000000,
+                config.dark ? 0.18f : 0.12f));
+            palette.accentPressed = UiColor(MixThemeColor(config.accent, 0x000000, 0.16f));
+            palette.text = UiColor(config.text);
+            palette.textSecondary = UiColor(config.textSecondary);
+            palette.textDisabled = UiColor(MixThemeColor(config.text, config.background, 0.55f));
+            palette.surface = UiColor(config.surface);
+            palette.surfaceAlt = UiColor(config.surfaceAlt);
+            palette.background = UiColor(config.background);
+            palette.border = UiColor(config.border);
+            palette.divider = UiColor(config.divider);
+            palette.danger = UiColor(config.danger);
+            palette.warning = UiColor(config.warning);
+            palette.success = UiColor(config.success);
+            palette.shadow = UiColor(config.shadow, config.dark ? 0.45f : 0.16f);
+            palette.accentValue = config.accent;
+            palette.surfaceValue = config.surface;
+            palette.backgroundValue = config.background;
+            palette.warningValue = config.warning;
+            (void)toward;
+            return palette;
         }
 
         std::wstring Utf8ToWide(const std::string& text)
@@ -404,16 +569,66 @@ namespace easypad
             return false;
         }
 
+        // 跟随系统明暗：系统个性化设置变化时立即重解析并应用主题
+        window_.messageHandler = [this](UINT message, WPARAM wParam, LPARAM lParam,
+            LRESULT* result) -> bool
+        {
+            (void)wParam;
+            (void)result;
+            if (message == WM_SETTINGCHANGE && lParam != 0
+                && std::wcscmp(reinterpret_cast<const wchar_t*>(lParam),
+                    L"ImmersiveColorSet") == 0
+                && themeSystem_.FollowSystem())
+            {
+                themeSystem_.SetActiveId(themeSystem_.SystemDefaultId(), false);
+                ApplyThemeConfig(themeSystem_.Resolved());
+            }
+            return false;
+        };
+
         window_.SetMinSize(900, 600);
+
+        // 全局快捷键：无论焦点在编辑器、预览还是面板，均响应保存 / 全选 / 查找
+        window_.AddKeyHandler([this](int vk) -> bool
+        {
+            const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+            if (!ctrl || alt)
+            {
+                return false;
+            }
+            if (vk == 'S')
+            {
+                SaveActiveDocument(false);
+                return true;
+            }
+            if (vk == 'A')
+            {
+                if (editor_)
+                {
+                    editor_->SelectAll();
+                }
+                return true;
+            }
+            if (vk == 'F' || vk == 'H')
+            {
+                ShowFindReplace();
+                return true;
+            }
+            return false;
+        });
 
         titleBar_ = std::make_shared<ZufyUI::DefaultTitleBar>();
         viewModeToggle_ = std::make_shared<ViewModeToggle>();
         titleBar_->AddCustomButton(viewModeToggle_);
-        viewModeToggle_->SetButtonWidth(96.0f);
+        viewModeToggle_->SetButtonWidth(112.0f);
         viewModeToggle_->Connect(viewModeToggle_->Clicked, [this]() { ToggleEditorPreview(); });
         window_.SetCustomTitleBar(titleBar_);
 
-        ZufyUI::ThemeManager::SetAppTheme(BuildChromeTheme(editorTheme_));
+        themeSystem_.Load();
+        const ThemeConfig startupTheme = themeSystem_.Resolved();
+        ZufyUI::ThemeManager::SetAppTheme(BuildChromeTheme(startupTheme));
+        SetUiPalette(BuildUiPalette(startupTheme));
         window_.SetBorderColor(ToColorRef(
             ZufyUI::ThemeManager::AppTheme().Get(ZufyUI::ThemeRole::Border)));
         ApplyWindowBackdrop();
@@ -457,7 +672,7 @@ namespace easypad
             return false;
         }
         editor_->SetWrap(wrap_);
-        editor_->ApplyTheme(editorTheme_);
+        editor_->ApplyPalette(BuildEditorPalette(startupTheme));
         editor_->SetWhitespaceVisible(showWhitespace_);
 
         BuildWorkspace();
@@ -499,6 +714,8 @@ namespace easypad
         editMenu->AddItem(L"复制              Ctrl+C", [this]() { if (editor_) editor_->Copy(); });
         editMenu->AddItem(L"粘贴              Ctrl+V", [this]() { if (editor_) editor_->Paste(); });
         editMenu->AddItem(L"全选              Ctrl+A", [this]() { if (editor_) editor_->SelectAll(); });
+        editMenu->AddSeparator();
+        editMenu->AddItem(L"查找与替换        Ctrl+F", [this]() { ShowFindReplace(); });
         menuBar_->AddMenu(L"编辑(E)", editMenu);
 
         auto formatMenu = std::make_shared<ZufyUI::Menu>();
@@ -542,18 +759,25 @@ namespace easypad
         menuBar_->AddMenu(L"视图(V)", viewMenu);
 
         auto settingsMenu = std::make_shared<ZufyUI::Menu>();
+        settingsMenu->AddItem(L"主题预览中心…", [this]() { OpenThemeCenter(); });
         auto themeMenu = std::make_shared<ZufyUI::Menu>();
-        for (EditorThemeId themeId : GetEditorThemeIds())
+        themeMenu_ = themeMenu;
         {
-            themeMenu->AddCheckItemImpl(GetEditorThemeName(themeId), themeId == editorTheme_,
-                [this, themeId](bool on)
-                {
-                    if (on)
+            const std::vector<ThemeConfig>& themes = themeSystem_.Themes();
+            for (int i = 0; i < static_cast<int>(themes.size()); ++i)
+            {
+                const std::string id = themes[i].id;
+                themeMenu->AddCheckItemImpl(Utf8ToWide(themes[i].name),
+                    themes[i].id == themeSystem_.ActiveId(),
+                    [this, id](bool on)
                     {
-                        ApplyEditorTheme(themeId);
-                    }
-                },
-                static_cast<int>(themeId), true);
+                        if (on)
+                        {
+                            ApplyThemeById(id, true);
+                        }
+                    },
+                    i, true);
+            }
         }
         ZufyUI::Menu* themeMenuRaw = themeMenu.get();
         themeMenu->onOpening = [this, themeMenuRaw](ZufyUI::Menu&)
@@ -562,30 +786,22 @@ namespace easypad
             {
                 return;
             }
+            const int activeIndex = themeSystem_.IndexOf(themeSystem_.ActiveId());
             for (const std::shared_ptr<ZufyUI::MenuItem>& item : themeMenuRaw->items)
             {
                 if (item && item->radio)
                 {
-                    item->checked = item->id == static_cast<int>(editorTheme_);
+                    item->checked = item->id == activeIndex;
                 }
             }
         };
-        settingsMenu->AddSubmenu(L"编辑器主题", themeMenu);
+        settingsMenu->AddSubmenu(L"主题", themeMenu);
         menuBar_->AddMenu(L"设置(S)", settingsMenu);
 
         auto helpMenu = std::make_shared<ZufyUI::Menu>();
+        helpMenu->AddItem(L"快捷键说明          Ctrl+/", [this]() { ShowShortcuts(); });
+        helpMenu->AddSeparator();
         helpMenu->AddItem(L"关于 EasyPad", [this]() { ShowAbout(); });
-        helpMenu->AddItem(L"快捷键说明", [this]()
-        {
-            ShowMessage(L"快捷键",
-                L"Ctrl+N 新建文本    Ctrl+Shift+N 新建 Markdown\n"
-                L"Ctrl+O 打开文件    Ctrl+S 保存    Ctrl+Shift+S 另存为\n"
-                L"Ctrl+W 关闭标签    Ctrl+Tab 切换标签\n"
-                L"Ctrl+Shift+F 格式化数据    Ctrl+Shift+K 校验数据\n"
-                L"Ctrl+Shift+V 切换 Markdown 视图    Alt+Z 自动换行\n"
-                L"Tab / Shift+Tab 缩进 / 反缩进    回车自动续写 Markdown 列表",
-                ZufyUI::MessageBox::Icon::Info);
-        });
         menuBar_->AddMenu(L"帮助(H)", helpMenu);
 
         window_.SetMenuBar(menuBar_);
@@ -595,40 +811,42 @@ namespace easypad
     {
         const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
         const ZufyUI::Color transparent = Transparent();
-        const ZufyUI::Color iconColor = theme.Get(ZufyUI::ThemeRole::TextSecondary);
 
         toolbar_ = std::make_shared<ZufyUI::RowBox>();
-        toolbar_->SetHeight(30.0f);
-        toolbar_->SetSpacing(3.0f);
+        toolbar_->SetHeight(34.0f);
+        toolbar_->SetSpacing(2.0f);
         toolbar_->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
 
         auto toolbarCard = std::make_shared<ZufyUI::Card>();
         toolbarCard_ = toolbarCard;
-        toolbarCard->SetHeight(44.0f);
-        toolbarCard->SetMargin(ZufyUI::Thickness(12, 8, 12, 6));
-        toolbarCard->SetPadding(6.0f);
-        toolbarCard->SetCornerRadius(8.0f);
-        toolbarCard->SetShadow(false);
+        toolbarCard->SetHeight(52.0f);
+        toolbarCard->SetMargin(ZufyUI::Thickness(12, 6, 12, 2));
+        toolbarCard->SetPadding(8.0f);
+        toolbarCard->SetCornerRadius(12.0f);
+        toolbarCard->SetShadow(true);
         toolbarCard->SetBackgroundColor(theme.Get(ZufyUI::ThemeRole::Surface));
         toolbarCard->SetBorderColor(theme.Get(ZufyUI::ThemeRole::Border));
         toolbarCard->SetContent(toolbar_);
 
-        auto addSpacer = [this](float width)
+        auto addDivider = [this, theme]()
         {
-            auto spacer = std::make_shared<ZufyUI::Label>(L"");
-            spacer->SetWidth(width);
-            spacer->SetHeight(1.0f);
-            toolbar_->AddChild(spacer);
+            auto divider = std::make_shared<ZufyUI::Label>(L"");
+            divider->SetWidth(1.0f);
+            divider->SetHeight(18.0f);
+            divider->SetMargin(ZufyUI::Thickness(7, 0, 7, 0));
+            divider->SetBackgroundColor(theme.Get(ZufyUI::ThemeRole::Divider));
+            divider->SetBackgroundCornerRadius(0.5f);
+            toolbar_->AddChild(divider);
         };
 
         auto makeIconButton = [this, transparent, theme](ZufyUI::Icon icon,
             const std::wstring& accessibleName, const std::wstring& tooltip, std::function<void()> action)
         {
             auto button = std::make_shared<ZufyUI::Button>(L"");
-            button->SetWidth(32.0f);
-            button->SetHeight(30.0f);
+            button->SetWidth(34.0f);
+            button->SetHeight(34.0f);
             button->SetPadding(0.0f);
-            button->SetCornerRadius(6.0f);
+            button->SetCornerRadius(9.0f);
             button->SetIcon(icon, 16.0f);
             button->SetIconColor(theme.Get(ZufyUI::ThemeRole::TextSecondary));
             button->SetTextColor(theme.Get(ZufyUI::ThemeRole::TextSecondary));
@@ -645,18 +863,17 @@ namespace easypad
             return button;
         };
 
-        constexpr auto iconFormat = static_cast<ZufyUI::Icon>(0xE943);       // Code
-        constexpr auto iconBulletList = static_cast<ZufyUI::Icon>(0xE8FD);   // BulletedList
-        constexpr auto iconTaskList = static_cast<ZufyUI::Icon>(0xE9D5);     // Checklist
+        constexpr auto iconCode = static_cast<ZufyUI::Icon>(0xE943);       // Code
+        constexpr auto iconBulletList = static_cast<ZufyUI::Icon>(0xE8FD); // BulletedList
 
         auto makeTextIconButton = [this, transparent, theme](const std::wstring& text,
             const std::wstring& accessibleName, const std::wstring& tooltip, std::function<void()> action)
         {
             auto button = std::make_shared<ZufyUI::Button>(text);
-            button->SetWidth(32.0f);
-            button->SetHeight(30.0f);
+            button->SetWidth(34.0f);
+            button->SetHeight(34.0f);
             button->SetPadding(0.0f);
-            button->SetCornerRadius(6.0f);
+            button->SetCornerRadius(9.0f);
             button->SetFont(MakeFont(13.0f, true));
             button->SetTextColor(theme.Get(ZufyUI::ThemeRole::TextSecondary));
             button->SetColors(transparent,
@@ -674,38 +891,61 @@ namespace easypad
 
         newTextButton_ = makeIconButton(ZufyUI::Icon::File, L"新建文本",
             L"新建普通文本（Ctrl+N）", [this]() { NewDocument(TextLanguage::PLAIN_TEXT); });
-        newMarkdownButton_ = makeIconButton(ZufyUI::Icon::Edit, L"新建 Markdown",
-            L"新建 Markdown 文档（Ctrl+Shift+N）", [this]() { NewDocument(TextLanguage::MARKDOWN); });
         openButton_ = makeIconButton(ZufyUI::Icon::Open, L"打开",
             L"打开文本文件（Ctrl+O）", [this]() { OpenFilesDialog(); });
         saveButton_ = makeIconButton(ZufyUI::Icon::Save, L"保存",
             L"保存当前文档（Ctrl+S）", [this]() { SaveActiveDocument(false); });
 
-        addSpacer(10.0f);
+        addDivider();
         undoButton_ = makeIconButton(ZufyUI::Icon::Undo, L"撤销",
             L"撤销（Ctrl+Z）", [this]() { if (editor_) editor_->Undo(); });
         redoButton_ = makeIconButton(ZufyUI::Icon::Redo, L"重做",
             L"重做（Ctrl+Y）", [this]() { if (editor_) editor_->Redo(); });
-        addSpacer(10.0f);
+        addDivider();
 
-        formatButton_ = makeIconButton(iconFormat, L"格式化",
-            L"格式化 JSON / YAML（Ctrl+Shift+F）", [this]() { FormatActiveDocument(); });
-        validateButton_ = makeIconButton(ZufyUI::Icon::Check, L"校验",
-            L"校验 JSON / YAML（Ctrl+Shift+K）", [this]() { ValidateData(true, true, true); });
-        problemsButton_ = makeIconButton(ZufyUI::Icon::Warning, L"问题",
-            L"显示问题面板", [this]() { ToggleProblems(); });
+        headingButton_ = makeTextIconButton(L"H", L"标题", L"切换标题级别（# / ## / ###）",
+            [this]() { if (editor_) editor_->ToggleHeading(); });
+        headingButton_->SetFont(MakeFont(14.0f, true));
 
-        orderedButton_ = makeTextIconButton(L"1.", L"有序列表", L"切换有序列表",
-            [this]() { if (editor_) editor_->ApplyListCommand(MarkdownListKind::ORDERED); });
+        boldButton_ = makeTextIconButton(L"B", L"加粗", L"加粗（Ctrl+B）",
+            [this]() { if (editor_) editor_->ToggleInlineWrap("**", "**"); });
+
+        italicButton_ = makeTextIconButton(L"I", L"斜体", L"斜体（Ctrl+I）",
+            [this]() { if (editor_) editor_->ToggleInlineWrap("*", "*"); });
+        italicButton_->SetFont(MakeFont(13.5f, true, true));
+
+        linkButton_ = makeIconButton(ZufyUI::Icon::Link, L"链接", L"插入链接（Ctrl+K）",
+            [this]() { if (editor_) editor_->InsertLink(); });
+
         bulletButton_ = makeIconButton(iconBulletList, L"无序列表", L"切换无序列表",
             [this]() { if (editor_) editor_->ApplyListCommand(MarkdownListKind::BULLET); });
-        taskButton_ = makeIconButton(iconTaskList, L"任务列表", L"切换任务列表",
+        orderedButton_ = makeTextIconButton(L"1.", L"有序列表", L"切换有序列表",
+            [this]() { if (editor_) editor_->ApplyListCommand(MarkdownListKind::ORDERED); });
+        taskButton_ = makeIconButton(static_cast<ZufyUI::Icon>(0xE9D5), L"任务列表",
+            L"切换任务列表",
             [this]() { if (editor_) editor_->ApplyListCommand(MarkdownListKind::TASK); });
-        addSpacer(6.0f);
-        indentButton_ = makeIconButton(ZufyUI::Icon::Forward, L"增加缩进", L"增加列表缩进",
-            [this]() { if (editor_) editor_->IndentSelection(true); });
-        outdentButton_ = makeIconButton(ZufyUI::Icon::Back, L"减少缩进", L"减少列表缩进",
-            [this]() { if (editor_) editor_->IndentSelection(false); });
+        quoteButton_ = makeTextIconButton(L"\u275D", L"引用", L"切换引用块",
+            [this]() { if (editor_) editor_->ToggleBlockQuote(); });
+        codeButton_ = makeIconButton(iconCode, L"代码", L"行内代码",
+            [this]() { if (editor_) editor_->ToggleInlineWrap("`", "`"); });
+
+        formatButton_ = makeTextIconButton(L"格式化", L"格式化", L"格式化 JSON / YAML（Ctrl+Shift+F）",
+            [this]() { FormatActiveDocument(); });
+        formatButton_->SetWidth(58.0f);
+        formatButton_->SetFont(MakeFont(11.5f));
+
+        validateButton_ = makeTextIconButton(L"校验", L"校验", L"校验 JSON / YAML（Ctrl+Shift+K）",
+            [this]() { ValidateData(true, true, true); });
+        validateButton_->SetWidth(48.0f);
+        validateButton_->SetFont(MakeFont(11.5f));
+
+        auto stretch = std::make_shared<ZufyUI::Label>(L"");
+        stretch->SetHeight(1.0f);
+        stretch->SetHorizontalStretchWeight(1.0f);
+        toolbar_->AddChild(stretch);
+
+        settingsButton_ = makeIconButton(ZufyUI::Icon::Settings, L"设置",
+            L"打开主题预览中心", [this]() { OpenThemeCenter(); });
 
         root_->AddChild(toolbarCard);
     }
@@ -718,8 +958,8 @@ namespace easypad
         tabBar_->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
 
         tabScroll_ = std::make_shared<ZufyUI::ScrollViewer>();
-        tabScroll_->SetHeight(36.0f);
-        tabScroll_->SetMargin(ZufyUI::Thickness(12, 0, 12, 6));
+        tabScroll_->SetHeight(38.0f);
+        tabScroll_->SetMargin(ZufyUI::Thickness(12, 4, 12, 4));
         tabScroll_->SetHorizontalScrollEnabled(true);
         tabScroll_->SetVerticalScrollEnabled(false);
         tabScroll_->SetVerticalScrollBarVisibility(ZufyUI::ScrollViewer::ScrollBarVisibility::Hidden);
@@ -742,8 +982,8 @@ namespace easypad
 
         editorPane_ = std::make_shared<ZufyUI::Card>();
         editorPane_->SetPadding(0.0f);
-        editorPane_->SetCornerRadius(0.0f);
-        editorPane_->SetShadow(false);
+        editorPane_->SetCornerRadius(12.0f);
+        editorPane_->SetShadow(true);
         editorPane_->SetBackgroundColor(theme.Get(ZufyUI::ThemeRole::Surface));
         editorPane_->SetBorderColor(theme.Get(ZufyUI::ThemeRole::Border));
         editorPane_->SetFillWidth(true);
@@ -758,47 +998,26 @@ namespace easypad
         previewCard_->SetFillWidth(true);
         previewCard_->SetFillHeight(true);
         previewCard_->SetHorizontalStretchWeight(1.45f);
-        previewCard_->SetPadding(10.0f);
-        previewCard_->SetCornerRadius(10.0f);
-        previewCard_->SetShadow(false);
-        previewCard_->SetBackgroundColor(theme.Get(ZufyUI::ThemeRole::SurfaceRaised));
+        previewCard_->SetPadding(18.0f);
+        previewCard_->SetCornerRadius(12.0f);
+        previewCard_->SetShadow(true);
+        previewCard_->SetBackgroundColor(theme.Get(ZufyUI::ThemeRole::Surface));
         previewCard_->SetBorderColor(theme.Get(ZufyUI::ThemeRole::Border));
 
-        auto previewColumn = std::make_shared<ZufyUI::ColumnBox>();
-        previewColumn->SetSpacing(6.0f);
-
-        auto headerRow = std::make_shared<ZufyUI::RowBox>();
-        headerRow->SetHeight(24.0f);
-        headerRow->SetSpacing(8.0f);
-        headerRow->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
-        previewTitle_ = std::make_shared<ZufyUI::Label>(L"Markdown 预览");
-        previewTitle_->SetFont(MakeFont(12.5f, true));
-        previewTitle_->SetTextColor(theme.Get(ZufyUI::ThemeRole::Text));
-        previewTitle_->SetFillWidth(true);
-        headerRow->AddChild(previewTitle_);
-        auto liveLabel = std::make_shared<ZufyUI::Label>(L"实时同步");
-        liveLabel->SetFont(MakeFont(11.0f));
-        liveLabel->SetTextColor(theme.Get(ZufyUI::ThemeRole::TextSecondary));
-        previewLiveLabel_ = liveLabel;
-        headerRow->AddChild(liveLabel);
-        previewColumn->AddChild(headerRow);
-
         previewEdit_ = std::make_shared<ZufyUI::TextEdit>();
-        previewEdit_->SetBaseFont(MakeFont(15.0f));
+        previewEdit_->SetBaseFont(MakeFont(14.5f));
         previewEdit_->SetWrapMode(ZufyUI::TextEdit::WrapMode::WidgetWidth);
         previewEdit_->SetShowLineNumbers(false);
         previewEdit_->SetShowCurrentLine(false);
         previewEdit_->SetBackgroundColor(theme.Get(ZufyUI::ThemeRole::Surface));
         previewEdit_->SetTextColor(theme.Get(ZufyUI::ThemeRole::Text));
         previewEdit_->SetSelectionColor(theme.Get(ZufyUI::ThemeRole::Selection));
-        previewEdit_->SetBorderColor(theme.Get(ZufyUI::ThemeRole::Border));
-        previewEdit_->SetCornerRadius(6.0f);
+        previewEdit_->SetBorderColor(theme.Get(ZufyUI::ThemeRole::Surface));
+        previewEdit_->SetCornerRadius(0.0f);
         previewEdit_->SetFillWidth(true);
         previewEdit_->SetFillHeight(true);
         previewEdit_->SetVerticalStretchWeight(1.0f);
-        previewColumn->AddChild(previewEdit_);
-
-        previewCard_->SetContent(previewColumn);
+        previewCard_->SetContent(previewEdit_);
         workspace_->AddChild(previewCard_);
 
         root_->AddChild(workspace_);
@@ -858,19 +1077,82 @@ namespace easypad
     void App::BuildStatusBar()
     {
         const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
+        const ZufyUI::Color secondary = theme.Get(ZufyUI::ThemeRole::TextSecondary);
+        const ZufyUI::Color divider = theme.Get(ZufyUI::ThemeRole::Divider);
 
-        statusBar_ = std::make_shared<ZufyUI::StatusBar>();
-        statusCursorPanel_ = statusBar_->AddPanel(L"行 1, 列 1");
-        statusSelectionPanel_ = statusBar_->AddPanel(L"选区 0");
-        statusWordsPanel_ = statusBar_->AddPanel(L"字数 0");
-        statusLanguagePanel_ = statusBar_->AddPanel(L"纯文本");
-        statusEncodingPanel_ = statusBar_->AddPanel(L"UTF-8 · LF");
-        statusIssuesPanel_ = statusBar_->AddPanel(L"无问题", true);
-        statusBar_->SetFont(MakeFont(11.5f));
-        statusBar_->SetColors(theme.Get(ZufyUI::ThemeRole::SurfaceAlt),
-            theme.Get(ZufyUI::ThemeRole::Border),
-            theme.Get(ZufyUI::ThemeRole::TextSecondary));
-        window_.SetStatusBar(statusBar_);
+        statusCard_ = std::make_shared<ZufyUI::Card>();
+        statusCard_->SetHeight(32.0f);
+        statusCard_->SetPadding(0.0f);
+        statusCard_->SetMargin(ZufyUI::Thickness(0));
+        statusCard_->SetCornerRadius(0.0f);
+        statusCard_->SetShadow(false);
+        statusCard_->SetBackgroundColor(theme.Get(ZufyUI::ThemeRole::Surface));
+        statusCard_->SetBorderColor(divider);
+
+        auto row = std::make_shared<ZufyUI::RowBox>();
+        row->SetHeight(32.0f);
+        row->SetSpacing(0.0f);
+        row->SetMargin(ZufyUI::Thickness(14, 0, 14, 0));
+        row->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+
+        auto makeItem = [this, row, secondary](const std::wstring& text,
+            ZufyUI::Icon icon = ZufyUI::Icon::None) -> std::shared_ptr<ZufyUI::Label>
+        {
+            auto label = std::make_shared<ZufyUI::Label>(text);
+            label->SetFont(MakeFont(11.5f));
+            label->SetTextColor(secondary);
+            if (icon != ZufyUI::Icon::None)
+            {
+                label->SetIcon(icon, 12.5f);
+            }
+            label->SetMargin(ZufyUI::Thickness(0, 0, 14, 0));
+            row->AddChild(label);
+            return label;
+        };
+
+        auto addSeparator = [row, divider]()
+        {
+            auto separator = std::make_shared<ZufyUI::Label>(L"");
+            separator->SetWidth(1.0f);
+            separator->SetHeight(14.0f);
+            separator->SetMargin(ZufyUI::Thickness(0, 0, 14, 0));
+            separator->SetBackgroundColor(divider);
+            separator->SetBackgroundCornerRadius(0.5f);
+            row->AddChild(separator);
+        };
+
+        statusLanguageLabel_ = makeItem(L"纯文本", ZufyUI::Icon::File);
+        addSeparator();
+        statusEncodingLabel_ = makeItem(L"UTF-8");
+        addSeparator();
+        statusEolLabel_ = makeItem(L"CRLF");
+        addSeparator();
+        statusCursorLabel_ = makeItem(L"行 1, 列 1");
+        addSeparator();
+        statusWordsLabel_ = makeItem(L"字数: 0");
+        addSeparator();
+        statusSelectionLabel_ = makeItem(L"选中: 0");
+        statusIssuesLabel_ = makeItem(L"无问题");
+        statusIssuesLabel_->SetVisible(false);
+
+        auto stretch = std::make_shared<ZufyUI::Label>(L"");
+        stretch->SetHeight(1.0f);
+        stretch->SetHorizontalStretchWeight(1.0f);
+        row->AddChild(stretch);
+
+        statusSyncDot_ = std::make_shared<ZufyUI::Label>(L"\u25CF");
+        statusSyncDot_->SetFont(MakeFont(9.0f));
+        statusSyncDot_->SetTextColor(theme.Get(ZufyUI::ThemeRole::Success));
+        statusSyncDot_->SetMargin(ZufyUI::Thickness(0, 0, 7, 0));
+        row->AddChild(statusSyncDot_);
+
+        auto syncLabel = std::make_shared<ZufyUI::Label>(L"实时同步");
+        syncLabel->SetFont(MakeFont(11.5f));
+        syncLabel->SetTextColor(secondary);
+        row->AddChild(syncLabel);
+
+        statusCard_->SetContent(row);
+        root_->AddChild(statusCard_);
     }
 
     void App::AddWelcomeDocument()
@@ -884,21 +1166,22 @@ namespace easypad
         welcome.text =
             "# 欢迎使用 EasyPad\n"
             "\n"
-            "一个基于 **ZufyUI + C++20 + Scintilla** 的现代文本编辑器。左侧编辑，右侧实时预览。\n"
+            "一个基于 **ZufyUI + C++20 + Scintilla** 的现代文本编辑器。\n"
+            "左侧编辑，右侧实时预览。\n"
             "\n"
             "## 快速开始\n"
             "\n"
-            "- 使用工具栏新建普通文本或 Markdown 文档\n"
-            "- `Ctrl+O` 打开文件，`Ctrl+S` 保存，`Ctrl+W` 关闭标签\n"
-            "- JSON / YAML 文档支持格式化、语法高亮与错误定位\n"
+            "- 使用工具栏新建或打开文本或 **Markdown** 文档\n"
+            "- `Ctrl+O` 打开文件、`Ctrl+S` 保存、`Ctrl+N` 新建标签\n"
+            "- 支持 YAML 文档及完整格式化、快速预览与语法高亮\n"
             "\n"
             "## Markdown 列表\n"
             "\n"
             "1. 有序列表支持自动编号\n"
-            "2. 在列表行按回车会继续编号\n"
-            "   - 使用 Tab / Shift+Tab 调整层级\n"
-            "- [x] 任务列表已完成项\n"
-            "- [ ] 任务列表待办项\n"
+            "2. 在列表标记后自动缩进编号\n"
+            "   - 使用 `Tab` / `Shift+Tab` 调整层级\n"
+            "   - 以任务列表的形式展示\n"
+            "     - 任务项示例\n"
             "\n"
             "## 数据格式示例\n"
             "\n"
@@ -907,14 +1190,7 @@ namespace easypad
             "  \"name\": \"EasyPad\",\n"
             "  \"features\": [\"Markdown\", \"JSON\", \"YAML\"]\n"
             "}\n"
-            "```\n"
-            "\n"
-            "| 功能 | 入口 |\n"
-            "| --- | --- |\n"
-            "| 格式化数据 | 工具栏「格式化」 |\n"
-            "| 校验数据 | 工具栏「校验」 |\n"
-            "\n"
-            "> 提示：所有文档都在标签页中独立管理，关闭有未保存修改的标签时会提示保存。\n";
+            "```\n";
         welcome.dirty = false;
 
         documents_.push_back(std::move(welcome));
@@ -1115,11 +1391,11 @@ namespace easypad
         return true;
     }
 
-    void App::RequestCloseDocument(int index)
+    bool App::RequestCloseDocument(int index)
     {
         if (index < 0 || index >= static_cast<int>(documents_.size()))
         {
-            return;
+            return false;
         }
 
         const TextDocument& document = documents_[index];
@@ -1131,18 +1407,64 @@ namespace easypad
                 ZufyUI::FastButton::Yes | ZufyUI::FastButton::No | ZufyUI::FastButton::Cancel);
             if (ZufyUI::HasFlag(result, ZufyUI::FastButton::Cancel))
             {
-                return;
+                return false;
             }
             if (ZufyUI::HasFlag(result, ZufyUI::FastButton::Yes))
             {
                 if (!SaveDocument(index, false))
                 {
-                    return;
+                    return false;
                 }
             }
         }
 
         CloseDocument(index);
+        return true;
+    }
+
+    void App::CloseTabsToLeft(int index)
+    {
+        for (int i = index - 1; i >= 0; --i)
+        {
+            if (!RequestCloseDocument(i))
+            {
+                return;
+            }
+        }
+    }
+
+    void App::CloseTabsToRight(int index)
+    {
+        for (int i = static_cast<int>(documents_.size()) - 1; i > index; --i)
+        {
+            if (!RequestCloseDocument(i))
+            {
+                return;
+            }
+        }
+    }
+
+    void App::CloseOtherTabs(int index)
+    {
+        CloseTabsToRight(index);
+        CloseTabsToLeft(index);
+    }
+
+    void App::RenameTab(int index)
+    {
+        if (index < 0 || index >= static_cast<int>(documents_.size()))
+        {
+            return;
+        }
+        const std::wstring name = ShowRenameTabDialog(window_, documents_[index].name);
+        if (name.empty() || name == documents_[index].name)
+        {
+            return;
+        }
+        documents_[index].name = name;
+        RefreshTabStrip();
+        UpdateWindowTitle();
+        UpdateStatus();
     }
 
     void App::CloseDocument(int index)
@@ -1201,15 +1523,12 @@ namespace easypad
             return true;
         }
 
-        const ZufyUI::FastButton result = ShowMessage(L"退出 EasyPad",
-            L"有文档尚未保存，是否在退出前保存所有修改？",
-            ZufyUI::MessageBox::Icon::Question,
-            ZufyUI::FastButton::Yes | ZufyUI::FastButton::No | ZufyUI::FastButton::Cancel);
-        if (ZufyUI::HasFlag(result, ZufyUI::FastButton::Cancel))
+        const ExitChoice choice = ShowExitDialog(window_);
+        if (choice == ExitChoice::CANCEL)
         {
             return false;
         }
-        if (ZufyUI::HasFlag(result, ZufyUI::FastButton::No))
+        if (choice == ExitChoice::DISCARD)
         {
             allowClose_ = true;
             return true;
@@ -1288,7 +1607,7 @@ namespace easypad
             UpdateProblemsPanel();
         }
 
-        if (editor_ && !(document.language == TextLanguage::MARKDOWN && document.viewMode == 2))
+        if (editor_ && !(SupportsMarkdownEditing(document.language) && document.viewMode == 2))
         {
             editor_->FocusEditor();
         }
@@ -1345,7 +1664,7 @@ namespace easypad
 
             auto item = std::make_shared<ZufyUI::RowBox>();
             item->SetSpacing(0.0f);
-            item->SetHeight(30.0f);
+            item->SetHeight(32.0f);
             item->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
 
             std::wstring label = document.name;
@@ -1355,31 +1674,47 @@ namespace easypad
             }
 
             auto tabButton = std::make_shared<ZufyUI::Button>(label);
-            tabButton->SetHeight(30.0f);
-            tabButton->SetPadding(10.0f);
-            tabButton->SetCornerRadius(6.0f);
+            tabButton->SetHeight(32.0f);
+            tabButton->SetPadding(12.0f);
+            tabButton->SetCornerRadius(8.0f);
             tabButton->SetFont(MakeFont(12.0f, active));
             tabButton->SetHorizontalStretchWeight(0.0f);
             tabButton->SetToolTip(document.path.empty() ? document.name : document.path);
             if (active)
             {
-                tabButton->SetColors(WithAlpha(accent, 0.30f), WithAlpha(accent, 0.42f),
-                    WithAlpha(accent, 0.52f));
+                tabButton->SetColors(surface, surface, surface);
                 tabButton->SetTextColor(accent);
             }
             else
             {
-                tabButton->SetColors(surface, hover, pressed);
+                tabButton->SetColors(Transparent(), hover, pressed);
                 tabButton->SetTextColor(secondary);
             }
             tabButton->Connect(tabButton->Clicked, [this, i]() { ActivateDocument(i); });
+            const auto tabMenuFactory = [this, i]()
+            {
+                auto menu = std::make_shared<ZufyUI::Menu>();
+                menu->AddItem(L"关闭左侧所有标签", [this, i]() { CloseTabsToLeft(i); });
+                menu->AddItem(L"关闭右侧所有标签", [this, i]() { CloseTabsToRight(i); });
+                menu->AddItem(L"关闭其他所有标签", [this, i]() { CloseOtherTabs(i); });
+                menu->AddSeparator();
+                menu->AddItem(L"重命名标签…", [this, i]() { RenameTab(i); });
+                return menu;
+            };
+            tabButton->SetContextMenuFactory(tabMenuFactory);
+            // 按钮文字由内部 Label 命中，右键工厂需同时挂到该 Label 才能覆盖文字区域
+            if (const std::shared_ptr<ZufyUI::Label> tabLabel = tabButton->GetLabel())
+            {
+                tabLabel->SetContextMenuFactory(tabMenuFactory);
+            }
+            item->SetContextMenuFactory(tabMenuFactory);
             item->AddChild(tabButton);
 
             auto closeButton = std::make_shared<ZufyUI::Button>(L"\u00D7");
             closeButton->SetWidth(24.0f);
-            closeButton->SetHeight(30.0f);
+            closeButton->SetHeight(32.0f);
             closeButton->SetPadding(0.0f);
-            closeButton->SetCornerRadius(6.0f);
+            closeButton->SetCornerRadius(8.0f);
             closeButton->SetFont(MakeFont(12.0f));
             closeButton->SetHorizontalStretchWeight(0.0f);
             closeButton->SetTextColor(secondary);
@@ -1427,28 +1762,37 @@ namespace easypad
     void App::UpdateToolbarVisibility()
     {
         const TextDocument* document = ActiveDocument();
+        const bool isMarkdownLike = document != nullptr
+            && (document->language == TextLanguage::MARKDOWN
+                || document->language == TextLanguage::PLAIN_TEXT);
         const bool isData = document != nullptr
             && (document->language == TextLanguage::JSON || document->language == TextLanguage::YAML);
-        const bool isMarkdown = document != nullptr && document->language == TextLanguage::MARKDOWN;
 
-        if (!formatButton_)
+        const std::shared_ptr<ZufyUI::Button> markdownButtons[] = {
+            headingButton_, boldButton_, italicButton_, linkButton_,
+            orderedButton_, bulletButton_, taskButton_, quoteButton_, codeButton_
+        };
+        for (const std::shared_ptr<ZufyUI::Button>& button : markdownButtons)
         {
-            return;
+            if (button)
+            {
+                button->SetEnabled(isMarkdownLike);
+            }
         }
 
-        formatButton_->SetVisible(isData);
-        validateButton_->SetVisible(isData);
-        problemsButton_->SetVisible(isData);
-        orderedButton_->SetVisible(isMarkdown);
-        bulletButton_->SetVisible(isMarkdown);
-        taskButton_->SetVisible(isMarkdown);
-        indentButton_->SetVisible(isMarkdown);
-        outdentButton_->SetVisible(isMarkdown);
+        if (formatButton_)
+        {
+            formatButton_->SetVisible(isData);
+        }
+        if (validateButton_)
+        {
+            validateButton_->SetVisible(isData);
+        }
     }
 
     void App::UpdateStatus()
     {
-        if (!statusBar_)
+        if (!statusLanguageLabel_ || !statusCursorLabel_)
         {
             return;
         }
@@ -1456,25 +1800,26 @@ namespace easypad
         const TextDocument* document = ActiveDocument();
         if (document == nullptr || !editor_)
         {
-            statusBar_->SetPanelText(statusCursorPanel_, L"行 1, 列 1");
-            statusBar_->SetPanelText(statusSelectionPanel_, L"选区 0");
-            statusBar_->SetPanelText(statusWordsPanel_, L"字数 0");
-            statusBar_->SetPanelText(statusLanguagePanel_, L"纯文本");
-            statusBar_->SetPanelText(statusEncodingPanel_, L"UTF-8 · LF");
-            statusBar_->SetPanelText(statusIssuesPanel_, L"无问题");
+            statusLanguageLabel_->SetText(L"纯文本");
+            statusEncodingLabel_->SetText(L"UTF-8");
+            statusEolLabel_->SetText(L"CRLF");
+            statusCursorLabel_->SetText(L"行 1, 列 1");
+            statusWordsLabel_->SetText(L"字数: 0");
+            statusSelectionLabel_->SetText(L"选中: 0");
+            statusIssuesLabel_->SetVisible(false);
             return;
         }
 
         UpdateCursorStatus();
 
         const std::size_t words = text::countWords(document->text);
-        statusBar_->SetPanelText(statusWordsPanel_, L"字数 " + std::to_wstring(words));
-        statusBar_->SetPanelText(statusLanguagePanel_,
-            Utf8ToWide(text::languageDisplayName(document->language)));
-
-        std::wstring encoding = Utf8ToWide(encodingDisplayName(document->encoding));
-        encoding += document->eol == EolStyle::CRLF ? L" · CRLF" : L" · LF";
-        statusBar_->SetPanelText(statusEncodingPanel_, encoding);
+        statusWordsLabel_->SetText(L"字数: " + std::to_wstring(words));
+        statusLanguageLabel_->SetText(Utf8ToWide(text::languageDisplayName(document->language)));
+        statusLanguageLabel_->SetIcon(
+            document->language == TextLanguage::MARKDOWN ? ZufyUI::Icon::File : ZufyUI::Icon::Edit,
+            12.5f);
+        statusEncodingLabel_->SetText(Utf8ToWide(encodingDisplayName(document->encoding)));
+        statusEolLabel_->SetText(document->eol == EolStyle::CRLF ? L"CRLF" : L"LF");
 
         int errors = 0;
         int warnings = 0;
@@ -1489,37 +1834,44 @@ namespace easypad
                 ++warnings;
             }
         }
-        std::wstring issuesText;
-        if (errors > 0)
+
+        const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
+        if (errors > 0 || warnings > 0)
         {
-            issuesText = L"错误 " + std::to_wstring(errors);
-        }
-        if (warnings > 0)
-        {
-            if (!issuesText.empty())
+            std::wstring issuesText;
+            if (errors > 0)
             {
-                issuesText += L" · ";
+                issuesText = L"错误 " + std::to_wstring(errors);
             }
-            issuesText += L"警告 " + std::to_wstring(warnings);
+            if (warnings > 0)
+            {
+                if (!issuesText.empty())
+                {
+                    issuesText += L" · ";
+                }
+                issuesText += L"警告 " + std::to_wstring(warnings);
+            }
+            statusIssuesLabel_->SetText(issuesText);
+            statusIssuesLabel_->SetTextColor(errors > 0
+                ? theme.Get(ZufyUI::ThemeRole::Danger)
+                : theme.Get(ZufyUI::ThemeRole::Warning));
+            statusIssuesLabel_->SetVisible(true);
         }
-        if (issuesText.empty())
+        else
         {
-            issuesText = L"无问题";
+            statusIssuesLabel_->SetVisible(false);
         }
-        statusBar_->SetPanelText(statusIssuesPanel_, issuesText);
     }
 
     void App::UpdateCursorStatus()
     {
-        if (!statusBar_ || !editor_)
+        if (!statusCursorLabel_ || !statusSelectionLabel_ || !editor_)
         {
             return;
         }
-        statusBar_->SetPanelText(statusCursorPanel_,
-            L"行 " + std::to_wstring(editor_->GetCursorLine())
+        statusCursorLabel_->SetText(L"行 " + std::to_wstring(editor_->GetCursorLine())
             + L", 列 " + std::to_wstring(editor_->GetCursorColumn()));
-        statusBar_->SetPanelText(statusSelectionPanel_,
-            L"选区 " + std::to_wstring(editor_->GetSelectionCharCount()));
+        statusSelectionLabel_->SetText(L"选中: " + std::to_wstring(editor_->GetSelectionCharCount()));
     }
 
     void App::UpdateProblemsPanel()
@@ -1624,7 +1976,7 @@ namespace easypad
         document->caret = editor_->GetCursorPosition();
         UpdateStatus();
 
-        if (document->language == TextLanguage::MARKDOWN)
+        if (SupportsMarkdownEditing(document->language))
         {
             BuildPreview();
         }
@@ -1704,10 +2056,9 @@ namespace easypad
             {
                 JumpToFirstIssue();
                 const TextIssue& issue = document->issues.front();
-                ShowMessage(L"格式化失败",
-                    L"第 " + std::to_wstring(issue.start.line) + L" 行, 第 "
-                    + std::to_wstring(issue.start.column) + L" 列\n" + Utf8ToWide(issue.message),
-                    ZufyUI::MessageBox::Icon::Warning);
+                ShowFormatErrorDialog(window_, issue.start.line, issue.start.column,
+                    Utf8ToWide(issue.message),
+                    document->language == TextLanguage::JSON ? L"JSON" : L"YAML");
             }
             return;
         }
@@ -1756,7 +2107,7 @@ namespace easypad
     void App::CycleViewMode()
     {
         TextDocument* document = ActiveDocument();
-        if (document == nullptr || document->language != TextLanguage::MARKDOWN)
+        if (document == nullptr || !SupportsMarkdownEditing(document->language))
         {
             return;
         }
@@ -1766,7 +2117,7 @@ namespace easypad
     void App::SetViewMode(int mode)
     {
         TextDocument* document = ActiveDocument();
-        if (document == nullptr || document->language != TextLanguage::MARKDOWN)
+        if (document == nullptr || !SupportsMarkdownEditing(document->language))
         {
             return;
         }
@@ -1778,7 +2129,7 @@ namespace easypad
     void App::ApplyViewMode()
     {
         TextDocument* document = ActiveDocument();
-        const bool isMarkdown = document != nullptr && document->language == TextLanguage::MARKDOWN;
+        const bool isMarkdown = document != nullptr && SupportsMarkdownEditing(document->language);
         const int mode = isMarkdown ? document->viewMode : 0;
 
         if (editorPane_)
@@ -1814,7 +2165,7 @@ namespace easypad
         }
 
         const TextDocument* document = ActiveDocument();
-        const bool isMarkdown = document != nullptr && document->language == TextLanguage::MARKDOWN;
+        const bool isMarkdown = document != nullptr && SupportsMarkdownEditing(document->language);
         viewModeToggle_->SetAvailable(isMarkdown);
         viewModeToggle_->SetPreviewMode(isMarkdown && document->viewMode == 2);
     }
@@ -1822,7 +2173,7 @@ namespace easypad
     void App::ToggleEditorPreview()
     {
         TextDocument* document = ActiveDocument();
-        if (document == nullptr || document->language != TextLanguage::MARKDOWN)
+        if (document == nullptr || !SupportsMarkdownEditing(document->language))
         {
             return;
         }
@@ -1837,20 +2188,29 @@ namespace easypad
         }
     }
 
-    void App::ApplyEditorTheme(EditorThemeId themeId)
+    void App::ApplyThemeById(const std::string& id, bool save)
     {
-        editorTheme_ = themeId;
-        ZufyUI::ThemeManager::SetAppTheme(BuildChromeTheme(themeId));
+        if (!themeSystem_.SetActiveId(id, save))
+        {
+            return;
+        }
+        ApplyThemeConfig(themeSystem_.Resolved());
+    }
+
+    void App::ApplyThemeConfig(const ThemeConfig& config)
+    {
+        ZufyUI::ThemeManager::SetAppTheme(BuildChromeTheme(config));
+        SetUiPalette(BuildUiPalette(config));
         window_.SetBorderColor(ToColorRef(
             ZufyUI::ThemeManager::AppTheme().Get(ZufyUI::ThemeRole::Border)));
         ApplyWindowBackdrop();
-        ApplyChromeColors();
 
         if (editor_)
         {
-            editor_->ApplyTheme(themeId);
+            editor_->ApplyPalette(BuildEditorPalette(config));
         }
 
+        ApplyChromeColors();
         RefreshTabStrip();
         UpdateProblemsPanel();
         if (previewCard_ && previewCard_->IsVisible())
@@ -1861,6 +2221,112 @@ namespace easypad
         {
             viewModeToggle_->RequestRepaint();
         }
+        UpdateStatus();
+    }
+
+    void App::OpenThemeCenter()
+    {
+        const std::string originalId = themeSystem_.ActiveId();
+        const bool originalFollow = themeSystem_.FollowSystem();
+        const bool originalHasAccent = themeSystem_.HasAccentOverride();
+        const uint32_t originalAccent = themeSystem_.AccentOverride();
+
+        ThemeCenterHost host;
+        for (const ThemeConfig& theme : themeSystem_.Themes())
+        {
+            ThemeCenterItem item;
+            item.name = Utf8ToWide(theme.name);
+            item.dark = theme.dark;
+            item.palette = BuildUiPalette(theme);
+            host.items.push_back(std::move(item));
+        }
+        host.selected = std::max(0, themeSystem_.IndexOf(originalId));
+        host.followSystem = originalFollow;
+        host.accent = originalHasAccent ? originalAccent : 0;
+
+        host.onPreview = [this](int index)
+        {
+            const std::vector<ThemeConfig>& themes = themeSystem_.Themes();
+            if (index >= 0 && index < static_cast<int>(themes.size()))
+            {
+                ApplyThemeById(themes[index].id, false);
+            }
+        };
+        host.onFollowSystem = [this](bool on)
+        {
+            themeSystem_.SetFollowSystem(on, false);
+            if (on)
+            {
+                ApplyThemeById(themeSystem_.ActiveId(), false);
+            }
+        };
+        host.onAccent = [this](uint32_t rgb)
+        {
+            if (rgb == 0)
+            {
+                themeSystem_.ClearAccentOverride(false);
+            }
+            else
+            {
+                themeSystem_.SetAccentOverride(rgb, false);
+            }
+            ApplyThemeConfig(themeSystem_.Resolved());
+        };
+        host.onImport = [this]()
+        {
+            const std::wstring path = BrowseThemeFile(window_.GetHwnd(), false);
+            if (path.empty())
+            {
+                return;
+            }
+            std::string importedId;
+            std::string error;
+            if (themeSystem_.Import(path, importedId, error))
+            {
+                ApplyThemeById(importedId, true);
+                ShowMessage(L"导入主题", L"主题已导入并应用。", ZufyUI::MessageBox::Icon::Info);
+            }
+            else
+            {
+                ShowMessage(L"导入失败", Utf8ToWide(error), ZufyUI::MessageBox::Icon::Warning);
+            }
+        };
+        host.onExport = [this]()
+        {
+            const std::wstring path = BrowseThemeFile(window_.GetHwnd(), true);
+            if (path.empty())
+            {
+                return;
+            }
+            std::string error;
+            if (themeSystem_.Export(path, error))
+            {
+                ShowMessage(L"导出主题", L"当前主题已导出为 JSON。", ZufyUI::MessageBox::Icon::Info);
+            }
+            else
+            {
+                ShowMessage(L"导出失败", Utf8ToWide(error), ZufyUI::MessageBox::Icon::Warning);
+            }
+        };
+        host.onCommit = [this]()
+        {
+            themeSystem_.Persist();
+        };
+        host.onCancel = [this, originalId, originalFollow, originalHasAccent, originalAccent]()
+        {
+            if (originalHasAccent)
+            {
+                themeSystem_.SetAccentOverride(originalAccent, false);
+            }
+            else
+            {
+                themeSystem_.ClearAccentOverride(false);
+            }
+            themeSystem_.SetFollowSystem(originalFollow, false);
+            ApplyThemeById(originalId, false);
+        };
+
+        ShowThemeCenterDialog(window_, std::move(host));
     }
 
     void App::ApplyChromeColors()
@@ -1872,6 +2338,7 @@ namespace easypad
         const ZufyUI::Color pressed = theme.Get(ZufyUI::ThemeRole::ControlPressed);
         const ZufyUI::Color surface = theme.Get(ZufyUI::ThemeRole::Surface);
         const ZufyUI::Color border = theme.Get(ZufyUI::ThemeRole::Border);
+        const ZufyUI::Color accent = theme.Get(ZufyUI::ThemeRole::Accent);
 
         if (toolbarCard_)
         {
@@ -1880,9 +2347,10 @@ namespace easypad
         }
 
         const std::shared_ptr<ZufyUI::Button> iconButtons[] = {
-            newTextButton_, newMarkdownButton_, openButton_, saveButton_,
-            undoButton_, redoButton_, formatButton_, validateButton_, problemsButton_,
-            orderedButton_, bulletButton_, taskButton_, indentButton_, outdentButton_
+            newTextButton_, openButton_, saveButton_, undoButton_, redoButton_,
+            headingButton_, boldButton_, italicButton_, linkButton_,
+            orderedButton_, bulletButton_, taskButton_, quoteButton_, codeButton_,
+            formatButton_, validateButton_, settingsButton_
         };
         for (const std::shared_ptr<ZufyUI::Button>& button : iconButtons)
         {
@@ -1894,6 +2362,10 @@ namespace easypad
             button->SetTextColor(secondary);
             button->SetColors(transparent, hover, pressed);
         }
+        if (settingsButton_)
+        {
+            settingsButton_->SetIconColor(accent);
+        }
 
         if (editorPane_)
         {
@@ -1902,27 +2374,19 @@ namespace easypad
         }
         if (previewCard_)
         {
-            previewCard_->SetBackgroundColor(theme.Get(ZufyUI::ThemeRole::SurfaceRaised));
+            previewCard_->SetBackgroundColor(surface);
             previewCard_->SetBorderColor(border);
-        }
-        if (previewTitle_)
-        {
-            previewTitle_->SetTextColor(theme.Get(ZufyUI::ThemeRole::Text));
-        }
-        if (previewLiveLabel_)
-        {
-            previewLiveLabel_->SetTextColor(secondary);
         }
         if (previewEdit_)
         {
             previewEdit_->SetBackgroundColor(surface);
             previewEdit_->SetTextColor(theme.Get(ZufyUI::ThemeRole::Text));
             previewEdit_->SetSelectionColor(theme.Get(ZufyUI::ThemeRole::Selection));
-            previewEdit_->SetBorderColor(border);
+            previewEdit_->SetBorderColor(surface);
         }
         if (problemsCard_)
         {
-            problemsCard_->SetBackgroundColor(theme.Get(ZufyUI::ThemeRole::SurfaceRaised));
+            problemsCard_->SetBackgroundColor(surface);
             problemsCard_->SetBorderColor(border);
         }
         if (problemsTitle_)
@@ -1934,23 +2398,31 @@ namespace easypad
             problemsList_->SetBackgroundColor(surface);
             problemsList_->SetBorderColor(border);
         }
-        if (statusBar_)
+        if (statusCard_)
         {
-            statusBar_->SetColors(theme.Get(ZufyUI::ThemeRole::SurfaceAlt),
-                theme.Get(ZufyUI::ThemeRole::Divider), secondary);
+            statusCard_->SetBackgroundColor(surface);
+            statusCard_->SetBorderColor(theme.Get(ZufyUI::ThemeRole::Divider));
+        }
+        const std::shared_ptr<ZufyUI::Label> statusLabels[] = {
+            statusLanguageLabel_, statusEncodingLabel_, statusEolLabel_,
+            statusCursorLabel_, statusWordsLabel_, statusSelectionLabel_
+        };
+        for (const std::shared_ptr<ZufyUI::Label>& label : statusLabels)
+        {
+            if (label)
+            {
+                label->SetTextColor(secondary);
+            }
+        }
+        if (statusSyncDot_)
+        {
+            statusSyncDot_->SetTextColor(theme.Get(ZufyUI::ThemeRole::Success));
         }
     }
 
     void App::ApplyWindowBackdrop()
     {
-        if (editorTheme_ == EditorThemeId::LIGHT)
-        {
-            // 保留浅色主题原有的云母观感
-            window_.SetBackdrop(ZufyUI::Backdrop::Mica, 0x00000000);
-            return;
-        }
-
-        // 非默认主题使用与主题一致的纯色窗口底色，避免云母壁纸在深色主题下形成蓝色描边
+        // 设计规范为纯净浅色底，不使用云母壁纸，避免外部颜色干扰
         const ZufyUI::Color color = ZufyUI::ThemeManager::AppTheme()
             .Get(ZufyUI::ThemeRole::Backdrop);
         const DWORD tint = 0xFF000000u
@@ -2008,7 +2480,7 @@ namespace easypad
         }
 
         TextDocument* document = ActiveDocument();
-        if (document == nullptr || document->language != TextLanguage::MARKDOWN)
+        if (document == nullptr || !SupportsMarkdownEditing(document->language))
         {
             return;
         }
@@ -2023,10 +2495,10 @@ namespace easypad
         const ZufyUI::Color accentColor = theme.Get(ZufyUI::ThemeRole::Accent);
         const ZufyUI::Color codeColor = theme.isDark
             ? ZufyUI::Color::FromArgb(255, 206, 145, 120)
-            : ZufyUI::Color::FromArgb(255, 130, 80, 223);
+            : UiColor(themeSystem_.Resolved().syntax.code);
 
-        const ZufyUI::FontSpec bodyFont = MakeFont(15.0f);
-        const ZufyUI::FontSpec monoFont = MakeFont(14.0f, false, false, L"Consolas");
+        const ZufyUI::FontSpec bodyFont = MakeFont(14.5f, false, false, L"Microsoft YaHei UI");
+        const ZufyUI::FontSpec monoFont = MakeFont(13.0f, false, false, L"Consolas");
 
         const PreviewDocument model = buildMarkdownPreview(document->text);
         std::vector<std::vector<ZufyUI::TextRun>> lines;
@@ -2042,33 +2514,33 @@ namespace easypad
             switch (line.style)
             {
             case PreviewLineStyle::HEADING_1:
-                lineFont.size = 28.0f;
+                lineFont.size = 30.0f;
                 lineBold = true;
-                lineColor = accentColor;
+                lineColor = theme.Get(ZufyUI::ThemeRole::Text);
                 break;
             case PreviewLineStyle::HEADING_2:
-                lineFont.size = 23.0f;
+                lineFont.size = 22.0f;
                 lineBold = true;
                 lineColor = accentColor;
                 break;
             case PreviewLineStyle::HEADING_3:
-                lineFont.size = 19.0f;
+                lineFont.size = 18.0f;
                 lineBold = true;
                 lineColor = accentColor;
                 break;
             case PreviewLineStyle::HEADING_4:
-                lineFont.size = 17.0f;
+                lineFont.size = 16.0f;
                 lineBold = true;
                 lineColor = accentColor;
                 break;
             case PreviewLineStyle::HEADING_5:
             case PreviewLineStyle::HEADING_6:
-                lineFont.size = 15.5f;
+                lineFont.size = 15.0f;
                 lineBold = true;
                 lineColor = accentColor;
                 break;
             case PreviewLineStyle::QUOTE:
-                lineColor = secondaryColor;
+                lineColor = accentColor;
                 lineItalic = true;
                 break;
             case PreviewLineStyle::CODE:
@@ -2076,10 +2548,10 @@ namespace easypad
                 lineColor = codeColor;
                 break;
             case PreviewLineStyle::TABLE:
-                lineFont = MakeFont(13.0f, false, false, L"Consolas");
+                lineFont = MakeFont(12.5f, false, false, L"Consolas");
                 break;
             case PreviewLineStyle::TABLE_HEADER:
-                lineFont = MakeFont(13.0f, true, false, L"Consolas");
+                lineFont = MakeFont(12.5f, true, false, L"Consolas");
                 break;
             case PreviewLineStyle::HORIZONTAL_RULE:
                 lineColor = secondaryColor;
@@ -2139,7 +2611,7 @@ namespace easypad
                 }
                 if (run.style.marker)
                 {
-                    color = secondaryColor;
+                    color = line.style == PreviewLineStyle::LIST_ITEM ? accentColor : secondaryColor;
                 }
 
                 ZufyUI::TextRun textRun;
@@ -2148,6 +2620,26 @@ namespace easypad
                 textRun.color = color;
                 textRun.underline = underline;
                 runs.push_back(std::move(textRun));
+            }
+
+            if (!runs.empty()
+                && (line.style == PreviewLineStyle::HEADING_2
+                    || line.style == PreviewLineStyle::HEADING_3))
+            {
+                ZufyUI::TextRun bar;
+                bar.text = L"\u258C ";
+                bar.font = lineFont;
+                bar.color = accentColor;
+                runs.insert(runs.begin(), std::move(bar));
+            }
+            else if (!runs.empty() && line.style == PreviewLineStyle::CODE)
+            {
+                // 代码块左侧浅色竖条，模拟设计稿中的代码块容器
+                ZufyUI::TextRun bar;
+                bar.text = L"\u258C ";
+                bar.font = monoFont;
+                bar.color = theme.Get(ZufyUI::ThemeRole::Divider);
+                runs.insert(runs.begin(), std::move(bar));
             }
 
             if (runs.empty())
@@ -2160,7 +2652,7 @@ namespace easypad
             }
 
             const float availableWidth = previewEdit_->GetWidth() > 100.0f
-                ? previewEdit_->GetWidth() - 18.0f
+                ? previewEdit_->GetWidth() - 8.0f
                 : 460.0f;
             std::vector<std::vector<ZufyUI::TextRun>> wrapped =
                 WrapPreviewRuns(runs, availableWidth);
@@ -2186,14 +2678,9 @@ namespace easypad
         previewEdit_->SetBackgroundColor(theme.Get(ZufyUI::ThemeRole::Surface));
         previewEdit_->SetTextColor(textColor);
         previewEdit_->SetSelectionColor(theme.Get(ZufyUI::ThemeRole::Selection));
-        previewEdit_->SetBorderColor(theme.Get(ZufyUI::ThemeRole::Border));
+        previewEdit_->SetBorderColor(theme.Get(ZufyUI::ThemeRole::Surface));
         previewEdit_->SetRichText(lines);
         previewEdit_->SetScrollOffsetY(previousOffset);
-
-        if (previewTitle_)
-        {
-            previewTitle_->SetText(L"Markdown 预览  ·  " + document->name);
-        }
     }
 
     void App::ToggleWrap()
@@ -2257,6 +2744,43 @@ namespace easypad
             ValidateData(true, true, true);
             return true;
         }
+        if (ctrl && !alt && !shift && keyCode == 'B')
+        {
+            if (editor_)
+            {
+                editor_->ToggleInlineWrap("**", "**");
+            }
+            return true;
+        }
+        if (ctrl && !alt && !shift && keyCode == 'I')
+        {
+            if (editor_)
+            {
+                editor_->ToggleInlineWrap("*", "*");
+            }
+            return true;
+        }
+        if (ctrl && !alt && !shift && keyCode == 'K')
+        {
+            if (editor_)
+            {
+                editor_->InsertLink();
+            }
+            return true;
+        }
+        if (ctrl && !alt && keyCode == VK_OEM_3)
+        {
+            if (editor_)
+            {
+                editor_->ToggleInlineWrap("`", "`");
+            }
+            return true;
+        }
+        if (ctrl && !alt && keyCode == VK_OEM_2)
+        {
+            ShowShortcuts();
+            return true;
+        }
         if (alt && !ctrl && keyCode == 'Z')
         {
             ToggleWrap();
@@ -2275,7 +2799,7 @@ namespace easypad
         if (keyCode == VK_TAB && !ctrl && !alt)
         {
             const TextDocument* document = ActiveDocument();
-            if (document != nullptr && document->language == TextLanguage::MARKDOWN && editor_)
+            if (document != nullptr && SupportsMarkdownEditing(document->language) && editor_)
             {
                 editor_->IndentSelection(!shift);
             }
@@ -2288,7 +2812,7 @@ namespace easypad
         if (keyCode == VK_RETURN && !ctrl && !alt)
         {
             const TextDocument* document = ActiveDocument();
-            if (document != nullptr && document->language == TextLanguage::MARKDOWN && editor_)
+            if (document != nullptr && SupportsMarkdownEditing(document->language) && editor_)
             {
                 if (editor_->HandleListEnter())
                 {
@@ -2302,14 +2826,221 @@ namespace easypad
 
     void App::ShowAbout()
     {
-        ShowMessage(L"关于 EasyPad",
-            L"EasyPad 1.0\n\n"
-            L"前端界面：ZufyUI（Direct2D / DirectComposition）\n"
-            L"编辑引擎：Scintilla + Lexilla\n"
-            L"数据校验：nlohmann/json、yaml-cpp\n"
-            L"Markdown：md4c\n\n"
-            L"支持普通文本、Markdown 实时预览、JSON/YAML 格式化与精确错误定位。",
-            ZufyUI::MessageBox::Icon::Info);
+        std::vector<ThemeLicenseEntry> licenses;
+        for (const ThemeConfig& theme : themeSystem_.Themes())
+        {
+            if (theme.id == "easypad-fresh")
+            {
+                continue;
+            }
+            ThemeLicenseEntry entry;
+            entry.name = Utf8ToWide(theme.name);
+            entry.author = Utf8ToWide(theme.author);
+            entry.license = Utf8ToWide(theme.license);
+            entry.url = Utf8ToWide(theme.url);
+            licenses.push_back(std::move(entry));
+        }
+        ShowAboutDialog(window_, licenses);
+    }
+
+    void App::ShowShortcuts()
+    {
+        ShowShortcutsDialog(window_);
+    }
+
+    void App::ShowSettingsMenu()
+    {
+        if (themeMenu_)
+        {
+            themeMenu_->ShowAtCursor();
+        }
+    }
+
+    void App::ShowFindReplace()
+    {
+        SearchHost host;
+
+        auto toEditorOptions = [](const SearchOptions& options)
+        {
+            EditorHost::TextSearchOptions editorOptions;
+            editorOptions.matchCase = options.matchCase;
+            editorOptions.newlineMode = options.newlineMode;
+            return editorOptions;
+        };
+
+        host.countAll = [this, toEditorOptions](const std::wstring& query,
+            const SearchOptions& options) -> int
+        {
+            const std::string needle = ExpandSearchQuery(text::wideToUtf8(query), options.newlineMode);
+            if (needle.empty())
+            {
+                if (editor_)
+                {
+                    editor_->ClearSearchHighlights();
+                }
+                return 0;
+            }
+            if (!options.global)
+            {
+                return editor_ ? editor_->HighlightMatches(needle, toEditorOptions(options)) : 0;
+            }
+
+            int total = 0;
+            for (int i = 0; i < static_cast<int>(documents_.size()); ++i)
+            {
+                const std::string text = (i == activeIndex_ && editor_)
+                    ? editor_->GetText()
+                    : documents_[i].text;
+                total += static_cast<int>(
+                    FindMatchesInText(text, needle, options.matchCase).size());
+            }
+            if (editor_)
+            {
+                editor_->HighlightMatches(needle, toEditorOptions(options));
+            }
+            return total;
+        };
+
+        host.findNext = [this, toEditorOptions](const std::wstring& query,
+            const SearchOptions& options) -> int
+        {
+            if (!editor_)
+            {
+                return 0;
+            }
+            const std::string needle = ExpandSearchQuery(text::wideToUtf8(query), options.newlineMode);
+            if (needle.empty())
+            {
+                return 0;
+            }
+            const EditorHost::TextSearchOptions editorOptions = toEditorOptions(options);
+            if (editor_->FindNext(needle, editorOptions))
+            {
+                return 1;
+            }
+            if (!options.global)
+            {
+                return 0;
+            }
+
+            const int count = static_cast<int>(documents_.size());
+            for (int offset = 1; offset < count; ++offset)
+            {
+                const int index = (activeIndex_ + offset) % count;
+                if (FindMatchesInText(documents_[index].text, needle, options.matchCase).empty())
+                {
+                    continue;
+                }
+                ActivateDocument(index, true);
+                if (editor_)
+                {
+                    editor_->HighlightMatches(needle, editorOptions);
+                    if (editor_->FindNext(needle, editorOptions))
+                    {
+                        return 1;
+                    }
+                }
+            }
+            return 0;
+        };
+
+        host.replaceCurrent = [this, toEditorOptions](const std::wstring& query,
+            const std::wstring& replacement, const SearchOptions& options) -> int
+        {
+            if (!editor_)
+            {
+                return 0;
+            }
+            const std::string needle = ExpandSearchQuery(text::wideToUtf8(query), options.newlineMode);
+            const int replaced = editor_->ReplaceCurrent(needle, text::wideToUtf8(replacement),
+                toEditorOptions(options));
+            if (replaced > 0)
+            {
+                TextDocument* document = ActiveDocument();
+                if (document != nullptr)
+                {
+                    document->text = editor_->GetText();
+                    document->dirty = true;
+                    document->issues.clear();
+                    editor_->SetIssues(document->issues);
+                    RefreshTabStrip();
+                    UpdateWindowTitle();
+                    UpdateStatus();
+                    if (showProblems_)
+                    {
+                        UpdateProblemsPanel();
+                    }
+                }
+            }
+            return replaced;
+        };
+
+        host.replaceAll = [this, toEditorOptions](const std::wstring& query,
+            const std::wstring& replacement, const SearchOptions& options) -> int
+        {
+            const std::string needle = ExpandSearchQuery(text::wideToUtf8(query), options.newlineMode);
+            const std::string replacementText = text::wideToUtf8(replacement);
+            if (needle.empty())
+            {
+                return 0;
+            }
+
+            int total = 0;
+            if (!options.global)
+            {
+                if (editor_)
+                {
+                    total = editor_->ReplaceAll(needle, replacementText, toEditorOptions(options));
+                }
+            }
+            else
+            {
+                for (int i = 0; i < static_cast<int>(documents_.size()); ++i)
+                {
+                    TextDocument& document = documents_[i];
+                    if (i == activeIndex_ && editor_)
+                    {
+                        total += editor_->ReplaceAll(needle, replacementText,
+                            toEditorOptions(options));
+                    }
+                    else
+                    {
+                        const std::string replaced = ReplaceAllInText(document.text, needle,
+                            replacementText, options.matchCase);
+                        if (replaced != document.text)
+                        {
+                            total += static_cast<int>(
+                                FindMatchesInText(document.text, needle, options.matchCase).size());
+                            document.text = replaced;
+                            document.dirty = true;
+                            document.issues.clear();
+                        }
+                    }
+                }
+            }
+
+            TextDocument* document = ActiveDocument();
+            if (document != nullptr && editor_)
+            {
+                document->text = editor_->GetText();
+                if (total > 0)
+                {
+                    document->dirty = true;
+                }
+                document->issues.clear();
+                editor_->SetIssues(document->issues);
+            }
+            RefreshTabStrip();
+            UpdateWindowTitle();
+            UpdateStatus();
+            if (showProblems_)
+            {
+                UpdateProblemsPanel();
+            }
+            return total;
+        };
+
+        ShowFindReplaceDialog(window_, std::move(host));
     }
 
     ZufyUI::FastButton App::ShowMessage(const std::wstring& title, const std::wstring& content,

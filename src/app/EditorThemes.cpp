@@ -14,24 +14,24 @@ namespace easypad
             EditorPalette palette;
             palette.isDark = false;
             palette.background = Rgb(255, 255, 255);
-            palette.foreground = Rgb(31, 35, 40);
-            palette.gutterBackground = Rgb(246, 248, 250);
-            palette.gutterForeground = Rgb(140, 149, 159);
-            palette.caret = Rgb(31, 35, 40);
-            palette.currentLine = Rgb(243, 247, 252);
-            palette.selection = Rgb(159, 201, 255);
-            palette.comment = Rgb(110, 119, 129);
-            palette.keyword = Rgb(5, 80, 174);
-            palette.property = Rgb(5, 80, 174);
-            palette.string = Rgb(10, 123, 53);
-            palette.number = Rgb(179, 89, 0);
-            palette.op = Rgb(87, 96, 106);
-            palette.error = Rgb(207, 34, 46);
-            palette.link = Rgb(9, 105, 218);
-            palette.heading = Rgb(9, 105, 218);
-            palette.code = Rgb(130, 80, 223);
-            palette.marker = Rgb(110, 119, 129);
-            palette.whitespace = Rgb(199, 204, 211);
+            palette.foreground = Rgb(38, 59, 80);          // #263B50 文字深蓝灰
+            palette.gutterBackground = Rgb(247, 251, 252);
+            palette.gutterForeground = Rgb(154, 178, 194);
+            palette.caret = Rgb(24, 189, 179);             // #18BDB3 薄荷青
+            palette.currentLine = Rgb(234, 248, 249);
+            palette.selection = Rgb(185, 236, 231);
+            palette.comment = Rgb(143, 166, 183);
+            palette.keyword = Rgb(14, 156, 147);
+            palette.property = Rgb(47, 127, 209);
+            palette.string = Rgb(18, 165, 148);
+            palette.number = Rgb(224, 138, 0);
+            palette.op = Rgb(92, 116, 136);
+            palette.error = Rgb(229, 72, 77);
+            palette.link = Rgb(24, 189, 179);
+            palette.heading = Rgb(15, 167, 157);
+            palette.code = Rgb(91, 124, 153);
+            palette.marker = Rgb(154, 178, 194);
+            palette.whitespace = Rgb(199, 219, 229);
             return palette;
         }
 

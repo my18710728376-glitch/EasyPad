@@ -52,6 +52,8 @@ namespace easypad
         std::size_t GetCursorPosition() const;
 
         void ApplyTheme(EditorThemeId themeId);
+        /** @brief 应用主题 JSON 解析出的自定义调色板。 */
+        void ApplyPalette(const EditorPalette& palette);
         EditorThemeId GetTheme() const { return theme_; }
         void SetWhitespaceVisible(bool visible);
         bool IsWhitespaceVisible() const { return showWhitespace_; }
@@ -70,6 +72,35 @@ namespace easypad
         void IndentSelection(bool increase);
         bool HandleListEnter();
         void IndentWithTab(bool backward);
+
+        /** @brief 用成对标记包裹/取消包裹当前选区（如 **加粗**、*斜体*、`代码`）。 */
+        void ToggleInlineWrap(const std::string& before, const std::string& after);
+        /** @brief 在当前行循环切换 Markdown 标题级别：无 → # → ## → ### → 无。 */
+        void ToggleHeading();
+        /** @brief 对选中行切换 Markdown 引用前缀（> ）。 */
+        void ToggleBlockQuote();
+        /** @brief 插入 Markdown 链接；有选区时以选区作为链接文字并选中 URL。 */
+        void InsertLink();
+
+        /** @brief 文本搜索选项。 */
+        struct TextSearchOptions
+        {
+            bool matchCase = false;
+            bool newlineMode = false;   /**< 将查询中的字面量 \n 解释为换行符。 */
+        };
+
+        /** @brief 高亮全部匹配并返回数量；传入空查询时仅清除高亮。 */
+        int HighlightMatches(const std::string& query, const TextSearchOptions& options);
+        /** @brief 从当前光标向后查找，命中后选中并滚动到可见位置，末尾自动回绕。 */
+        bool FindNext(const std::string& query, const TextSearchOptions& options);
+        /** @brief 替换当前匹配（无匹配时先查找下一个），返回替换数量。 */
+        int ReplaceCurrent(const std::string& query, const std::string& replacement,
+            const TextSearchOptions& options);
+        /** @brief 一次性替换全部匹配，作为单个撤销步骤，返回替换数量。 */
+        int ReplaceAll(const std::string& query, const std::string& replacement,
+            const TextSearchOptions& options);
+        /** @brief 清除搜索高亮。 */
+        void ClearSearchHighlights();
 
         void SetIssues(const std::vector<TextIssue>& issues);
         void JumpToIssue(const TextIssue& issue);
@@ -110,6 +141,7 @@ namespace easypad
         HWND sciWindow_ = nullptr;
         TextLanguage language_ = TextLanguage::PLAIN_TEXT;
         EditorThemeId theme_ = EditorThemeId::LIGHT;
+        EditorPalette palette_;
         bool showWhitespace_ = false;
         bool wrap_ = false;
         bool loading_ = false;

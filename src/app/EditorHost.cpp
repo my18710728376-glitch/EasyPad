@@ -1,8 +1,10 @@
 #include "EditorHost.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 #include <commctrl.h>
@@ -24,6 +26,48 @@ namespace easypad
         int RgbaColor(int rgb, int alpha)
         {
             return (rgb & 0x00FFFFFF) | ((alpha & 0xFF) << 24);
+        }
+
+        /** @brief 换行匹配模式下把查询中的字面量 \n 转为实际换行。 */
+        std::string ExpandSearchQuery(const std::string& query, bool newlineMode)
+        {
+            if (!newlineMode)
+            {
+                return query;
+            }
+            std::string expanded;
+            expanded.reserve(query.size());
+            for (std::size_t i = 0; i < query.size(); ++i)
+            {
+                if (query[i] == '\\' && i + 1 < query.size() && query[i + 1] == 'n')
+                {
+                    expanded.push_back('\n');
+                    ++i;
+                }
+                else
+                {
+                    expanded.push_back(query[i]);
+                }
+            }
+            return expanded;
+        }
+
+        bool EqualsAsciiIgnoreCase(const std::string& left, const std::string& right)
+        {
+            if (left.size() != right.size())
+            {
+                return false;
+            }
+            for (std::size_t i = 0; i < left.size(); ++i)
+            {
+                const unsigned char a = static_cast<unsigned char>(left[i]);
+                const unsigned char b = static_cast<unsigned char>(right[i]);
+                if (std::tolower(a) != std::tolower(b))
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         std::size_t MapPosition(const std::vector<TextChange>& changes, std::size_t position)
@@ -154,9 +198,11 @@ namespace easypad
         SendMessageW(sciWindow_, SCI_SETTABINDENTS, TRUE, 0);
         SendMessageW(sciWindow_, SCI_SETBACKSPACEUNINDENTS, TRUE, 0);
         SendMessageW(sciWindow_, SCI_SETMARGINTYPEN, 0, SC_MARGIN_NUMBER);
-        SendMessageW(sciWindow_, SCI_SETMARGINWIDTHN, 0, 54);
+        SendMessageW(sciWindow_, SCI_SETMARGINWIDTHN, 0, 48);
         SendMessageW(sciWindow_, SCI_SETMARGINWIDTHN, 1, 0);
         SendMessageW(sciWindow_, SCI_SETMARGINWIDTHN, 2, 0);
+        SendMessageW(sciWindow_, SCI_SETMARGINLEFT, 1, 6);
+        SendMessageW(sciWindow_, SCI_SETMARGINRIGHT, 1, 0);
         SendMessageW(sciWindow_, SCI_SETCARETLINEVISIBLE, TRUE, 0);
         SendMessageW(sciWindow_, SCI_SETCARETSTYLE, CARETSTYLE_LINE, 0);
         SendMessageW(sciWindow_, SCI_SETMULTIPLESELECTION, TRUE, 0);
@@ -299,6 +345,19 @@ namespace easypad
     void EditorHost::ApplyTheme(EditorThemeId themeId)
     {
         theme_ = themeId;
+        palette_ = GetEditorPalette(themeId);
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+
+        ApplyColors();
+        SendMessageW(sciWindow_, SCI_COLOURISE, 0, static_cast<sptr_t>(-1));
+    }
+
+    void EditorHost::ApplyPalette(const EditorPalette& palette)
+    {
+        palette_ = palette;
         if (sciWindow_ == nullptr)
         {
             return;
@@ -319,7 +378,7 @@ namespace easypad
         SendMessageW(sciWindow_, SCI_SETWHITESPACESIZE, 2, 0);
         if (visible)
         {
-            const EditorPalette& palette = GetEditorPalette(theme_);
+            const EditorPalette& palette = palette_;
             SendMessageW(sciWindow_, SCI_SETWHITESPACEFORE, TRUE, palette.whitespace);
             SendMessageW(sciWindow_, SCI_SETVIEWWS, SCWS_VISIBLEALWAYS, 0);
         }
@@ -340,7 +399,7 @@ namespace easypad
 
     void EditorHost::SetDefaultStyles()
     {
-        const EditorPalette& palette = GetEditorPalette(theme_);
+        const EditorPalette& palette = palette_;
 
         SendMessageW(sciWindow_, SCI_STYLESETFONT, STYLE_DEFAULT,
             reinterpret_cast<LPARAM>("Consolas"));
@@ -348,6 +407,10 @@ namespace easypad
         SendMessageW(sciWindow_, SCI_STYLESETFORE, STYLE_DEFAULT, palette.foreground);
         SendMessageW(sciWindow_, SCI_STYLESETBACK, STYLE_DEFAULT, palette.background);
         SendMessageW(sciWindow_, SCI_STYLECLEARALL, 0, 0);
+
+        // 行间距：上下各补 3px，贴近设计稿的舒展排版
+        SendMessageW(sciWindow_, SCI_SETEXTRAASCENT, 3, 0);
+        SendMessageW(sciWindow_, SCI_SETEXTRADESCENT, 3, 0);
 
         SendMessageW(sciWindow_, SCI_STYLESETFORE, STYLE_LINENUMBER, palette.gutterForeground);
         SendMessageW(sciWindow_, SCI_STYLESETBACK, STYLE_LINENUMBER, palette.gutterBackground);
@@ -387,7 +450,7 @@ namespace easypad
 
     void EditorHost::ApplyLexerStyles()
     {
-        const EditorPalette& palette = GetEditorPalette(theme_);
+        const EditorPalette& palette = palette_;
 
         switch (language_)
         {
@@ -444,7 +507,7 @@ namespace easypad
             {
                 const int style = SCE_MARKDOWN_HEADER1 + level;
                 ApplyStyle(style, palette.heading, true);
-                SendMessageW(sciWindow_, SCI_STYLESETSIZE, style, 17 - level);
+                SendMessageW(sciWindow_, SCI_STYLESETSIZE, style, 18 - level);
             }
             break;
         case TextLanguage::PLAIN_TEXT:
@@ -468,6 +531,12 @@ namespace easypad
         SendMessageW(sciWindow_, SCI_INDICSETUNDER, 0, TRUE);
         SendMessageW(sciWindow_, SCI_INDICSETSTYLE, 1, INDIC_SQUIGGLE);
         SendMessageW(sciWindow_, SCI_INDICSETUNDER, 1, TRUE);
+        // 搜索高亮：圆角底色 + 薄荷青描边
+        SendMessageW(sciWindow_, SCI_INDICSETSTYLE, 2, INDIC_ROUNDBOX);
+        SendMessageW(sciWindow_, SCI_INDICSETFORE, 2, RGB(24, 189, 179));
+        SendMessageW(sciWindow_, SCI_INDICSETALPHA, 2, 80);
+        SendMessageW(sciWindow_, SCI_INDICSETOUTLINEALPHA, 2, 170);
+        SendMessageW(sciWindow_, SCI_INDICSETUNDER, 2, FALSE);
     }
 
     void EditorHost::Undo()
@@ -645,6 +714,413 @@ namespace easypad
             return;
         }
         SendMessageW(sciWindow_, backward ? SCI_BACKTAB : SCI_TAB, 0, 0);
+    }
+
+    void EditorHost::ToggleInlineWrap(const std::string& before, const std::string& after)
+    {
+        if (sciWindow_ == nullptr || before.empty() || after.empty())
+        {
+            return;
+        }
+
+        const std::size_t start = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETSELECTIONSTART, 0, 0));
+        const std::size_t end = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETSELECTIONEND, 0, 0));
+        const std::size_t length = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETLENGTH, 0, 0));
+        const std::string selected = GetRange(start, end);
+
+        bool wrapped = false;
+        if (start >= before.size() && end + after.size() <= length)
+        {
+            wrapped = GetRange(start - before.size(), start) == before
+                && GetRange(end, end + after.size()) == after;
+        }
+
+        SendMessageW(sciWindow_, SCI_BEGINUNDOACTION, 0, 0);
+        if (wrapped)
+        {
+            const std::size_t from = start - before.size();
+            ReplaceRange(from, end + after.size(), selected);
+            SendMessageW(sciWindow_, SCI_SETSEL, static_cast<WPARAM>(from),
+                static_cast<sptr_t>(from + selected.size()));
+        }
+        else
+        {
+            const std::string replacement = before + selected + after;
+            ReplaceRange(start, end, replacement);
+            const std::size_t inner = start + before.size();
+            SendMessageW(sciWindow_, SCI_SETSEL, static_cast<WPARAM>(inner),
+                static_cast<sptr_t>(inner + selected.size()));
+        }
+        SendMessageW(sciWindow_, SCI_ENDUNDOACTION, 0, 0);
+        FocusEditor();
+    }
+
+    void EditorHost::ToggleHeading()
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+
+        const int line = static_cast<int>(SendMessageW(sciWindow_, SCI_LINEFROMPOSITION,
+            SendMessageW(sciWindow_, SCI_GETCURRENTPOS, 0, 0), 0));
+        const std::size_t lineStart = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_POSITIONFROMLINE, line, 0));
+        const std::size_t lineEnd = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETLINEENDPOSITION, line, 0));
+        const std::string content = GetRange(lineStart, lineEnd);
+
+        std::string prefix;
+        if (content.rfind("### ", 0) == 0)
+        {
+            prefix = "### ";
+        }
+        else if (content.rfind("## ", 0) == 0)
+        {
+            prefix = "## ";
+        }
+        else if (content.rfind("# ", 0) == 0)
+        {
+            prefix = "# ";
+        }
+
+        std::string next;
+        if (prefix.empty())
+        {
+            next = "# ";
+        }
+        else if (prefix == "# ")
+        {
+            next = "## ";
+        }
+        else if (prefix == "## ")
+        {
+            next = "### ";
+        }
+
+        SendMessageW(sciWindow_, SCI_BEGINUNDOACTION, 0, 0);
+        ReplaceRange(lineStart, lineStart + prefix.size(), next);
+        const std::size_t caret = lineStart + next.size();
+        SendMessageW(sciWindow_, SCI_SETSEL, static_cast<WPARAM>(caret),
+            static_cast<sptr_t>(caret));
+        SendMessageW(sciWindow_, SCI_ENDUNDOACTION, 0, 0);
+        FocusEditor();
+    }
+
+    void EditorHost::ToggleBlockQuote()
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+
+        const std::size_t start = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETSELECTIONSTART, 0, 0));
+        const std::size_t end = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETSELECTIONEND, 0, 0));
+        int firstLine = static_cast<int>(
+            SendMessageW(sciWindow_, SCI_LINEFROMPOSITION, start, 0));
+        int lastLine = static_cast<int>(
+            SendMessageW(sciWindow_, SCI_LINEFROMPOSITION, end, 0));
+        if (lastLine > firstLine)
+        {
+            const std::size_t lastStart = static_cast<std::size_t>(
+                SendMessageW(sciWindow_, SCI_POSITIONFROMLINE, lastLine, 0));
+            if (lastStart == end)
+            {
+                --lastLine;
+            }
+        }
+
+        std::vector<std::size_t> lineStarts;
+        bool allQuoted = true;
+        for (int line = firstLine; line <= lastLine; ++line)
+        {
+            const std::size_t lineStart = static_cast<std::size_t>(
+                SendMessageW(sciWindow_, SCI_POSITIONFROMLINE, line, 0));
+            const std::size_t lineEnd = static_cast<std::size_t>(
+                SendMessageW(sciWindow_, SCI_GETLINEENDPOSITION, line, 0));
+            lineStarts.push_back(lineStart);
+            const std::string content = GetRange(lineStart, lineEnd);
+            if (content.rfind("> ", 0) != 0 && content.rfind(">", 0) != 0)
+            {
+                allQuoted = false;
+            }
+        }
+
+        SendMessageW(sciWindow_, SCI_BEGINUNDOACTION, 0, 0);
+        const std::size_t length = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETLENGTH, 0, 0));
+        for (std::size_t index = lineStarts.size(); index-- > 0;)
+        {
+            const std::size_t lineStart = lineStarts[index];
+            if (allQuoted)
+            {
+                const std::string content =
+                    GetRange(lineStart, std::min(lineStart + 2, length));
+                std::size_t remove = 0;
+                if (content.rfind("> ", 0) == 0)
+                {
+                    remove = 2;
+                }
+                else if (content.rfind(">", 0) == 0)
+                {
+                    remove = 1;
+                }
+                if (remove > 0)
+                {
+                    ReplaceRange(lineStart, lineStart + remove, "");
+                }
+            }
+            else
+            {
+                ReplaceRange(lineStart, lineStart, "> ");
+            }
+        }
+        SendMessageW(sciWindow_, SCI_ENDUNDOACTION, 0, 0);
+        FocusEditor();
+    }
+
+    void EditorHost::InsertLink()
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+
+        const std::size_t start = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETSELECTIONSTART, 0, 0));
+        const std::size_t end = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETSELECTIONEND, 0, 0));
+        const std::string selected = GetRange(start, end);
+        const std::string url = "https://example.com";
+
+        std::string replacement;
+        std::size_t urlStart = 0;
+        if (selected.empty())
+        {
+            replacement = "[链接文字](" + url + ")";
+            urlStart = start + replacement.find(url);
+        }
+        else
+        {
+            replacement = "[" + selected + "](" + url + ")";
+            urlStart = start + selected.size() + 3;
+        }
+
+        SendMessageW(sciWindow_, SCI_BEGINUNDOACTION, 0, 0);
+        ReplaceRange(start, end, replacement);
+        SendMessageW(sciWindow_, SCI_SETSEL, static_cast<WPARAM>(urlStart),
+            static_cast<sptr_t>(urlStart + url.size()));
+        SendMessageW(sciWindow_, SCI_ENDUNDOACTION, 0, 0);
+        FocusEditor();
+    }
+
+    int EditorHost::HighlightMatches(const std::string& query, const TextSearchOptions& options)
+    {
+        ClearSearchHighlights();
+        if (sciWindow_ == nullptr)
+        {
+            return 0;
+        }
+        const std::string needle = ExpandSearchQuery(query, options.newlineMode);
+        if (needle.empty())
+        {
+            return 0;
+        }
+
+        const std::size_t length = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETLENGTH, 0, 0));
+        SendMessageW(sciWindow_, SCI_SETSEARCHFLAGS,
+            options.matchCase ? SCFIND_MATCHCASE : 0, 0);
+
+        int count = 0;
+        std::size_t position = 0;
+        while (position <= length)
+        {
+            SendMessageW(sciWindow_, SCI_SETTARGETRANGE, position,
+                static_cast<sptr_t>(length));
+            const sptr_t found = SendMessageW(sciWindow_, SCI_SEARCHINTARGET,
+                static_cast<WPARAM>(needle.size()),
+                reinterpret_cast<LPARAM>(needle.c_str()));
+            if (found < 0)
+            {
+                break;
+            }
+            const std::size_t start = static_cast<std::size_t>(
+                SendMessageW(sciWindow_, SCI_GETTARGETSTART, 0, 0));
+            const std::size_t end = static_cast<std::size_t>(
+                SendMessageW(sciWindow_, SCI_GETTARGETEND, 0, 0));
+            SendMessageW(sciWindow_, SCI_SETINDICATORCURRENT, 2, 0);
+            SendMessageW(sciWindow_, SCI_INDICATORFILLRANGE, start,
+                static_cast<sptr_t>(end - start));
+            ++count;
+            position = end > start ? end : start + 1;
+        }
+        return count;
+    }
+
+    bool EditorHost::FindNext(const std::string& query, const TextSearchOptions& options)
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return false;
+        }
+        const std::string needle = ExpandSearchQuery(query, options.newlineMode);
+        if (needle.empty())
+        {
+            return false;
+        }
+
+        const std::size_t length = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETLENGTH, 0, 0));
+        SendMessageW(sciWindow_, SCI_SETSEARCHFLAGS,
+            options.matchCase ? SCFIND_MATCHCASE : 0, 0);
+
+        auto searchFrom = [&](std::size_t from) -> bool
+        {
+            SendMessageW(sciWindow_, SCI_SETTARGETRANGE, from,
+                static_cast<sptr_t>(length));
+            const sptr_t found = SendMessageW(sciWindow_, SCI_SEARCHINTARGET,
+                static_cast<WPARAM>(needle.size()),
+                reinterpret_cast<LPARAM>(needle.c_str()));
+            if (found < 0)
+            {
+                return false;
+            }
+            const std::size_t start = static_cast<std::size_t>(
+                SendMessageW(sciWindow_, SCI_GETTARGETSTART, 0, 0));
+            const std::size_t end = static_cast<std::size_t>(
+                SendMessageW(sciWindow_, SCI_GETTARGETEND, 0, 0));
+            SendMessageW(sciWindow_, SCI_SETSEL, static_cast<WPARAM>(start),
+                static_cast<sptr_t>(end));
+            SendMessageW(sciWindow_, SCI_SCROLLCARET, 0, 0);
+            return true;
+        };
+
+        const std::size_t caret = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETSELECTIONEND, 0, 0));
+        if (searchFrom(caret))
+        {
+            return true;
+        }
+        return searchFrom(0);
+    }
+
+    int EditorHost::ReplaceCurrent(const std::string& query, const std::string& replacement,
+        const TextSearchOptions& options)
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return 0;
+        }
+        const std::string needle = ExpandSearchQuery(query, options.newlineMode);
+        if (needle.empty())
+        {
+            return 0;
+        }
+
+        std::size_t start = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETSELECTIONSTART, 0, 0));
+        std::size_t end = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETSELECTIONEND, 0, 0));
+        const std::string selected = GetRange(start, end);
+        const bool selectionMatches = options.matchCase
+            ? selected == needle
+            : EqualsAsciiIgnoreCase(selected, needle);
+        if (!selectionMatches)
+        {
+            if (!FindNext(query, options))
+            {
+                return 0;
+            }
+            start = static_cast<std::size_t>(
+                SendMessageW(sciWindow_, SCI_GETSELECTIONSTART, 0, 0));
+            end = static_cast<std::size_t>(
+                SendMessageW(sciWindow_, SCI_GETSELECTIONEND, 0, 0));
+        }
+
+        SendMessageW(sciWindow_, SCI_BEGINUNDOACTION, 0, 0);
+        ReplaceRange(start, end, replacement);
+        SendMessageW(sciWindow_, SCI_SETSEL, static_cast<WPARAM>(start),
+            static_cast<sptr_t>(start + replacement.size()));
+        SendMessageW(sciWindow_, SCI_ENDUNDOACTION, 0, 0);
+        HighlightMatches(query, options);
+        FocusEditor();
+        return 1;
+    }
+
+    int EditorHost::ReplaceAll(const std::string& query, const std::string& replacement,
+        const TextSearchOptions& options)
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return 0;
+        }
+        const std::string needle = ExpandSearchQuery(query, options.newlineMode);
+        if (needle.empty())
+        {
+            return 0;
+        }
+
+        const std::size_t length = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETLENGTH, 0, 0));
+        SendMessageW(sciWindow_, SCI_SETSEARCHFLAGS,
+            options.matchCase ? SCFIND_MATCHCASE : 0, 0);
+
+        std::vector<std::pair<std::size_t, std::size_t>> matches;
+        std::size_t position = 0;
+        while (position <= length)
+        {
+            SendMessageW(sciWindow_, SCI_SETTARGETRANGE, position,
+                static_cast<sptr_t>(length));
+            const sptr_t found = SendMessageW(sciWindow_, SCI_SEARCHINTARGET,
+                static_cast<WPARAM>(needle.size()),
+                reinterpret_cast<LPARAM>(needle.c_str()));
+            if (found < 0)
+            {
+                break;
+            }
+            const std::size_t start = static_cast<std::size_t>(
+                SendMessageW(sciWindow_, SCI_GETTARGETSTART, 0, 0));
+            const std::size_t end = static_cast<std::size_t>(
+                SendMessageW(sciWindow_, SCI_GETTARGETEND, 0, 0));
+            matches.emplace_back(start, end);
+            position = end > start ? end : start + 1;
+        }
+
+        if (matches.empty())
+        {
+            return 0;
+        }
+
+        SendMessageW(sciWindow_, SCI_BEGINUNDOACTION, 0, 0);
+        for (std::size_t index = matches.size(); index-- > 0;)
+        {
+            ReplaceRange(matches[index].first, matches[index].second, replacement);
+        }
+        SendMessageW(sciWindow_, SCI_ENDUNDOACTION, 0, 0);
+
+        const int count = static_cast<int>(matches.size());
+        HighlightMatches(query, options);
+        FocusEditor();
+        return count;
+    }
+
+    void EditorHost::ClearSearchHighlights()
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+        const std::size_t length = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETLENGTH, 0, 0));
+        SendMessageW(sciWindow_, SCI_SETINDICATORCURRENT, 2, 0);
+        SendMessageW(sciWindow_, SCI_INDICATORCLEARRANGE, 0,
+            static_cast<sptr_t>(length));
     }
 
     void EditorHost::SetIssues(const std::vector<TextIssue>& issues)

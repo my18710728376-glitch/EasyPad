@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -10,11 +11,25 @@
 
 #include "EditorHost.h"
 #include "EditorThemes.h"
+#include "ThemeSystem.h"
+#include "UiTheme.h"
 #include "ViewModeToggle.h"
 #include "core/TextTypes.h"
 
 namespace easypad
 {
+    /** @brief 主窗口：拦截系统消息，用于「跟随系统明暗」的实时切换。 */
+    class AppWindow final : public ZufyUI::Window
+    {
+    public:
+        std::function<bool(UINT, WPARAM, LPARAM, LRESULT*)> messageHandler;
+
+        bool OnWindowMessage(UINT message, WPARAM wParam, LPARAM lParam, LRESULT* result) override
+        {
+            return messageHandler ? messageHandler(message, wParam, lParam, result) : false;
+        }
+    };
+
     /** @brief 应用主类：组合 ZufyUI 外壳、Scintilla 编辑器和核心服务。 */
     class App
     {
@@ -57,7 +72,12 @@ namespace easypad
         bool OpenPath(const std::wstring& path);
         bool SaveActiveDocument(bool saveAs);
         bool SaveDocument(int index, bool saveAs);
-        void RequestCloseDocument(int index);
+        bool RequestCloseDocument(int index);
+        /** @brief 关闭指定标签左侧 / 右侧 / 其他标签；用户取消时停止后续关闭。 */
+        void CloseTabsToLeft(int index);
+        void CloseTabsToRight(int index);
+        void CloseOtherTabs(int index);
+        void RenameTab(int index);
         void CloseDocument(int index);
         bool CanCloseApplication();
         void ActivateDocument(int index, bool force = false);
@@ -91,13 +111,18 @@ namespace easypad
         void BuildPreview();
         void ToggleWrap();
 
-        void ApplyEditorTheme(EditorThemeId themeId);
+        void ApplyThemeById(const std::string& id, bool save);
+        void ApplyThemeConfig(const ThemeConfig& config);
+        void OpenThemeCenter();
         void ApplyChromeColors();
         void ApplyWindowBackdrop();
         void ApplyWindowIcon();
         void SetWhitespaceVisible(bool visible);
 
         void ShowAbout();
+        void ShowShortcuts();
+        void ShowSettingsMenu();
+        void ShowFindReplace();
         ZufyUI::FastButton ShowMessage(const std::wstring& title, const std::wstring& content,
             ZufyUI::MessageBox::Icon icon = ZufyUI::MessageBox::Icon::None,
             ZufyUI::FastButton buttons = ZufyUI::FastButton::OK);
@@ -106,7 +131,8 @@ namespace easypad
         TextDocument* ActiveDocument();
         const TextDocument* ActiveDocument() const;
 
-        ZufyUI::Window window_;
+        AppWindow window_;
+
         std::unique_ptr<EditorHost> editor_;
         std::shared_ptr<ZufyUI::MenuBar> menuBar_;
         std::shared_ptr<ZufyUI::DefaultTitleBar> titleBar_;
@@ -121,43 +147,47 @@ namespace easypad
         std::shared_ptr<ZufyUI::Card> editorPane_;
         std::shared_ptr<ZufyUI::Card> previewCard_;
         std::shared_ptr<ZufyUI::TextEdit> previewEdit_;
-        std::shared_ptr<ZufyUI::Label> previewTitle_;
-        std::shared_ptr<ZufyUI::Label> previewLiveLabel_;
         std::shared_ptr<ZufyUI::Card> problemsCard_;
         std::shared_ptr<ZufyUI::ListView> problemsList_;
         std::shared_ptr<ZufyUI::Label> problemsTitle_;
-        std::shared_ptr<ZufyUI::StatusBar> statusBar_;
+        std::shared_ptr<ZufyUI::Card> statusCard_;
+        std::shared_ptr<ZufyUI::Label> statusLanguageLabel_;
+        std::shared_ptr<ZufyUI::Label> statusEncodingLabel_;
+        std::shared_ptr<ZufyUI::Label> statusEolLabel_;
+        std::shared_ptr<ZufyUI::Label> statusCursorLabel_;
+        std::shared_ptr<ZufyUI::Label> statusWordsLabel_;
+        std::shared_ptr<ZufyUI::Label> statusSelectionLabel_;
+        std::shared_ptr<ZufyUI::Label> statusIssuesLabel_;
+        std::shared_ptr<ZufyUI::Label> statusSyncDot_;
 
         std::shared_ptr<ZufyUI::Button> newTextButton_;
-        std::shared_ptr<ZufyUI::Button> newMarkdownButton_;
         std::shared_ptr<ZufyUI::Button> openButton_;
         std::shared_ptr<ZufyUI::Button> saveButton_;
         std::shared_ptr<ZufyUI::Button> undoButton_;
         std::shared_ptr<ZufyUI::Button> redoButton_;
-        std::shared_ptr<ZufyUI::Button> formatButton_;
-        std::shared_ptr<ZufyUI::Button> validateButton_;
-        std::shared_ptr<ZufyUI::Button> problemsButton_;
+        std::shared_ptr<ZufyUI::Button> headingButton_;
+        std::shared_ptr<ZufyUI::Button> boldButton_;
+        std::shared_ptr<ZufyUI::Button> italicButton_;
+        std::shared_ptr<ZufyUI::Button> linkButton_;
         std::shared_ptr<ZufyUI::Button> orderedButton_;
         std::shared_ptr<ZufyUI::Button> bulletButton_;
         std::shared_ptr<ZufyUI::Button> taskButton_;
-        std::shared_ptr<ZufyUI::Button> indentButton_;
-        std::shared_ptr<ZufyUI::Button> outdentButton_;
+        std::shared_ptr<ZufyUI::Button> quoteButton_;
+        std::shared_ptr<ZufyUI::Button> codeButton_;
+        std::shared_ptr<ZufyUI::Button> formatButton_;
+        std::shared_ptr<ZufyUI::Button> validateButton_;
+        std::shared_ptr<ZufyUI::Button> settingsButton_;
+        std::shared_ptr<ZufyUI::Menu> themeMenu_;
 
         std::vector<TextDocument> documents_;
         int activeIndex_ = -1;
         int untitledCounter_ = 1;
-        EditorThemeId editorTheme_ = EditorThemeId::LIGHT;
+        ThemeSystem themeSystem_;
         bool wrap_ = false;
         bool showWhitespace_ = false;
         bool showProblems_ = false;
         bool allowClose_ = false;
         HICON iconLarge_ = nullptr;
         HICON iconSmall_ = nullptr;
-        int statusCursorPanel_ = 0;
-        int statusSelectionPanel_ = 1;
-        int statusWordsPanel_ = 2;
-        int statusLanguagePanel_ = 3;
-        int statusEncodingPanel_ = 4;
-        int statusIssuesPanel_ = 5;
     };
 }

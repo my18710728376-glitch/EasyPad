@@ -42,6 +42,7 @@ add_library(easypad_core STATIC
     src/core/YamlService.cpp
     src/core/MarkdownListService.cpp
     src/core/MarkdownPreview.cpp
+    src/core/ThemeConfig.cpp
 )
 target_include_directories(easypad_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
