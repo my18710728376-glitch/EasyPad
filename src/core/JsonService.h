@@ -4,7 +4,7 @@
 
 #include "TextTypes.h"
 
-namespace notepad
+namespace easypad
 {
     /**
      * @brief 校验 JSON 文本，返回带精确行列与字节范围的问题列表。

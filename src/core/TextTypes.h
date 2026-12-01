@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-namespace notepad
+namespace easypad
 {
     /** @brief 编辑器支持的文档语言。 */
     enum class TextLanguage

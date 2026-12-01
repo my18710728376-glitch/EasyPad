@@ -5,7 +5,7 @@
 #include "ZufyUIWidgets.h"
 #include "ZufyUIWindowTool.h"
 
-namespace notepad
+namespace easypad
 {
     /**
      * @brief 标题栏中的紧凑「编辑 / 预览」状态切换按钮。

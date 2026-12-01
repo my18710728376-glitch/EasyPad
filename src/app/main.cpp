@@ -20,6 +20,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)
         LocalFree(arguments);
     }
 
-    notepad::App app;
+    easypad::App app;
     return app.Run(startupFile);
 }

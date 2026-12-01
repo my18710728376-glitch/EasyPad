@@ -2,7 +2,7 @@
 
 #include <vector>
 
-namespace notepad
+namespace easypad
 {
     /** @brief 内置编辑器主题标识。 */
     enum class EditorThemeId

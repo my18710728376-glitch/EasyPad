@@ -23,11 +23,11 @@
 #undef min
 #undef max
 
-namespace notepad
+namespace easypad
 {
     namespace
     {
-        const wchar_t* kAppTitle = L"Notepad Studio";
+        const wchar_t* kAppTitle = L"EasyPad";
         constexpr int kAppIconResourceId = 101;
 
         ZufyUI::FontSpec MakeFont(float size, bool bold = false, bool italic = false,
@@ -574,7 +574,7 @@ namespace notepad
         menuBar_->AddMenu(L"设置(S)", settingsMenu);
 
         auto helpMenu = std::make_shared<ZufyUI::Menu>();
-        helpMenu->AddItem(L"关于 Notepad Studio", [this]() { ShowAbout(); });
+        helpMenu->AddItem(L"关于 EasyPad", [this]() { ShowAbout(); });
         helpMenu->AddItem(L"快捷键说明", [this]()
         {
             ShowMessage(L"快捷键",
@@ -882,7 +882,7 @@ namespace notepad
         welcome.eol = EolStyle::CRLF;
         welcome.viewMode = 1;
         welcome.text =
-            "# 欢迎使用 Notepad Studio\n"
+            "# 欢迎使用 EasyPad\n"
             "\n"
             "一个基于 **ZufyUI + C++20 + Scintilla** 的现代文本编辑器。左侧编辑，右侧实时预览。\n"
             "\n"
@@ -904,7 +904,7 @@ namespace notepad
             "\n"
             "```json\n"
             "{\n"
-            "  \"name\": \"Notepad Studio\",\n"
+            "  \"name\": \"EasyPad\",\n"
             "  \"features\": [\"Markdown\", \"JSON\", \"YAML\"]\n"
             "}\n"
             "```\n"
@@ -1201,7 +1201,7 @@ namespace notepad
             return true;
         }
 
-        const ZufyUI::FastButton result = ShowMessage(L"退出 Notepad Studio",
+        const ZufyUI::FastButton result = ShowMessage(L"退出 EasyPad",
             L"有文档尚未保存，是否在退出前保存所有修改？",
             ZufyUI::MessageBox::Icon::Question,
             ZufyUI::FastButton::Yes | ZufyUI::FastButton::No | ZufyUI::FastButton::Cancel);
@@ -2302,8 +2302,8 @@ namespace notepad
 
     void App::ShowAbout()
     {
-        ShowMessage(L"关于 Notepad Studio",
-            L"Notepad Studio 1.0\n\n"
+        ShowMessage(L"关于 EasyPad",
+            L"EasyPad 1.0\n\n"
             L"前端界面：ZufyUI（Direct2D / DirectComposition）\n"
             L"编辑引擎：Scintilla + Lexilla\n"
             L"数据校验：nlohmann/json、yaml-cpp\n"

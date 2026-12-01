@@ -5,7 +5,7 @@
 #include <iomanip>
 #include <sstream>
 
-namespace notepad::text
+namespace easypad::text
 {
     namespace
     {

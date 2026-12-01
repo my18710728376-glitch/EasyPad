@@ -1,4 +1,4 @@
 #include <windows.h>
 
 // Application icon (16/20/24/32/40/48/64/128/256), used by the window, taskbar and Explorer.
-101 ICON "res\\NotepadStudio.ico"
+101 ICON "res\\EasyPad.ico"

@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 
-namespace notepad
+namespace easypad
 {
     /** @brief 预览行的块级样式，界面据此选择字号/颜色。 */
     enum class PreviewLineStyle

@@ -8,7 +8,7 @@
 
 #include "TextUtils.h"
 
-namespace notepad
+namespace easypad
 {
     namespace
     {

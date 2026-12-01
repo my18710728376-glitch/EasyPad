@@ -5,7 +5,7 @@
 #include <optional>
 #include <utility>
 
-namespace notepad
+namespace easypad
 {
     namespace
     {

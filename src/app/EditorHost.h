@@ -13,7 +13,7 @@
 #include "core/TextTypes.h"
 #include "EditorThemes.h"
 
-namespace notepad
+namespace easypad
 {
     /**
      * @brief 把 Scintilla 编辑窗口嵌入 ZufyUI 的 HwndView 宿主，并封装编辑命令。

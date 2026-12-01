@@ -1,6 +1,6 @@
 #include "EditorThemes.h"
 
-namespace notepad
+namespace easypad
 {
     namespace
     {

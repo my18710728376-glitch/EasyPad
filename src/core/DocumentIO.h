@@ -5,7 +5,7 @@
 
 #include "TextTypes.h"
 
-namespace notepad
+namespace easypad
 {
     /** @brief 从磁盘读取并解码后的文本。text 统一为 UTF-8 + LF。 */
     struct DecodedText

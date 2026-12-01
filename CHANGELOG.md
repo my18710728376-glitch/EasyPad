@@ -7,7 +7,7 @@
 - 基于 ZufyUI（Direct2D + DirectComposition）的 Fluent 风格桌面界面，包含自定义标题栏、菜单栏、工具栏、标签页、状态栏与底部问题面板。
 - 通过 ZufyUI `HwndView` 嵌入 Scintilla 5 + Lexilla 编辑引擎，支持大文档、撤销/重做、剪贴板、多选与中文输入。
 - 文档管理：新建普通文本 / Markdown 文档，打开并读取 UTF-8、UTF-8 BOM、UTF-16 LE/BE 文本，多标签切换、保存、另存为、脏标记与关闭前保存提示。
-- 支持通过命令行参数直接打开文件：`NotepadStudio.exe <文件路径>`。
+- 支持通过命令行参数直接打开文件：`EasyPad.exe <文件路径>`。
 - Markdown 实时分屏预览：编辑内容变化后自动刷新，支持编辑 / 分屏 / 仅预览三种视图，支持分屏滚动。
 - Markdown 预览样式：标题、粗体、斜体、行内代码、链接、引用、代码块、表格、分隔线与任务列表复选框。
 - Markdown 列表编辑：有序列表、无序列表、任务列表切换；Tab / Shift+Tab 与工具栏按钮调整缩进和层级；回车自动续写列表并递增有序编号，空列表项回车退出列表。
@@ -39,4 +39,4 @@
 - YAML：yaml-cpp 0.8.0。
 - Markdown：md4c。
 - 构建：CMake + Ninja + MSVC，静态 CRT（/MT），Windows 10/11 x64。
-- 核心逻辑与 UI 解耦，`notepad_core` 可独立构建和测试。
+- 核心逻辑与 UI 解耦，`easypad_core` 可独立构建和测试。

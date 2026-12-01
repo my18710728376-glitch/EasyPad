@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-namespace notepad
+namespace easypad
 {
     /** @brief 工具栏支持切换的 Markdown 列表类型。 */
     enum class MarkdownListKind

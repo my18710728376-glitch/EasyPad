@@ -6,7 +6,7 @@
 
 #include "TextTypes.h"
 
-namespace notepad::text
+namespace easypad::text
 {
     /** @brief 返回 UTF-8 首字节对应的码点字节长度（非法首字节返回 1）。 */
     std::size_t utf8CodePointLength(std::uint8_t leadByte);

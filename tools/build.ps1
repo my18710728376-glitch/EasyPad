@@ -31,19 +31,19 @@ $mtTool = $null
 
 $hasCompiler = (Get-Command cl.exe -ErrorAction SilentlyContinue) -ne $null
 if (-not $hasCompiler) {
-    $msvcRoot = $env:NOTEPAD_MSVC_ROOT
+    $msvcRoot = $env:EASYPAD_MSVC_ROOT
     if (-not $msvcRoot) {
         $msvcRoot = Join-Path $env:USERPROFILE ".cache\msvc\Contents\VC\Tools\MSVC\14.44.35207"
     }
-    $sdkInclude = $env:NOTEPAD_WINSDK_INCLUDE
+    $sdkInclude = $env:EASYPAD_WINSDK_INCLUDE
     if (-not $sdkInclude) {
         $sdkInclude = Join-Path $env:USERPROFILE ".cache\winsdk\pkg\c\Include\10.0.28000.0"
     }
-    $sdkLib = $env:NOTEPAD_WINSDK_LIB
+    $sdkLib = $env:EASYPAD_WINSDK_LIB
     if (-not $sdkLib) {
         $sdkLib = Join-Path $env:USERPROFILE ".cache\winsdk_x64\c"
     }
-    $sdkBin = $env:NOTEPAD_WINSDK_BIN
+    $sdkBin = $env:EASYPAD_WINSDK_BIN
     if (-not $sdkBin) {
         $sdkBin = Join-Path $env:USERPROFILE ".cache\winsdk\pkg\c\bin\10.0.28000.0\x64"
     }
@@ -52,10 +52,10 @@ if (-not $hasCompiler) {
         throw "MSVC was not found. Run this script from a Visual Studio Developer PowerShell, or install VS Build Tools with the C++ workload."
     }
     if (-not (Test-Path $sdkInclude)) {
-        throw "Windows SDK headers were not found. Set NOTEPAD_WINSDK_INCLUDE."
+        throw "Windows SDK headers were not found. Set EASYPAD_WINSDK_INCLUDE."
     }
     if (-not (Test-Path $sdkLib)) {
-        throw "Windows SDK libraries were not found. Set NOTEPAD_WINSDK_LIB."
+        throw "Windows SDK libraries were not found. Set EASYPAD_WINSDK_LIB."
     }
 
     $env:PATH = (Join-Path $msvcRoot "bin\Hostx64\x64") + ";" + $sdkBin + ";" + $env:PATH
@@ -85,27 +85,27 @@ $configureArgs = @(
     "-DCMAKE_C_COMPILER=cl.exe",
     "-DCMAKE_CXX_COMPILER=cl.exe",
     "-DCMAKE_MAKE_PROGRAM=$ninja",
-    "-DNOTEPAD_BUILD_APP=ON",
-    "-DNOTEPAD_BUILD_TESTS=ON"
+    "-DEASYPAD_BUILD_APP=ON",
+    "-DEASYPAD_BUILD_TESTS=ON"
 )
 if ($rcCompiler) {
-    $configureArgs += "-DCMAKE_RC_COMPILER=$rcCompiler"
+    $configureArgs += "-DCMAKE_RC_COMPILER=$($rcCompiler.Replace('\', '/'))"
 }
 if ($mtTool) {
-    $configureArgs += "-DCMAKE_MT=$mtTool"
+    $configureArgs += "-DCMAKE_MT=$($mtTool.Replace('\', '/'))"
 }
 
-Write-Host "Configuring Notepad Studio ($Configuration)..." -ForegroundColor Cyan
+Write-Host "Configuring EasyPad ($Configuration)..." -ForegroundColor Cyan
 & $cmake @configureArgs
 if ($LASTEXITCODE -ne 0) { throw "CMake configure failed." }
 
-Write-Host "Building Notepad Studio..." -ForegroundColor Cyan
-& $cmake --build $buildDir --target NotepadStudio -j 8
+Write-Host "Building EasyPad..." -ForegroundColor Cyan
+& $cmake --build $buildDir --target EasyPad -j 8
 if ($LASTEXITCODE -ne 0) { throw "Build failed." }
 
 if (-not $SkipTests) {
     Write-Host "Building and running unit tests..." -ForegroundColor Cyan
-    & $cmake --build $buildDir --target notepad_tests -j 8
+    & $cmake --build $buildDir --target easypad_tests -j 8
     if ($LASTEXITCODE -ne 0) { throw "Test build failed." }
 
     $ctest = (Get-Command ctest -ErrorAction SilentlyContinue).Source
@@ -119,5 +119,5 @@ if (-not $SkipTests) {
     if ($LASTEXITCODE -ne 0) { throw "Unit tests failed." }
 }
 
-$exe = Join-Path $buildDir "src\app\NotepadStudio.exe"
+$exe = Join-Path $buildDir "src\app\EasyPad.exe"
 Write-Host "Done: $exe" -ForegroundColor Green

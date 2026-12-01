@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(NotepadStudio VERSION 1.0.0 LANGUAGES C CXX)
+project(EasyPad VERSION 1.0.0 LANGUAGES C CXX)
 
 if(WIN32)
     enable_language(RC)
@@ -10,8 +10,8 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-option(NOTEPAD_BUILD_APP "Build the ZufyUI desktop application" ON)
-option(NOTEPAD_BUILD_TESTS "Build core unit tests" ON)
+option(EASYPAD_BUILD_APP "Build the ZufyUI desktop application" ON)
+option(EASYPAD_BUILD_TESTS "Build core unit tests" ON)
 
 if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -35,7 +35,7 @@ target_include_directories(md4c PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/thirdParty/md4c/src
 )
 
-add_library(notepad_core STATIC
+add_library(easypad_core STATIC
     src/core/TextUtils.cpp
     src/core/DocumentIO.cpp
     src/core/JsonService.cpp
@@ -43,24 +43,24 @@ add_library(notepad_core STATIC
     src/core/MarkdownListService.cpp
     src/core/MarkdownPreview.cpp
 )
-target_include_directories(notepad_core PUBLIC
+target_include_directories(easypad_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/thirdParty/nlohmann_json/single_include
 )
-target_link_libraries(notepad_core PUBLIC md4c yaml-cpp)
+target_link_libraries(easypad_core PUBLIC md4c yaml-cpp)
 
-if(NOTEPAD_BUILD_TESTS)
+if(EASYPAD_BUILD_TESTS)
     enable_testing()
-    add_executable(notepad_tests
+    add_executable(easypad_tests
         tests/test_core.cpp
     )
-    target_include_directories(notepad_tests PRIVATE
+    target_include_directories(easypad_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/thirdParty/Catch2/single_include
     )
-    target_link_libraries(notepad_tests PRIVATE notepad_core)
-    add_test(NAME notepad_tests COMMAND notepad_tests)
+    target_link_libraries(easypad_tests PRIVATE easypad_core)
+    add_test(NAME easypad_tests COMMAND easypad_tests)
 endif()
 
-if(NOTEPAD_BUILD_APP)
+if(EASYPAD_BUILD_APP)
     add_subdirectory(src/app)
 endif()

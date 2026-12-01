@@ -13,7 +13,7 @@
 #include "ViewModeToggle.h"
 #include "core/TextTypes.h"
 
-namespace notepad
+namespace easypad
 {
     /** @brief 应用主类：组合 ZufyUI 外壳、Scintilla 编辑器和核心服务。 */
     class App

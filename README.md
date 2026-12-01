@@ -1,8 +1,8 @@
-# Notepad Studio
+# EasyPad
 
 基于 **ZufyUI + Scintilla + C++20** 构建的原生 Windows 文本编辑器，面向普通文本、Markdown 文档以及 JSON / YAML 配置文件的日常编辑与校验。
 
-界面使用 Direct2D / DirectComposition 绘制，编辑核心由 Scintilla 5 + Lexilla 提供；核心业务逻辑与 UI 解耦为独立的 `notepad_core` 静态库，可单独构建和测试。
+界面使用 Direct2D / DirectComposition 绘制，编辑核心由 Scintilla 5 + Lexilla 提供；核心业务逻辑与 UI 解耦为独立的 `easypad_core` 静态库，可单独构建和测试。
 
 当前版本：**1.0.0**
 
@@ -26,7 +26,7 @@
 
 ### 1.1 项目简介
 
-Notepad Studio 是一个轻量、原生的 Windows 桌面编辑器。它不依赖 Web 运行时，窗口、控件、菜单、主题与动效全部由 C++ 直接绘制；文本编辑、语法高亮、撤销重做和大文档滚动交由 Scintilla 处理。
+EasyPad 是一个轻量、原生的 Windows 桌面编辑器。它不依赖 Web 运行时，窗口、控件、菜单、主题与动效全部由 C++ 直接绘制；文本编辑、语法高亮、撤销重做和大文档滚动交由 Scintilla 处理。
 
 项目主要解决三类日常需求：
 
@@ -39,7 +39,7 @@ Notepad Studio 是一个轻量、原生的 Windows 桌面编辑器。它不依�
 - **原生与轻量**：单个可执行文件，静态 CRT，无额外运行时依赖。
 - **低延迟交互**：输入、预览与校验均采用节流/防抖策略，交互反馈目标为 100ms 以内。
 - **精确的数据工具**：JSON / YAML 错误定位到行列与字节范围，问题面板可直接跳转。
-- **核心与界面解耦**：文档编解码、格式化、校验、Markdown 解析、列表编辑均位于 `notepad_core`，不依赖窗口系统。
+- **核心与界面解耦**：文档编解码、格式化、校验、Markdown 解析、列表编辑均位于 `easypad_core`，不依赖窗口系统。
 - **统一的视觉语言**：工具栏、标签页、标题栏胶囊、菜单与状态栏共享同一套主题角色；内置六套编辑器主题。
 - **可维护与可测试**：C++20、RAII、智能指针、明确的所有权与 const 正确性；核心模块有 Catch2 单元测试覆盖。
 
@@ -87,8 +87,8 @@ Notepad Studio 是一个轻量、原生的 Windows 桌面编辑器。它不依�
 ### 2.2 获取源码
 
 ```powershell
-git clone <your-repository-url> notepad
-cd notepad
+git clone https://github.com/my18710728376-glitch/EasyPad.git EasyPad
+cd EasyPad
 ```
 
 项目已内置所有第三方依赖，无需额外执行包管理器安装。
@@ -114,7 +114,7 @@ cd notepad
 构建脚本会自动完成 CMake 配置、Ninja 构建与 CTest 测试。输出路径：
 
 ```text
-build/msvc/src/app/NotepadStudio.exe
+build/msvc/src/app/EasyPad.exe
 ```
 
 项目不提供安装程序，构建产物即为可直接运行的绿色版可执行文件；使用静态 CRT，无需额外安装 VC++ 运行库。
@@ -126,10 +126,10 @@ cmake -S . -B build/msvc -G Ninja `
   -DCMAKE_BUILD_TYPE=Release `
   -DCMAKE_C_COMPILER=cl.exe `
   -DCMAKE_CXX_COMPILER=cl.exe `
-  -DNOTEPAD_BUILD_APP=ON `
-  -DNOTEPAD_BUILD_TESTS=ON
+  -DEASYPAD_BUILD_APP=ON `
+  -DEASYPAD_BUILD_TESTS=ON
 
-cmake --build build/msvc --target NotepadStudio -j 8
+cmake --build build/msvc --target EasyPad -j 8
 ctest --test-dir build/msvc --output-on-failure
 ```
 
@@ -139,10 +139,10 @@ ctest --test-dir build/msvc --output-on-failure
 
 | 环境变量 | 含义 |
 |---|---|
-| `NOTEPAD_MSVC_ROOT` | MSVC 工具链根目录（包含 `bin/Hostx64/x64/cl.exe`） |
-| `NOTEPAD_WINSDK_INCLUDE` | Windows SDK 头文件目录（包含 `ucrt`、`um`、`shared`、`winrt`） |
-| `NOTEPAD_WINSDK_LIB` | Windows SDK 库目录（包含 `ucrt/x64`、`um/x64`） |
-| `NOTEPAD_WINSDK_BIN` | Windows SDK 工具目录（包含 `rc.exe`、`mt.exe`） |
+| `EASYPAD_MSVC_ROOT` | MSVC 工具链根目录（包含 `bin/Hostx64/x64/cl.exe`） |
+| `EASYPAD_WINSDK_INCLUDE` | Windows SDK 头文件目录（包含 `ucrt`、`um`、`shared`、`winrt`） |
+| `EASYPAD_WINSDK_LIB` | Windows SDK 库目录（包含 `ucrt/x64`、`um/x64`） |
+| `EASYPAD_WINSDK_BIN` | Windows SDK 工具目录（包含 `rc.exe`、`mt.exe`） |
 
 ### 2.4 基础配置
 
@@ -159,10 +159,10 @@ ctest --test-dir build/msvc --output-on-failure
 
 ```powershell
 # 启动欢迎页
-.\build\msvc\src\app\NotepadStudio.exe
+.\build\msvc\src\app\EasyPad.exe
 
 # 启动并打开指定文件
-.\build\msvc\src\app\NotepadStudio.exe .\README.md
+.\build\msvc\src\app\EasyPad.exe .\README.md
 ```
 
 启动后可继续通过 `Ctrl+O` 打开更多文件，或在工具栏点击「打开」。
@@ -175,7 +175,7 @@ ctest --test-dir build/msvc --output-on-failure
 
 # 创建一个 Markdown 示例文件并打开
 @'
-# Hello Notepad Studio
+# Hello EasyPad
 
 - [ ] 第一项任务
 - [ ] 第二项任务
@@ -183,7 +183,7 @@ ctest --test-dir build/msvc --output-on-failure
 `Ctrl+Shift+V` 可以在编辑 / 分屏 / 仅预览之间切换。
 '@ | Set-Content -Encoding UTF8 .\demo.md
 
-.\build\msvc\src\app\NotepadStudio.exe .\demo.md
+.\build\msvc\src\app\EasyPad.exe .\demo.md
 ```
 
 ### 2.7 验证构建
@@ -260,7 +260,7 @@ ctest --test-dir build/msvc --output-on-failure
 ### 3.5 差异化优势
 
 - **原生而非 Web 套壳**：直接使用 Direct2D / DirectComposition，启动快、内存占用可控。
-- **核心逻辑可独立复用**：`notepad_core` 不依赖窗口系统，可用于 CLI、服务端或测试程序。
+- **核心逻辑可独立复用**：`easypad_core` 不依赖窗口系统，可用于 CLI、服务端或测试程序。
 - **数据错误定位精确**：不仅提示「语法错误」，还提供行列、字节范围与问题跳转。
 - **编码与换行不丢失**：打开什么编码就按什么编码保存，避免配置文件被隐式改写。
 - **列表编辑语义完整**：有序编号递增、任务列表、空项退出、缩进层级均有专门处理。
@@ -343,12 +343,12 @@ ctest --test-dir build/msvc --output-on-failure
 
 ### 4.3 核心 API
 
-核心库目标为 `notepad_core`，头文件位于 `src/core`。以下示例可直接用于 CLI、测试或其他宿主程序。
+核心库目标为 `easypad_core`，头文件位于 `src/core`。以下示例可直接用于 CLI、测试或其他宿主程序。
 
-在自己的 CMake 工程中复用时，可先 `add_subdirectory(notepad)`，然后：
+在自己的 CMake 工程中复用时，可先 `add_subdirectory(EasyPad)`，然后：
 
 ```cmake
-target_link_libraries(your_target PRIVATE notepad_core)
+target_link_libraries(your_target PRIVATE easypad_core)
 ```
 
 #### 4.3.1 文档读取与保存
@@ -359,16 +359,16 @@ target_link_libraries(your_target PRIVATE notepad_core)
 #include <filesystem>
 #include <string>
 
-notepad::DecodedText decoded;
+easypad::DecodedText decoded;
 std::string error;
 
-if (!notepad::loadTextFile(std::filesystem::path("config.json"), decoded, error))
+if (!easypad::loadTextFile(std::filesystem::path("config.json"), decoded, error))
 {
     // error 中包含失败原因
 }
 // decoded.text 为 UTF-8 + LF；decoded.encoding / decoded.eol 记录原始格式
 
-if (!notepad::saveTextFile(std::filesystem::path("config.json"), decoded.text,
+if (!easypad::saveTextFile(std::filesystem::path("config.json"), decoded.text,
         decoded.encoding, decoded.eol, error))
 {
     // 写入失败
@@ -382,18 +382,18 @@ if (!notepad::saveTextFile(std::filesystem::path("config.json"), decoded.text,
 ```cpp
 #include "core/JsonService.h"
 
-const std::string jsonText = R"({"name": "notepad", "version": 1})";
+const std::string jsonText = R"({"name": "EasyPad", "version": 1})";
 
-const notepad::ValidationResult validation = notepad::validateJson(jsonText);
+const easypad::ValidationResult validation = easypad::validateJson(jsonText);
 if (validation.hasErrors())
 {
-    const notepad::TextIssue& issue = validation.issues.front();
+    const easypad::TextIssue& issue = validation.issues.front();
     // issue.start.line / issue.start.column：1 基行列
     // issue.from / issue.to：UTF-8 字节偏移，可直接用于 Scintilla 高亮
     // issue.message：错误说明
 }
 
-const notepad::FormatResult formatted = notepad::formatJson(jsonText);
+const easypad::FormatResult formatted = easypad::formatJson(jsonText);
 if (formatted.ok)
 {
     // formatted.text 为 2 空格缩进、保留键顺序的 JSON
@@ -405,14 +405,14 @@ if (formatted.ok)
 ```cpp
 #include "core/YamlService.h"
 
-const notepad::ValidationResult validation = notepad::validateYaml(yamlText);
+const easypad::ValidationResult validation = easypad::validateYaml(yamlText);
 if (validation.hasErrors())
 {
-    const notepad::TextIssue& issue = validation.issues.front();
+    const easypad::TextIssue& issue = validation.issues.front();
     // issue.start.line / column 为错误位置
 }
 
-const notepad::FormatResult formatted = notepad::formatYaml(yamlText);
+const easypad::FormatResult formatted = easypad::formatYaml(yamlText);
 if (formatted.ok)
 {
     // 2 空格缩进，保留注释与块标量
@@ -424,14 +424,14 @@ if (formatted.ok)
 ```cpp
 #include "core/MarkdownPreview.h"
 
-const notepad::PreviewDocument preview =
-    notepad::buildMarkdownPreview("# 标题\n\n- 项目一\n- 项目二\n");
+const easypad::PreviewDocument preview =
+    easypad::buildMarkdownPreview("# 标题\n\n- 项目一\n- 项目二\n");
 
-for (const notepad::PreviewLine& line : preview.lines)
+for (const easypad::PreviewLine& line : preview.lines)
 {
     // line.style：段落 / 标题 / 列表 / 引用 / 代码块 / 表格等
     // line.indent：列表缩进层级
-    for (const notepad::PreviewRun& run : line.runs)
+    for (const easypad::PreviewRun& run : line.runs)
     {
         // run.text：std::wstring
         // run.style.strong / emphasis / code / link / strikethrough / marker
@@ -447,18 +447,18 @@ for (const notepad::PreviewLine& line : preview.lines)
 #include "core/MarkdownListService.h"
 
 // 切换选中行的列表类型
-const notepad::ListEditResult toggled = notepad::toggleList(
-    text, selectionStart, selectionEnd, notepad::MarkdownListKind::TASK);
-const std::string toggledText = notepad::applyTextChanges(text, toggled.changes);
+const easypad::ListEditResult toggled = easypad::toggleList(
+    text, selectionStart, selectionEnd, easypad::MarkdownListKind::TASK);
+const std::string toggledText = easypad::applyTextChanges(text, toggled.changes);
 
 // 增加 / 减少一级缩进（selectionStart / selectionEnd 需基于当前文本）
-const notepad::ListEditResult indented =
-    notepad::indentLines(text, selectionStart, selectionEnd, true);
-const std::string indentedText = notepad::applyTextChanges(text, indented.changes);
+const easypad::ListEditResult indented =
+    easypad::indentLines(text, selectionStart, selectionEnd, true);
+const std::string indentedText = easypad::applyTextChanges(text, indented.changes);
 
 // 回车续写列表
-const notepad::ListEnterResult next =
-    notepad::continueListOnEnter(lineText, caretOffsetInLine);
+const easypad::ListEnterResult next =
+    easypad::continueListOnEnter(lineText, caretOffsetInLine);
 if (next.handled)
 {
     // 用 [next.replaceFrom, next.replaceTo) 替换为 next.insert
@@ -470,18 +470,18 @@ if (next.handled)
 ```cpp
 #include "core/TextUtils.h"
 
-const notepad::TextPosition pos = notepad::text::positionAt(text, byteOffset);
-const std::size_t offset = notepad::text::offsetAt(text, pos);
-const notepad::TextLanguage language =
-    notepad::text::detectLanguageFromName("README.md");
-const std::size_t words = notepad::text::countWords(text);
+const easypad::TextPosition pos = easypad::text::positionAt(text, byteOffset);
+const std::size_t offset = easypad::text::offsetAt(text, pos);
+const easypad::TextLanguage language =
+    easypad::text::detectLanguageFromName("README.md");
+const std::size_t words = easypad::text::countWords(text);
 ```
 
 #### 4.3.7 应用层扩展点
 
-- `notepad::EditorHost`（`src/app/EditorHost.h`）：封装 Scintilla 的创建、宿主窗口、通知、主题、空白字符与编辑命令。属于应用层，不承诺与核心库相同的稳定性。
-- `notepad::GetEditorPalette` / `notepad::GetEditorThemeName`（`src/app/EditorThemes.h`）：查询六套内置主题的语法配色与名称。
-- `notepad::App`（`src/app/App.h`）：主窗口与文档管理，可参考其主题应用、菜单构建与快捷键分发方式。
+- `easypad::EditorHost`（`src/app/EditorHost.h`）：封装 Scintilla 的创建、宿主窗口、通知、主题、空白字符与编辑命令。属于应用层，不承诺与核心库相同的稳定性。
+- `easypad::GetEditorPalette` / `easypad::GetEditorThemeName`（`src/app/EditorThemes.h`）：查询六套内置主题的语法配色与名称。
+- `easypad::App`（`src/app/App.h`）：主窗口与文档管理，可参考其主题应用、菜单构建与快捷键分发方式。
 
 ### 4.4 典型使用场景
 
@@ -548,8 +548,8 @@ const std::size_t words = notepad::text::countWords(text);
 
 | CMake 选项 | 默认值 | 说明 |
 |---|---|---|
-| `NOTEPAD_BUILD_APP` | `ON` | 构建 GUI 应用 `NotepadStudio` |
-| `NOTEPAD_BUILD_TESTS` | `ON` | 构建 Catch2 单元测试 `notepad_tests` |
+| `EASYPAD_BUILD_APP` | `ON` | 构建 GUI 应用 `EasyPad` |
+| `EASYPAD_BUILD_TESTS` | `ON` | 构建 Catch2 单元测试 `easypad_tests` |
 | `CMAKE_BUILD_TYPE` | 由脚本设为 `Release` | 构建类型 |
 | `CMAKE_MSVC_RUNTIME_LIBRARY` | `MultiThreaded` | 静态 CRT（/MT） |
 | `CMAKE_CXX_STANDARD` | `20` | 强制 C++20 |
@@ -581,14 +581,14 @@ SetWhitespaceVisible(true);
 
 ### Q2：提示 `MSVC was not found`？
 
-请在 **Visual Studio Developer PowerShell** 中运行构建脚本，或安装带有「使用 C++ 的桌面开发」工作负载的 VS 2022 Build Tools，并设置 `NOTEPAD_MSVC_ROOT` 等环境变量。
+请在 **Visual Studio Developer PowerShell** 中运行构建脚本，或安装带有「使用 C++ 的桌面开发」工作负载的 VS 2022 Build Tools，并设置 `EASYPAD_MSVC_ROOT` 等环境变量。
 
-### Q3：链接时报 `LNK1104: cannot open file ...NotepadStudio.exe`？
+### Q3：链接时报 `LNK1104: cannot open file ...EasyPad.exe`？
 
 上一次运行的编辑器进程仍在占用可执行文件。关闭窗口，或执行：
 
 ```powershell
-Get-Process NotepadStudio -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process EasyPad -ErrorAction SilentlyContinue | Stop-Process -Force
 ```
 
 然后重新构建。
@@ -709,12 +709,12 @@ ctest --test-dir build/msvc --output-on-failure
 ## 8. 项目结构
 
 ```text
-notepad/
+EasyPad/
 ├─ CMakeLists.txt              # 顶层构建配置
 ├─ CHANGELOG.md                # 更新记录
 ├─ README.md
 ├─ src/
-│  ├─ core/                    # 与 UI 解耦的核心库 notepad_core
+│  ├─ core/                    # 与 UI 解耦的核心库 easypad_core
 │  │  ├─ TextTypes.h           # 语言、编码、换行、问题、格式化结果
 │  │  ├─ TextUtils.h/.cpp      # UTF-8/UTF-16、行列转换、语言识别、字数统计
 │  │  ├─ DocumentIO.h/.cpp     # 文本读取、编码识别、保存
@@ -729,7 +729,7 @@ notepad/
 │     ├─ EditorThemes.h/.cpp   # 六套编辑器配色
 │     ├─ ViewModeToggle.h/.cpp # 标题栏编辑/预览胶囊
 │     ├─ app.rc                # 应用资源
-│     └─ res/NotepadStudio.ico # 多尺寸应用图标
+│     └─ res/EasyPad.ico       # 多尺寸应用图标
 ├─ tests/
 │  └─ test_core.cpp            # Catch2 单元测试
 ├─ thirdParty/                 # 内置第三方依赖
@@ -754,7 +754,7 @@ notepad/
 ```text
 MIT License
 
-Copyright (c) 2026 Notepad Studio contributors
+Copyright (c) 2026 EasyPad contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

@@ -6,7 +6,7 @@
 #undef min
 #undef max
 
-namespace notepad
+namespace easypad
 {
     namespace
     {

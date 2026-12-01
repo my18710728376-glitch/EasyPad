@@ -13,10 +13,10 @@
 
 namespace
 {
-    bool hasRunWith(const notepad::PreviewLine& line, const std::wstring& text,
-        bool (notepad::PreviewInlineStyle::*flag) = nullptr)
+    bool hasRunWith(const easypad::PreviewLine& line, const std::wstring& text,
+        bool (easypad::PreviewInlineStyle::*flag) = nullptr)
     {
-        for (const notepad::PreviewRun& run : line.runs)
+        for (const easypad::PreviewRun& run : line.runs)
         {
             if (run.text.find(text) == std::wstring::npos)
             {
@@ -34,10 +34,10 @@ namespace
         return false;
     }
 
-    bool hasLineWith(const notepad::PreviewDocument& document, notepad::PreviewLineStyle style,
+    bool hasLineWith(const easypad::PreviewDocument& document, easypad::PreviewLineStyle style,
         const std::wstring& text)
     {
-        for (const notepad::PreviewLine& line : document.lines)
+        for (const easypad::PreviewLine& line : document.lines)
         {
             if (line.style == style && hasRunWith(line, text))
             {
@@ -50,7 +50,7 @@ namespace
 
 TEST_CASE("文本工具：语言识别与位置换算", "[text]")
 {
-    using namespace notepad;
+    using namespace easypad;
 
     REQUIRE(text::detectLanguageFromName("README.md") == TextLanguage::MARKDOWN);
     REQUIRE(text::detectLanguageFromName("config.yml") == TextLanguage::YAML);
@@ -70,7 +70,7 @@ TEST_CASE("文本工具：语言识别与位置换算", "[text]")
 
 TEST_CASE("文本工具：UTF 编码往返", "[text]")
 {
-    using namespace notepad;
+    using namespace easypad;
 
     const std::string original = "Hello 世界 😀";
     const std::string littleEndian = text::utf8ToUtf16(original, true, true);
@@ -85,7 +85,7 @@ TEST_CASE("文本工具：UTF 编码往返", "[text]")
 
 TEST_CASE("JSON：校验与错误位置", "[json]")
 {
-    using namespace notepad;
+    using namespace easypad;
 
     REQUIRE(validateJson("{\"name\":\"test\",\"age\":30}").issues.empty());
 
@@ -102,7 +102,7 @@ TEST_CASE("JSON：校验与错误位置", "[json]")
 
     const std::string trailingComma =
         "{\n"
-        "  \"name\": \"Notepad Studio\",\n"
+        "  \"name\": \"EasyPad\",\n"
         "  \"features\": [\"Markdown\", \"JSON\", \"YAML\",]\n"
         "}";
     const ValidationResult trailingResult = validateJson(trailingComma);
@@ -114,7 +114,7 @@ TEST_CASE("JSON：校验与错误位置", "[json]")
 
 TEST_CASE("JSON：格式化保留顺序与缩进", "[json]")
 {
-    using namespace notepad;
+    using namespace easypad;
 
     const FormatResult result = formatJson("{\"b\":2,\"a\":[1,2]}");
     REQUIRE(result.ok);
@@ -127,7 +127,7 @@ TEST_CASE("JSON：格式化保留顺序与缩进", "[json]")
 
 TEST_CASE("YAML：基本校验与 Tab 检测", "[yaml]")
 {
-    using namespace notepad;
+    using namespace easypad;
 
     const std::string valid = "server:\n  host: localhost\n  port: 8080\n";
     REQUIRE(validateYaml(valid).issues.empty());
@@ -146,7 +146,7 @@ TEST_CASE("YAML：基本校验与 Tab 检测", "[yaml]")
 
 TEST_CASE("YAML：缩进规范化与注释、块标量保留", "[yaml]")
 {
-    using namespace notepad;
+    using namespace easypad;
 
     const std::string source =
         "# 顶部注释\n"
@@ -168,7 +168,7 @@ TEST_CASE("YAML：缩进规范化与注释、块标量保留", "[yaml]")
 
 TEST_CASE("YAML：奇数缩进给出警告", "[yaml]")
 {
-    using namespace notepad;
+    using namespace easypad;
 
     const ValidationResult result = validateYaml("a:\n   b: 1\n");
     REQUIRE_FALSE(result.hasErrors());
@@ -182,7 +182,7 @@ TEST_CASE("YAML：奇数缩进给出警告", "[yaml]")
 
 TEST_CASE("Markdown 列表：切换、编号与嵌套", "[list]")
 {
-    using namespace notepad;
+    using namespace easypad;
 
     const std::string plain = "a\nb";
     ListEditResult bullet = toggleList(plain, 0, plain.size(), MarkdownListKind::BULLET);
@@ -207,7 +207,7 @@ TEST_CASE("Markdown 列表：切换、编号与嵌套", "[list]")
 
 TEST_CASE("Markdown 列表：回车续写与空项退出", "[list]")
 {
-    using namespace notepad;
+    using namespace easypad;
 
     const std::string bullet = "- foo";
     const ListEnterResult bulletEnter = continueListOnEnter(bullet, bullet.size());
@@ -238,7 +238,7 @@ TEST_CASE("Markdown 列表：回车续写与空项退出", "[list]")
 
 TEST_CASE("Markdown 列表：缩进与反缩进", "[list]")
 {
-    using namespace notepad;
+    using namespace easypad;
 
     const std::string text = "a\nb";
     ListEditResult indent = indentLines(text, 0, text.size(), true);
@@ -251,7 +251,7 @@ TEST_CASE("Markdown 列表：缩进与反缩进", "[list]")
 
 TEST_CASE("Markdown 预览：标题、任务、代码与内联样式", "[markdown]")
 {
-    using namespace notepad;
+    using namespace easypad;
 
     const std::string markdown =
         "# 标题\n\n"
@@ -288,7 +288,7 @@ TEST_CASE("Markdown 预览：标题、任务、代码与内联样式", "[markdow
 
 TEST_CASE("Markdown 预览：表格与分隔线", "[markdown]")
 {
-    using namespace notepad;
+    using namespace easypad;
 
     const std::string markdown =
         "| A | B |\n"

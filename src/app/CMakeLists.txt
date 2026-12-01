@@ -16,7 +16,7 @@ file(GLOB LEXILLA_SOURCES
     ${PROJECT_SOURCE_DIR}/thirdParty/Lexilla/lexers/Lex*.cxx
 )
 
-add_executable(NotepadStudio WIN32
+add_executable(EasyPad WIN32
     main.cpp
     App.cpp
     EditorHost.cpp
@@ -27,7 +27,7 @@ add_executable(NotepadStudio WIN32
     ${LEXILLA_SOURCES}
 )
 
-target_include_directories(NotepadStudio PRIVATE
+target_include_directories(EasyPad PRIVATE
     ${PROJECT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${PROJECT_SOURCE_DIR}/thirdParty/ZufyUI
@@ -38,7 +38,7 @@ target_include_directories(NotepadStudio PRIVATE
     ${PROJECT_SOURCE_DIR}/thirdParty/Lexilla/lexlib
 )
 
-target_compile_definitions(NotepadStudio PRIVATE
+target_compile_definitions(EasyPad PRIVATE
     UNICODE
     _UNICODE
     _WIN32_WINNT=0x0A00
@@ -46,15 +46,15 @@ target_compile_definitions(NotepadStudio PRIVATE
     _CRT_SECURE_NO_WARNINGS
 )
 
-target_compile_options(NotepadStudio PRIVATE
+target_compile_options(EasyPad PRIVATE
     /bigobj
     /utf-8
     /permissive-
     /Zc:__cplusplus
 )
 
-target_link_libraries(NotepadStudio PRIVATE
-    notepad_core
+target_link_libraries(EasyPad PRIVATE
+    easypad_core
     user32
     gdi32
     winspool
@@ -83,6 +83,6 @@ target_link_libraries(NotepadStudio PRIVATE
     version
 )
 
-target_link_options(NotepadStudio PRIVATE
+target_link_options(EasyPad PRIVATE
     /NODEFAULTLIB:OLDNAMES
 )

@@ -4,7 +4,7 @@
 
 #include "TextTypes.h"
 
-namespace notepad
+namespace easypad
 {
     /**
      * @brief 校验 YAML 文本（语法、Tab 缩进、缩进规范），返回精确行列位置。
