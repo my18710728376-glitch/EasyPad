@@ -1,0 +1,898 @@
+#include "EditorHost.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+#include <commctrl.h>
+
+#include "Scintilla.h"
+#include "SciLexer.h"
+#include "ILexer.h"
+#include "Lexilla.h"
+
+#include "core/MarkdownListService.h"
+
+#undef min
+#undef max
+
+namespace notepad
+{
+    namespace
+    {
+        int RgbaColor(int rgb, int alpha)
+        {
+            return (rgb & 0x00FFFFFF) | ((alpha & 0xFF) << 24);
+        }
+
+        std::size_t MapPosition(const std::vector<TextChange>& changes, std::size_t position)
+        {
+            std::size_t delta = 0;
+            for (const TextChange& change : changes)
+            {
+                if (position < change.from)
+                {
+                    break;
+                }
+                if (position >= change.to)
+                {
+                    delta += change.insert.size() - (change.to - change.from);
+                }
+                else
+                {
+                    return change.from + delta + change.insert.size();
+                }
+            }
+            return position + delta;
+        }
+
+        const char* LexerName(TextLanguage language)
+        {
+            switch (language)
+            {
+            case TextLanguage::JSON:
+                return "json";
+            case TextLanguage::YAML:
+                return "yaml";
+            case TextLanguage::MARKDOWN:
+                return "markdown";
+            case TextLanguage::PLAIN_TEXT:
+            default:
+                return "null";
+            }
+        }
+    }
+
+    EditorHost::EditorHost(ZufyUI::Window& window, Callbacks callbacks)
+        : window_(&window), callbacks_(std::move(callbacks))
+    {
+        CreateScintilla();
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+
+        hostWindow_ = view_->GetHostHwnd();
+        SetWindowSubclass(hostWindow_, &EditorHost::SubclassProc, kSubclassId,
+            reinterpret_cast<DWORD_PTR>(this));
+        SetWindowSubclass(sciWindow_, &EditorHost::InputSubclassProc, kInputSubclassId,
+            reinterpret_cast<DWORD_PTR>(this));
+
+        ConfigureEditor();
+        ApplyTheme(EditorThemeId::LIGHT);
+        SetLanguage(TextLanguage::PLAIN_TEXT);
+    }
+
+    EditorHost::~EditorHost()
+    {
+        if (sciWindow_ != nullptr)
+        {
+            RemoveWindowSubclass(sciWindow_, &EditorHost::InputSubclassProc, kInputSubclassId);
+        }
+        if (hostWindow_ != nullptr)
+        {
+            KillTimer(hostWindow_, kContentTimerId);
+            KillTimer(hostWindow_, kValidationTimerId);
+            RemoveWindowSubclass(hostWindow_, &EditorHost::SubclassProc, kSubclassId);
+        }
+
+        view_.reset();
+        hostWindow_ = nullptr;
+        sciWindow_ = nullptr;
+    }
+
+    void EditorHost::CreateScintilla()
+    {
+        if (window_ == nullptr || window_->GetHwnd() == nullptr)
+        {
+            return;
+        }
+
+        Scintilla_RegisterClasses(GetModuleHandleW(nullptr));
+
+        view_ = std::make_shared<ZufyUI::HwndView>(window_->GetHwnd(), true);
+        const HWND host = view_->GetHostHwnd();
+        if (host == nullptr)
+        {
+            view_.reset();
+            return;
+        }
+
+        sciWindow_ = CreateWindowExW(0, L"Scintilla", L"",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPCHILDREN,
+            0, 0, 320, 240, host, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (sciWindow_ == nullptr)
+        {
+            view_.reset();
+            return;
+        }
+
+        view_->SetContentHwnd(sciWindow_, true);
+        view_->SetOnBoundsChanged([this](HWND, int width, int height)
+        {
+            if (sciWindow_ != nullptr && width > 0 && height > 0)
+            {
+                SetWindowPos(sciWindow_, nullptr, 0, 0, width, height,
+                    SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        });
+    }
+
+    void EditorHost::ConfigureEditor()
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+
+        SendMessageW(sciWindow_, SCI_SETCODEPAGE, SC_CP_UTF8, 0);
+        SendMessageW(sciWindow_, SCI_SETEOLMODE, SC_EOL_LF, 0);
+        SendMessageW(sciWindow_, SCI_SETTABWIDTH, 2, 0);
+        SendMessageW(sciWindow_, SCI_SETUSETABS, 0, 0);
+        SendMessageW(sciWindow_, SCI_SETINDENT, 2, 0);
+        SendMessageW(sciWindow_, SCI_SETTABINDENTS, TRUE, 0);
+        SendMessageW(sciWindow_, SCI_SETBACKSPACEUNINDENTS, TRUE, 0);
+        SendMessageW(sciWindow_, SCI_SETMARGINTYPEN, 0, SC_MARGIN_NUMBER);
+        SendMessageW(sciWindow_, SCI_SETMARGINWIDTHN, 0, 54);
+        SendMessageW(sciWindow_, SCI_SETMARGINWIDTHN, 1, 0);
+        SendMessageW(sciWindow_, SCI_SETMARGINWIDTHN, 2, 0);
+        SendMessageW(sciWindow_, SCI_SETCARETLINEVISIBLE, TRUE, 0);
+        SendMessageW(sciWindow_, SCI_SETCARETSTYLE, CARETSTYLE_LINE, 0);
+        SendMessageW(sciWindow_, SCI_SETMULTIPLESELECTION, TRUE, 0);
+        SendMessageW(sciWindow_, SCI_SETADDITIONALSELECTIONTYPING, TRUE, 0);
+        SendMessageW(sciWindow_, SCI_SETEXTRAASCENT, 2, 0);
+        SendMessageW(sciWindow_, SCI_SETEXTRADESCENT, 2, 0);
+        SendMessageW(sciWindow_, SCI_SETWRAPVISUALFLAGS, SC_WRAPVISUALFLAG_END, 0);
+        SendMessageW(sciWindow_, SCI_SETSCROLLWIDTHTRACKING, TRUE, 0);
+        SendMessageW(sciWindow_, SCI_SETINDICATORCURRENT, 0, 0);
+        SendMessageW(sciWindow_, SCI_INDICSETSTYLE, 0, INDIC_SQUIGGLE);
+        SendMessageW(sciWindow_, SCI_INDICSETUNDER, 0, TRUE);
+        SendMessageW(sciWindow_, SCI_INDICSETSTYLE, 1, INDIC_SQUIGGLE);
+        SendMessageW(sciWindow_, SCI_INDICSETUNDER, 1, TRUE);
+        SendMessageW(sciWindow_, SCI_SETWRAPMODE, wrap_ ? SC_WRAP_WORD : SC_WRAP_NONE, 0);
+    }
+
+    void EditorHost::SetLanguage(TextLanguage language)
+    {
+        language_ = language;
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+
+        ILexer5* lexer = ::CreateLexer(LexerName(language));
+        if (lexer == nullptr)
+        {
+            lexer = ::CreateLexer("null");
+        }
+        SendMessageW(sciWindow_, SCI_SETILEXER, 0, reinterpret_cast<sptr_t>(lexer));
+        ApplyColors();
+        SendMessageW(sciWindow_, SCI_COLOURISE, 0, static_cast<sptr_t>(-1));
+    }
+
+    void EditorHost::SetTextSilently(const std::string& utf8Text, std::size_t caretPosition)
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+
+        loading_ = true;
+        SendMessageW(sciWindow_, SCI_SETTEXT, 0, reinterpret_cast<LPARAM>(utf8Text.c_str()));
+        SendMessageW(sciWindow_, SCI_EMPTYUNDOBUFFER, 0, 0);
+        SendMessageW(sciWindow_, SCI_SETSAVEPOINT, 0, 0);
+        SendMessageW(sciWindow_, SCI_SETCURRENTPOS, 0, static_cast<sptr_t>(caretPosition));
+        SendMessageW(sciWindow_, SCI_SCROLLCARET, 0, 0);
+        loading_ = false;
+    }
+
+    std::string EditorHost::GetText() const
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return {};
+        }
+
+        const int length = static_cast<int>(SendMessageW(sciWindow_, SCI_GETLENGTH, 0, 0));
+        if (length <= 0)
+        {
+            return {};
+        }
+
+        std::vector<char> buffer(static_cast<std::size_t>(length) + 1, '\0');
+        SendMessageW(sciWindow_, SCI_GETTEXT, static_cast<WPARAM>(length + 1),
+            reinterpret_cast<LPARAM>(buffer.data()));
+        return std::string(buffer.data(), static_cast<std::size_t>(length));
+    }
+
+    std::string EditorHost::GetRange(std::size_t from, std::size_t to) const
+    {
+        if (sciWindow_ == nullptr || to <= from)
+        {
+            return {};
+        }
+
+        const std::size_t length = to - from;
+        std::vector<char> buffer(length + 1, '\0');
+        Sci_TextRange range{};
+        range.chrg.cpMin = static_cast<Sci_PositionCR>(from);
+        range.chrg.cpMax = static_cast<Sci_PositionCR>(to);
+        range.lpstrText = buffer.data();
+        SendMessageW(sciWindow_, SCI_GETTEXTRANGE, 0, reinterpret_cast<LPARAM>(&range));
+        return std::string(buffer.data(), length);
+    }
+
+    void EditorHost::ReplaceRange(std::size_t from, std::size_t to, const std::string& text)
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+
+        SendMessageW(sciWindow_, SCI_SETTARGETRANGE, from, static_cast<sptr_t>(to));
+        SendMessageW(sciWindow_, SCI_REPLACETARGET, static_cast<WPARAM>(-1),
+            reinterpret_cast<LPARAM>(text.c_str()));
+    }
+
+    void EditorHost::ReplaceAllText(const std::string& utf8Text)
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+
+        const int line = GetCursorLine() - 1;
+        const std::size_t length = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETLENGTH, 0, 0));
+
+        SendMessageW(sciWindow_, SCI_BEGINUNDOACTION, 0, 0);
+        ReplaceRange(0, length, utf8Text);
+        SendMessageW(sciWindow_, SCI_ENDUNDOACTION, 0, 0);
+
+        const int lineCount = GetLineCount();
+        const int targetLine = std::max(0, std::min(line, lineCount - 1));
+        const std::size_t position = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_POSITIONFROMLINE, static_cast<WPARAM>(targetLine), 0));
+        SetCursorPosition(position);
+    }
+
+    void EditorHost::SetCursorPosition(std::size_t position)
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+        SendMessageW(sciWindow_, SCI_GOTOPOS, position, 0);
+        SendMessageW(sciWindow_, SCI_SCROLLCARET, 0, 0);
+    }
+
+    std::size_t EditorHost::GetCursorPosition() const
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return 0;
+        }
+        return static_cast<std::size_t>(SendMessageW(sciWindow_, SCI_GETCURRENTPOS, 0, 0));
+    }
+
+    void EditorHost::ApplyTheme(EditorThemeId themeId)
+    {
+        theme_ = themeId;
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+
+        ApplyColors();
+        SendMessageW(sciWindow_, SCI_COLOURISE, 0, static_cast<sptr_t>(-1));
+    }
+
+    void EditorHost::SetWhitespaceVisible(bool visible)
+    {
+        showWhitespace_ = visible;
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+
+        SendMessageW(sciWindow_, SCI_SETWHITESPACESIZE, 2, 0);
+        if (visible)
+        {
+            const EditorPalette& palette = GetEditorPalette(theme_);
+            SendMessageW(sciWindow_, SCI_SETWHITESPACEFORE, TRUE, palette.whitespace);
+            SendMessageW(sciWindow_, SCI_SETVIEWWS, SCWS_VISIBLEALWAYS, 0);
+        }
+        else
+        {
+            SendMessageW(sciWindow_, SCI_SETVIEWWS, SCWS_INVISIBLE, 0);
+        }
+    }
+
+    void EditorHost::SetWrap(bool wrap)
+    {
+        wrap_ = wrap;
+        if (sciWindow_ != nullptr)
+        {
+            SendMessageW(sciWindow_, SCI_SETWRAPMODE, wrap ? SC_WRAP_WORD : SC_WRAP_NONE, 0);
+        }
+    }
+
+    void EditorHost::SetDefaultStyles()
+    {
+        const EditorPalette& palette = GetEditorPalette(theme_);
+
+        SendMessageW(sciWindow_, SCI_STYLESETFONT, STYLE_DEFAULT,
+            reinterpret_cast<LPARAM>("Consolas"));
+        SendMessageW(sciWindow_, SCI_STYLESETSIZE, STYLE_DEFAULT, 12);
+        SendMessageW(sciWindow_, SCI_STYLESETFORE, STYLE_DEFAULT, palette.foreground);
+        SendMessageW(sciWindow_, SCI_STYLESETBACK, STYLE_DEFAULT, palette.background);
+        SendMessageW(sciWindow_, SCI_STYLECLEARALL, 0, 0);
+
+        SendMessageW(sciWindow_, SCI_STYLESETFORE, STYLE_LINENUMBER, palette.gutterForeground);
+        SendMessageW(sciWindow_, SCI_STYLESETBACK, STYLE_LINENUMBER, palette.gutterBackground);
+        SendMessageW(sciWindow_, SCI_STYLESETSIZE, STYLE_LINENUMBER, 10);
+        SendMessageW(sciWindow_, SCI_SETMARGINBACKN, 0, palette.gutterBackground);
+
+        SendMessageW(sciWindow_, SCI_SETCARETFORE, palette.caret, 0);
+        SendMessageW(sciWindow_, SCI_SETCARETLINEBACK, palette.currentLine, 0);
+        SendMessageW(sciWindow_, SCI_SETCARETLINEVISIBLEALWAYS, TRUE, 0);
+        // 选中背景：完全不透明，边界清晰；前景沿用语法颜色，保证文字可读性
+        SendMessageW(sciWindow_, SCI_SETSELBACK, TRUE, palette.selection);
+        SendMessageW(sciWindow_, SCI_SETSELALPHA, SC_ALPHA_NOALPHA, 0);
+        SendMessageW(sciWindow_, SCI_SETADDITIONALSELALPHA, SC_ALPHA_NOALPHA, 0);
+        SendMessageW(sciWindow_, SCI_SETELEMENTCOLOUR, SC_ELEMENT_SELECTION_INACTIVE_BACK,
+            RgbaColor(palette.selection, 255));
+        SendMessageW(sciWindow_, SCI_SETELEMENTCOLOUR, SC_ELEMENT_SELECTION_INACTIVE_TEXT,
+            RgbaColor(palette.foreground, 255));
+        SendMessageW(sciWindow_, SCI_STYLESETFORE, STYLE_BRACELIGHT, palette.keyword);
+        SendMessageW(sciWindow_, SCI_STYLESETBOLD, STYLE_BRACELIGHT, TRUE);
+        SendMessageW(sciWindow_, SCI_STYLESETFORE, STYLE_BRACEBAD, palette.error);
+        SendMessageW(sciWindow_, SCI_STYLESETBOLD, STYLE_BRACEBAD, TRUE);
+        SendMessageW(sciWindow_, SCI_STYLESETFORE, STYLE_INDENTGUIDE, palette.gutterForeground);
+
+        SendMessageW(sciWindow_, SCI_INDICSETFORE, 0, palette.error);
+        SendMessageW(sciWindow_, SCI_INDICSETFORE, 1,
+            palette.isDark ? RGB(255, 184, 108) : RGB(154, 103, 0));
+        SendMessageW(sciWindow_, SCI_SETWHITESPACEFORE, TRUE, palette.whitespace);
+        SendMessageW(sciWindow_, SCI_SETWHITESPACESIZE, 2, 0);
+    }
+
+    void EditorHost::ApplyStyle(int style, int foreground, bool bold, bool italic)
+    {
+        SendMessageW(sciWindow_, SCI_STYLESETFORE, style, foreground);
+        SendMessageW(sciWindow_, SCI_STYLESETBOLD, style, bold ? TRUE : FALSE);
+        SendMessageW(sciWindow_, SCI_STYLESETITALIC, style, italic ? TRUE : FALSE);
+    }
+
+    void EditorHost::ApplyLexerStyles()
+    {
+        const EditorPalette& palette = GetEditorPalette(theme_);
+
+        switch (language_)
+        {
+        case TextLanguage::JSON:
+            ApplyStyle(SCE_JSON_DEFAULT, palette.foreground);
+            ApplyStyle(SCE_JSON_NUMBER, palette.number);
+            ApplyStyle(SCE_JSON_STRING, palette.string);
+            ApplyStyle(SCE_JSON_STRINGEOL, palette.error);
+            ApplyStyle(SCE_JSON_PROPERTYNAME, palette.property);
+            ApplyStyle(SCE_JSON_ESCAPESEQUENCE, palette.string);
+            ApplyStyle(SCE_JSON_LINECOMMENT, palette.comment, false, true);
+            ApplyStyle(SCE_JSON_BLOCKCOMMENT, palette.comment, false, true);
+            ApplyStyle(SCE_JSON_OPERATOR, palette.op);
+            ApplyStyle(SCE_JSON_URI, palette.link);
+            ApplyStyle(SCE_JSON_COMPACTIRI, palette.link);
+            ApplyStyle(SCE_JSON_KEYWORD, palette.keyword, true);
+            ApplyStyle(SCE_JSON_LDKEYWORD, palette.keyword, true);
+            ApplyStyle(SCE_JSON_ERROR, palette.error, true);
+            break;
+        case TextLanguage::YAML:
+            ApplyStyle(SCE_YAML_DEFAULT, palette.foreground);
+            ApplyStyle(SCE_YAML_COMMENT, palette.comment, false, true);
+            ApplyStyle(SCE_YAML_IDENTIFIER, palette.property);
+            ApplyStyle(SCE_YAML_KEYWORD, palette.keyword, true);
+            ApplyStyle(SCE_YAML_NUMBER, palette.number);
+            ApplyStyle(SCE_YAML_REFERENCE, palette.link);
+            ApplyStyle(SCE_YAML_DOCUMENT, palette.keyword, true);
+            ApplyStyle(SCE_YAML_TEXT, palette.foreground);
+            ApplyStyle(SCE_YAML_ERROR, palette.error, true);
+            ApplyStyle(SCE_YAML_OPERATOR, palette.op);
+            break;
+        case TextLanguage::MARKDOWN:
+            ApplyStyle(SCE_MARKDOWN_DEFAULT, palette.foreground);
+            ApplyStyle(SCE_MARKDOWN_LINE_BEGIN, palette.marker);
+            ApplyStyle(SCE_MARKDOWN_STRONG1, palette.foreground, true);
+            ApplyStyle(SCE_MARKDOWN_STRONG2, palette.foreground, true);
+            ApplyStyle(SCE_MARKDOWN_EM1, palette.foreground, false, true);
+            ApplyStyle(SCE_MARKDOWN_EM2, palette.foreground, false, true);
+            ApplyStyle(SCE_MARKDOWN_PRECHAR, palette.marker);
+            ApplyStyle(SCE_MARKDOWN_ULIST_ITEM, palette.marker);
+            ApplyStyle(SCE_MARKDOWN_OLIST_ITEM, palette.marker);
+            ApplyStyle(SCE_MARKDOWN_BLOCKQUOTE, palette.comment, false, true);
+            ApplyStyle(SCE_MARKDOWN_STRIKEOUT, palette.comment);
+            ApplyStyle(SCE_MARKDOWN_HRULE, palette.marker);
+            ApplyStyle(SCE_MARKDOWN_LINK, palette.link, false, true);
+            SendMessageW(sciWindow_, SCI_STYLESETUNDERLINE, SCE_MARKDOWN_LINK, TRUE);
+            ApplyStyle(SCE_MARKDOWN_CODE, palette.code);
+            ApplyStyle(SCE_MARKDOWN_CODE2, palette.code);
+            ApplyStyle(SCE_MARKDOWN_CODEBK, palette.code);
+            ApplyStyle(SCE_MARKDOWN_FRONT_MARK, palette.marker);
+            ApplyStyle(SCE_MARKDOWN_FRONT, palette.foreground);
+            ApplyStyle(SCE_MARKDOWN_FRONT_KEY, palette.property);
+            for (int level = 0; level < 6; ++level)
+            {
+                const int style = SCE_MARKDOWN_HEADER1 + level;
+                ApplyStyle(style, palette.heading, true);
+                SendMessageW(sciWindow_, SCI_STYLESETSIZE, style, 17 - level);
+            }
+            break;
+        case TextLanguage::PLAIN_TEXT:
+        default:
+            break;
+        }
+    }
+
+    void EditorHost::ApplyColors()
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+
+        SetDefaultStyles();
+        ApplyLexerStyles();
+        SendMessageW(sciWindow_, SCI_SETVIEWWS,
+            showWhitespace_ ? SCWS_VISIBLEALWAYS : SCWS_INVISIBLE, 0);
+        SendMessageW(sciWindow_, SCI_INDICSETSTYLE, 0, INDIC_SQUIGGLE);
+        SendMessageW(sciWindow_, SCI_INDICSETUNDER, 0, TRUE);
+        SendMessageW(sciWindow_, SCI_INDICSETSTYLE, 1, INDIC_SQUIGGLE);
+        SendMessageW(sciWindow_, SCI_INDICSETUNDER, 1, TRUE);
+    }
+
+    void EditorHost::Undo()
+    {
+        if (sciWindow_ != nullptr)
+        {
+            SendMessageW(sciWindow_, SCI_UNDO, 0, 0);
+            FocusEditor();
+        }
+    }
+
+    void EditorHost::Redo()
+    {
+        if (sciWindow_ != nullptr)
+        {
+            SendMessageW(sciWindow_, SCI_REDO, 0, 0);
+            FocusEditor();
+        }
+    }
+
+    void EditorHost::Cut()
+    {
+        if (sciWindow_ != nullptr)
+        {
+            SendMessageW(sciWindow_, SCI_CUT, 0, 0);
+            FocusEditor();
+        }
+    }
+
+    void EditorHost::Copy()
+    {
+        if (sciWindow_ != nullptr)
+        {
+            SendMessageW(sciWindow_, SCI_COPY, 0, 0);
+            FocusEditor();
+        }
+    }
+
+    void EditorHost::Paste()
+    {
+        if (sciWindow_ != nullptr)
+        {
+            SendMessageW(sciWindow_, SCI_PASTE, 0, 0);
+            FocusEditor();
+        }
+    }
+
+    void EditorHost::SelectAll()
+    {
+        if (sciWindow_ != nullptr)
+        {
+            SendMessageW(sciWindow_, SCI_SELECTALL, 0, 0);
+            FocusEditor();
+        }
+    }
+
+    void EditorHost::FocusEditor()
+    {
+        if (sciWindow_ != nullptr)
+        {
+            SetFocus(sciWindow_);
+        }
+    }
+
+    void EditorHost::ApplyListCommand(MarkdownListKind kind)
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+
+        const std::string text = GetText();
+        const std::size_t start = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETSELECTIONSTART, 0, 0));
+        const std::size_t end = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETSELECTIONEND, 0, 0));
+        const ListEditResult result = toggleList(text, start, end, kind);
+        if (result.changes.empty())
+        {
+            return;
+        }
+
+        ApplyChangesWithUndo(result.changes, start, end);
+        FocusEditor();
+    }
+
+    void EditorHost::IndentSelection(bool increase)
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+
+        const std::string text = GetText();
+        const std::size_t start = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETSELECTIONSTART, 0, 0));
+        const std::size_t end = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETSELECTIONEND, 0, 0));
+        const ListEditResult result = indentLines(text, start, end, increase);
+        if (result.changes.empty())
+        {
+            return;
+        }
+
+        ApplyChangesWithUndo(result.changes, start, end);
+        FocusEditor();
+    }
+
+    std::vector<TextChange> EditorHost::ApplyChangesWithUndo(const std::vector<TextChange>& changes,
+        std::size_t selectionStart, std::size_t selectionEnd)
+    {
+        std::vector<TextChange> descending = changes;
+        std::sort(descending.begin(), descending.end(), [](const TextChange& left, const TextChange& right)
+        {
+            return left.from > right.from;
+        });
+
+        SendMessageW(sciWindow_, SCI_BEGINUNDOACTION, 0, 0);
+        for (const TextChange& change : descending)
+        {
+            ReplaceRange(change.from, change.to, change.insert);
+        }
+        SendMessageW(sciWindow_, SCI_ENDUNDOACTION, 0, 0);
+
+        std::vector<TextChange> ascending = changes;
+        std::sort(ascending.begin(), ascending.end(), [](const TextChange& left, const TextChange& right)
+        {
+            return left.from < right.from;
+        });
+
+        const std::size_t newStart = MapPosition(ascending, selectionStart);
+        const std::size_t newEnd = MapPosition(ascending, selectionEnd);
+        SendMessageW(sciWindow_, SCI_SETSEL, newStart, static_cast<sptr_t>(newEnd));
+        SendMessageW(sciWindow_, SCI_SCROLLCARET, 0, 0);
+        return changes;
+    }
+
+    bool EditorHost::HandleListEnter()
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return false;
+        }
+
+        const std::size_t caret = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETCURRENTPOS, 0, 0));
+        const int line = static_cast<int>(
+            SendMessageW(sciWindow_, SCI_LINEFROMPOSITION, caret, 0));
+        const std::size_t lineStart = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_POSITIONFROMLINE, static_cast<WPARAM>(line), 0));
+        const std::size_t lineEnd = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETLINEENDPOSITION, static_cast<WPARAM>(line), 0));
+
+        const std::string lineText = GetRange(lineStart, lineEnd);
+        const std::size_t relativeCaret = caret >= lineStart ? caret - lineStart : 0;
+        const ListEnterResult result = continueListOnEnter(lineText, relativeCaret);
+        if (!result.handled)
+        {
+            return false;
+        }
+
+        SendMessageW(sciWindow_, SCI_BEGINUNDOACTION, 0, 0);
+        ReplaceRange(lineStart + result.replaceFrom, lineStart + result.replaceTo, result.insert);
+        SendMessageW(sciWindow_, SCI_ENDUNDOACTION, 0, 0);
+        const std::size_t newPosition = lineStart + result.replaceFrom + result.insert.size();
+        SendMessageW(sciWindow_, SCI_GOTOPOS, newPosition, 0);
+        SendMessageW(sciWindow_, SCI_SCROLLCARET, 0, 0);
+        return true;
+    }
+
+    void EditorHost::IndentWithTab(bool backward)
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+        SendMessageW(sciWindow_, backward ? SCI_BACKTAB : SCI_TAB, 0, 0);
+    }
+
+    void EditorHost::SetIssues(const std::vector<TextIssue>& issues)
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+
+        const std::size_t length = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETLENGTH, 0, 0));
+
+        for (int indicator = 0; indicator < 2; ++indicator)
+        {
+            SendMessageW(sciWindow_, SCI_SETINDICATORCURRENT, indicator, 0);
+            SendMessageW(sciWindow_, SCI_INDICATORCLEARRANGE, 0, static_cast<sptr_t>(length));
+        }
+
+        for (const TextIssue& issue : issues)
+        {
+            const int indicator = issue.severity == IssueSeverity::ERROR_LEVEL ? 0 : 1;
+            std::size_t from = std::min(issue.from, length);
+            std::size_t to = std::min(std::max(issue.to, from + 1), length);
+            if (from == length && length > 0)
+            {
+                from = length - 1;
+                to = length;
+            }
+            if (to > from)
+            {
+                SendMessageW(sciWindow_, SCI_SETINDICATORCURRENT, indicator, 0);
+                SendMessageW(sciWindow_, SCI_INDICATORFILLRANGE, from,
+                    static_cast<sptr_t>(to - from));
+            }
+        }
+    }
+
+    void EditorHost::JumpToIssue(const TextIssue& issue)
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+
+        const std::size_t length = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETLENGTH, 0, 0));
+        const std::size_t from = std::min(issue.from, length);
+        const std::size_t to = std::min(std::max(issue.to, from), length);
+        SendMessageW(sciWindow_, SCI_GOTOPOS, from, 0);
+        SendMessageW(sciWindow_, SCI_SETSEL, from, static_cast<sptr_t>(to));
+        SendMessageW(sciWindow_, SCI_SCROLLCARET, 0, 0);
+        FocusEditor();
+    }
+
+    void EditorHost::ArmContentTimer(int intervalMs)
+    {
+        if (hostWindow_ != nullptr)
+        {
+            SetTimer(hostWindow_, kContentTimerId, static_cast<UINT>(std::max(1, intervalMs)), nullptr);
+        }
+    }
+
+    void EditorHost::ArmValidationTimer(int intervalMs)
+    {
+        if (hostWindow_ != nullptr)
+        {
+            SetTimer(hostWindow_, kValidationTimerId, static_cast<UINT>(std::max(1, intervalMs)), nullptr);
+        }
+    }
+
+    void EditorHost::CancelTimers()
+    {
+        if (hostWindow_ != nullptr)
+        {
+            KillTimer(hostWindow_, kContentTimerId);
+            KillTimer(hostWindow_, kValidationTimerId);
+        }
+    }
+
+    int EditorHost::GetCursorLine() const
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return 1;
+        }
+        const auto position = static_cast<sptr_t>(SendMessageW(sciWindow_, SCI_GETCURRENTPOS, 0, 0));
+        return static_cast<int>(SendMessageW(sciWindow_, SCI_LINEFROMPOSITION, position, 0)) + 1;
+    }
+
+    int EditorHost::GetCursorColumn() const
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return 1;
+        }
+        const auto position = static_cast<sptr_t>(SendMessageW(sciWindow_, SCI_GETCURRENTPOS, 0, 0));
+        return static_cast<int>(SendMessageW(sciWindow_, SCI_GETCOLUMN, position, 0)) + 1;
+    }
+
+    int EditorHost::GetLineCount() const
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return 1;
+        }
+        return static_cast<int>(SendMessageW(sciWindow_, SCI_GETLINECOUNT, 0, 0));
+    }
+
+    std::size_t EditorHost::GetSelectionCharCount() const
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return 0;
+        }
+        const auto start = static_cast<sptr_t>(SendMessageW(sciWindow_, SCI_GETSELECTIONSTART, 0, 0));
+        const auto end = static_cast<sptr_t>(SendMessageW(sciWindow_, SCI_GETSELECTIONEND, 0, 0));
+        if (end <= start)
+        {
+            return 0;
+        }
+        return static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_COUNTCHARACTERS, start, static_cast<sptr_t>(end)));
+    }
+
+    LRESULT CALLBACK EditorHost::SubclassProc(HWND hwnd, UINT message, WPARAM wParam,
+        LPARAM lParam, UINT_PTR, DWORD_PTR referenceData)
+    {
+        auto* self = reinterpret_cast<EditorHost*>(referenceData);
+        if (self != nullptr)
+        {
+            const LRESULT result = self->HandleMessage(hwnd, message, wParam, lParam);
+            if (result != -1)
+            {
+                return result;
+            }
+        }
+        return DefSubclassProc(hwnd, message, wParam, lParam);
+    }
+
+    LRESULT CALLBACK EditorHost::InputSubclassProc(HWND hwnd, UINT message, WPARAM wParam,
+        LPARAM lParam, UINT_PTR, DWORD_PTR referenceData)
+    {
+        auto* self = reinterpret_cast<EditorHost*>(referenceData);
+        if (self == nullptr || self->callbacks_.onShortcut == nullptr)
+        {
+            return DefSubclassProc(hwnd, message, wParam, lParam);
+        }
+
+        if (message == WM_KEYDOWN || message == WM_SYSKEYDOWN)
+        {
+            self->suppressNextChar_ = false;
+
+            int modifiers = 0;
+            if ((GetKeyState(VK_CONTROL) & 0x8000) != 0)
+            {
+                modifiers |= SCMOD_CTRL;
+            }
+            if ((GetKeyState(VK_SHIFT) & 0x8000) != 0)
+            {
+                modifiers |= SCMOD_SHIFT;
+            }
+            if ((GetKeyState(VK_MENU) & 0x8000) != 0)
+            {
+                modifiers |= SCMOD_ALT;
+            }
+
+            if (self->callbacks_.onShortcut(static_cast<int>(wParam), modifiers))
+            {
+                self->suppressNextChar_ = true;
+                return 0;
+            }
+        }
+        else if (message == WM_CHAR)
+        {
+            if (self->suppressNextChar_)
+            {
+                self->suppressNextChar_ = false;
+                return 0;
+            }
+        }
+
+        return DefSubclassProc(hwnd, message, wParam, lParam);
+    }
+
+    LRESULT EditorHost::HandleMessage(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+    {
+        switch (message)
+        {
+        case WM_NOTIFY:
+        {
+            if (lParam == 0)
+            {
+                break;
+            }
+            auto* notification = reinterpret_cast<SCNotification*>(lParam);
+            switch (notification->nmhdr.code)
+            {
+            case SCN_MODIFIED:
+                if (!loading_
+                    && (notification->modificationType & (SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT)) != 0)
+                {
+                    if (callbacks_.onTextModified)
+                    {
+                        callbacks_.onTextModified();
+                    }
+                }
+                break;
+            case SCN_UPDATEUI:
+                if ((notification->updated & SC_UPDATE_SELECTION) != 0 && callbacks_.onSelectionChanged)
+                {
+                    callbacks_.onSelectionChanged();
+                }
+                break;
+            case SCN_KEY:
+                // Scintilla 5 不再主动发送 SCN_KEY，键盘输入由 InputSubclassProc 处理。
+                break;
+            default:
+                break;
+            }
+            break;
+        }
+        case WM_TIMER:
+            if (wParam == kContentTimerId)
+            {
+                KillTimer(hwnd, kContentTimerId);
+                if (callbacks_.onContentTimer)
+                {
+                    callbacks_.onContentTimer();
+                }
+                return 0;
+            }
+            if (wParam == kValidationTimerId)
+            {
+                KillTimer(hwnd, kValidationTimerId);
+                if (callbacks_.onValidationTimer)
+                {
+                    callbacks_.onValidationTimer();
+                }
+                return 0;
+            }
+            break;
+        case WM_DESTROY:
+            KillTimer(hwnd, kContentTimerId);
+            KillTimer(hwnd, kValidationTimerId);
+            break;
+        default:
+            break;
+        }
+        return -1;
+    }
+}

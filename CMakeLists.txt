@@ -1,0 +1,66 @@
+cmake_minimum_required(VERSION 3.20)
+
+project(NotepadStudio VERSION 1.0.0 LANGUAGES C CXX)
+
+if(WIN32)
+    enable_language(RC)
+endif()
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(NOTEPAD_BUILD_APP "Build the ZufyUI desktop application" ON)
+option(NOTEPAD_BUILD_TESTS "Build core unit tests" ON)
+
+if(MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    add_compile_options(/W4 /utf-8 /Zc:__cplusplus)
+    add_link_options(/NODEFAULTLIB:OLDNAMES)
+else()
+    add_compile_options(-Wall -Wextra)
+endif()
+
+set(YAML_CPP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(YAML_CPP_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+set(YAML_CPP_BUILD_CONTRIB OFF CACHE BOOL "" FORCE)
+set(YAML_CPP_INSTALL OFF CACHE BOOL "" FORCE)
+set(YAML_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+add_subdirectory(thirdParty/yaml-cpp EXCLUDE_FROM_ALL)
+
+add_library(md4c STATIC
+    thirdParty/md4c/src/md4c.c
+)
+target_include_directories(md4c PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdParty/md4c/src
+)
+
+add_library(notepad_core STATIC
+    src/core/TextUtils.cpp
+    src/core/DocumentIO.cpp
+    src/core/JsonService.cpp
+    src/core/YamlService.cpp
+    src/core/MarkdownListService.cpp
+    src/core/MarkdownPreview.cpp
+)
+target_include_directories(notepad_core PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdParty/nlohmann_json/single_include
+)
+target_link_libraries(notepad_core PUBLIC md4c yaml-cpp)
+
+if(NOTEPAD_BUILD_TESTS)
+    enable_testing()
+    add_executable(notepad_tests
+        tests/test_core.cpp
+    )
+    target_include_directories(notepad_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/thirdParty/Catch2/single_include
+    )
+    target_link_libraries(notepad_tests PRIVATE notepad_core)
+    add_test(NAME notepad_tests COMMAND notepad_tests)
+endif()
+
+if(NOTEPAD_BUILD_APP)
+    add_subdirectory(src/app)
+endif()

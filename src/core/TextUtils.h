@@ -1,0 +1,58 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+
+#include "TextTypes.h"
+
+namespace notepad::text
+{
+    /** @brief 返回 UTF-8 首字节对应的码点字节长度（非法首字节返回 1）。 */
+    std::size_t utf8CodePointLength(std::uint8_t leadByte);
+
+    /** @brief 计算字节偏移处的 1 基行列（列按 Unicode 码点计数）。 */
+    TextPosition positionAt(const std::string& utf8Text, std::size_t offset);
+
+    /** @brief 把 1 基行列转换为字节偏移（越界时夹到文本末尾）。 */
+    std::size_t offsetAt(const std::string& utf8Text, TextPosition position);
+
+    /** @brief 检测文本的主要换行符风格。 */
+    EolStyle detectEol(const std::string& text);
+
+    /** @brief 把所有换行符统一为 LF。 */
+    std::string normalizeToLf(const std::string& text);
+
+    /** @brief 把文本换行符统一为指定风格。 */
+    std::string convertEol(const std::string& text, EolStyle eol);
+
+    /** @brief 粗略判断内容是否为二进制（前 4KB 出现 NUL 即视为二进制）。 */
+    bool isProbablyBinary(const std::string& text);
+
+    /** @brief UTF-8 转 UTF-16 wstring（非法序列替换为 U+FFFD）。 */
+    std::wstring utf8ToWide(const std::string& utf8Text);
+
+    /** @brief UTF-16 wstring 转 UTF-8。 */
+    std::string wideToUtf8(const std::wstring& wideText);
+
+    /** @brief UTF-16 字节流（含/不含 BOM）转 UTF-8。 */
+    std::string utf16ToUtf8(const std::string& bytes, bool littleEndian);
+
+    /** @brief UTF-8 转 UTF-16 字节流，可选择写入 BOM。 */
+    std::string utf8ToUtf16(const std::string& utf8Text, bool littleEndian, bool withBom);
+
+    /** @brief 根据文件名后缀判断文档语言。 */
+    TextLanguage detectLanguageFromName(const std::string& fileName);
+
+    /** @brief 语言的中文显示名称。 */
+    const char* languageDisplayName(TextLanguage language);
+
+    /** @brief 语言对应的默认扩展名（含点号）。 */
+    const char* languageExtension(TextLanguage language);
+
+    /** @brief 把字节数格式化为易读文本。 */
+    std::string formatByteSize(std::uintmax_t bytes);
+
+    /** @brief 统计中英文混合文本的字数（CJK 每字计 1，拉丁/数字连续串计 1）。 */
+    std::size_t countWords(const std::string& utf8Text);
+}

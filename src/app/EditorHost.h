@@ -1,0 +1,122 @@
+#pragma once
+
+#include <cstddef>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "ZufyUIWidgets.h"
+#include "ZufyUIWindowTool.h"
+
+#include "core/MarkdownListService.h"
+#include "core/TextTypes.h"
+#include "EditorThemes.h"
+
+namespace notepad
+{
+    /**
+     * @brief 把 Scintilla 编辑窗口嵌入 ZufyUI 的 HwndView 宿主，并封装编辑命令。
+     * @details Scintilla 负责大文档渲染、语法高亮、撤销/重做、选择和输入法；
+     *          ZufyUI 负责应用外壳与其余界面。
+     */
+    class EditorHost
+    {
+    public:
+        struct Callbacks
+        {
+            std::function<void()> onTextModified;
+            std::function<void()> onSelectionChanged;
+            std::function<void()> onContentTimer;
+            std::function<void()> onValidationTimer;
+            std::function<bool(int key, int modifiers)> onShortcut;
+        };
+
+        EditorHost(ZufyUI::Window& window, Callbacks callbacks);
+        ~EditorHost();
+
+        EditorHost(const EditorHost&) = delete;
+        EditorHost& operator=(const EditorHost&) = delete;
+
+        std::shared_ptr<ZufyUI::HwndView> GetView() const { return view_; }
+        HWND GetWindowHandle() const { return sciWindow_; }
+        bool IsValid() const { return sciWindow_ != nullptr; }
+
+        void SetLanguage(TextLanguage language);
+        TextLanguage GetLanguage() const { return language_; }
+
+        void SetTextSilently(const std::string& utf8Text, std::size_t caretPosition = 0);
+        std::string GetText() const;
+        void ReplaceAllText(const std::string& utf8Text);
+        void SetCursorPosition(std::size_t position);
+        std::size_t GetCursorPosition() const;
+
+        void ApplyTheme(EditorThemeId themeId);
+        EditorThemeId GetTheme() const { return theme_; }
+        void SetWhitespaceVisible(bool visible);
+        bool IsWhitespaceVisible() const { return showWhitespace_; }
+        void SetWrap(bool wrap);
+        bool IsWrapEnabled() const { return wrap_; }
+
+        void Undo();
+        void Redo();
+        void Cut();
+        void Copy();
+        void Paste();
+        void SelectAll();
+        void FocusEditor();
+
+        void ApplyListCommand(MarkdownListKind kind);
+        void IndentSelection(bool increase);
+        bool HandleListEnter();
+        void IndentWithTab(bool backward);
+
+        void SetIssues(const std::vector<TextIssue>& issues);
+        void JumpToIssue(const TextIssue& issue);
+
+        void ArmContentTimer(int intervalMs);
+        void ArmValidationTimer(int intervalMs);
+        void CancelTimers();
+
+        int GetCursorLine() const;
+        int GetCursorColumn() const;
+        int GetLineCount() const;
+        std::size_t GetSelectionCharCount() const;
+
+    private:
+        static LRESULT CALLBACK SubclassProc(HWND hwnd, UINT message, WPARAM wParam,
+            LPARAM lParam, UINT_PTR subClassId, DWORD_PTR referenceData);
+        static LRESULT CALLBACK InputSubclassProc(HWND hwnd, UINT message, WPARAM wParam,
+            LPARAM lParam, UINT_PTR subClassId, DWORD_PTR referenceData);
+        LRESULT HandleMessage(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
+
+        void CreateScintilla();
+        void ConfigureEditor();
+        void ApplyColors();
+        void ApplyLexerStyles();
+        void ApplyStyle(int style, int foreground, bool bold = false, bool italic = false);
+        void SetDefaultStyles();
+        std::string GetRange(std::size_t from, std::size_t to) const;
+        void ReplaceRange(std::size_t from, std::size_t to, const std::string& text);
+        std::vector<TextChange> ApplyChangesWithUndo(const std::vector<TextChange>& changes,
+            std::size_t selectionStart, std::size_t selectionEnd);
+        void RestoreSelection(const std::vector<TextChange>& changes,
+            std::size_t selectionStart, std::size_t selectionEnd);
+
+        ZufyUI::Window* window_ = nullptr;
+        Callbacks callbacks_;
+        std::shared_ptr<ZufyUI::HwndView> view_;
+        HWND hostWindow_ = nullptr;
+        HWND sciWindow_ = nullptr;
+        TextLanguage language_ = TextLanguage::PLAIN_TEXT;
+        EditorThemeId theme_ = EditorThemeId::LIGHT;
+        bool showWhitespace_ = false;
+        bool wrap_ = false;
+        bool loading_ = false;
+        bool suppressNextChar_ = false;
+        static constexpr UINT_PTR kSubclassId = 1;
+        static constexpr UINT_PTR kInputSubclassId = 2;
+        static constexpr UINT_PTR kContentTimerId = 101;
+        static constexpr UINT_PTR kValidationTimerId = 102;
+    };
+}

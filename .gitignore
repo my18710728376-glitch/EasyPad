@@ -1,0 +1,27 @@
+# 构建输出
+/build/
+/out/
+/cmake-build-*/
+
+# 本地调试日志与截图
+/debug.log
+/.screenshots/
+
+# IDE / 编辑器
+.vs/
+.vscode/
+*.user
+*.suo
+*.VC.db
+*.VC.VC.opendb
+
+# 编译中间产物
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.log
+
+# 系统文件
+Thumbs.db
+Desktop.ini

@@ -1,0 +1,88 @@
+file(GLOB SCINTILLA_SOURCES
+    ${PROJECT_SOURCE_DIR}/thirdParty/Scintilla/src/*.cxx
+)
+list(APPEND SCINTILLA_SOURCES
+    ${PROJECT_SOURCE_DIR}/thirdParty/Scintilla/win32/ScintillaWin.cxx
+    ${PROJECT_SOURCE_DIR}/thirdParty/Scintilla/win32/PlatWin.cxx
+    ${PROJECT_SOURCE_DIR}/thirdParty/Scintilla/win32/SurfaceGDI.cxx
+    ${PROJECT_SOURCE_DIR}/thirdParty/Scintilla/win32/SurfaceD2D.cxx
+    ${PROJECT_SOURCE_DIR}/thirdParty/Scintilla/win32/ListBox.cxx
+    ${PROJECT_SOURCE_DIR}/thirdParty/Scintilla/win32/HanjaDic.cxx
+)
+
+file(GLOB LEXILLA_SOURCES
+    ${PROJECT_SOURCE_DIR}/thirdParty/Lexilla/src/*.cxx
+    ${PROJECT_SOURCE_DIR}/thirdParty/Lexilla/lexlib/*.cxx
+    ${PROJECT_SOURCE_DIR}/thirdParty/Lexilla/lexers/Lex*.cxx
+)
+
+add_executable(NotepadStudio WIN32
+    main.cpp
+    App.cpp
+    EditorHost.cpp
+    EditorThemes.cpp
+    ViewModeToggle.cpp
+    app.rc
+    ${SCINTILLA_SOURCES}
+    ${LEXILLA_SOURCES}
+)
+
+target_include_directories(NotepadStudio PRIVATE
+    ${PROJECT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${PROJECT_SOURCE_DIR}/thirdParty/ZufyUI
+    ${PROJECT_SOURCE_DIR}/thirdParty/Scintilla/include
+    ${PROJECT_SOURCE_DIR}/thirdParty/Scintilla/src
+    ${PROJECT_SOURCE_DIR}/thirdParty/Lexilla/include
+    ${PROJECT_SOURCE_DIR}/thirdParty/Lexilla/src
+    ${PROJECT_SOURCE_DIR}/thirdParty/Lexilla/lexlib
+)
+
+target_compile_definitions(NotepadStudio PRIVATE
+    UNICODE
+    _UNICODE
+    _WIN32_WINNT=0x0A00
+    WINVER=0x0A00
+    _CRT_SECURE_NO_WARNINGS
+)
+
+target_compile_options(NotepadStudio PRIVATE
+    /bigobj
+    /utf-8
+    /permissive-
+    /Zc:__cplusplus
+)
+
+target_link_libraries(NotepadStudio PRIVATE
+    notepad_core
+    user32
+    gdi32
+    winspool
+    comdlg32
+    advapi32
+    shell32
+    ole32
+    oleaut32
+    uuid
+    odbccp32
+    comctl32
+    imm32
+    winmm
+    d2d1
+    dwrite
+    dwmapi
+    d3d11
+    dxgi
+    dcomp
+    dxguid
+    shlwapi
+    windowscodecs
+    uiautomationcore
+    windowsapp
+    propsys
+    version
+)
+
+target_link_options(NotepadStudio PRIVATE
+    /NODEFAULTLIB:OLDNAMES
+)

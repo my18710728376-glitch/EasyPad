@@ -1,2 +1,778 @@
-# EasyPad
+# Notepad Studio
+
 基于 **ZufyUI + Scintilla + C++20** 构建的原生 Windows 文本编辑器，面向普通文本、Markdown 文档以及 JSON / YAML 配置文件的日常编辑与校验。
+
+界面使用 Direct2D / DirectComposition 绘制，编辑核心由 Scintilla 5 + Lexilla 提供；核心业务逻辑与 UI 解耦为独立的 `notepad_core` 静态库，可单独构建和测试。
+
+当前版本：**1.0.0**
+
+---
+
+## 目录
+
+- [1. 项目概述](#1-项目概述)
+- [2. 快速开始](#2-快速开始)
+- [3. 功能特性](#3-功能特性)
+- [4. 使用文档](#4-使用文档)
+- [5. 配置说明](#5-配置说明)
+- [6. 常见问题](#6-常见问题)
+- [7. 贡献指南](#7-贡献指南)
+- [8. 项目结构](#8-项目结构)
+- [9. 许可证](#9-许可证)
+
+---
+
+## 1. 项目概述
+
+### 1.1 项目简介
+
+Notepad Studio 是一个轻量、原生的 Windows 桌面编辑器。它不依赖 Web 运行时，窗口、控件、菜单、主题与动效全部由 C++ 直接绘制；文本编辑、语法高亮、撤销重做和大文档滚动交由 Scintilla 处理。
+
+项目主要解决三类日常需求：
+
+- 快速查看与修改普通文本、日志、配置文件；
+- 编写 Markdown 笔记并实时查看渲染效果；
+- 编辑 JSON / YAML 时快速格式化、校验并定位语法错误。
+
+### 1.2 设计目标
+
+- **原生与轻量**：单个可执行文件，静态 CRT，无额外运行时依赖。
+- **低延迟交互**：输入、预览与校验均采用节流/防抖策略，交互反馈目标为 100ms 以内。
+- **精确的数据工具**：JSON / YAML 错误定位到行列与字节范围，问题面板可直接跳转。
+- **核心与界面解耦**：文档编解码、格式化、校验、Markdown 解析、列表编辑均位于 `notepad_core`，不依赖窗口系统。
+- **统一的视觉语言**：工具栏、标签页、标题栏胶囊、菜单与状态栏共享同一套主题角色；内置六套编辑器主题。
+- **可维护与可测试**：C++20、RAII、智能指针、明确的所有权与 const 正确性；核心模块有 Catch2 单元测试覆盖。
+
+### 1.3 适用场景
+
+| 场景 | 说明 |
+|---|---|
+| 配置文件编辑 | JSON / YAML 语法高亮、格式化、校验与错误跳转 |
+| Markdown 写作 | 编辑与预览分屏，支持标题、列表、任务列表、代码块、表格 |
+| 日常文本处理 | 多标签、编码与换行符自动识别、撤销重做、自动换行 |
+| 教学与演示 | 清晰的原生界面、主题切换、空格 / Tab 可视化 |
+| C++ 桌面开发参考 | 展示 ZufyUI + Scintilla 的嵌入、主题与 Scintilla 通知集成方式 |
+
+### 1.4 技术栈
+
+| 组件 | 版本 | 用途 |
+|---|---|---|
+| C++ | C++20 | 应用与核心库 |
+| ZufyUI | 1.31.0 | Direct2D / DirectComposition 原生 UI |
+| Scintilla | 5.6.2 | 文本编辑引擎 |
+| Lexilla | 5.5.5 | JSON / YAML / Markdown 词法高亮 |
+| nlohmann/json | 3.11.3 | JSON 解析、校验、格式化（保留键顺序） |
+| yaml-cpp | 0.8.0 | YAML 解析与校验 |
+| md4c | 0.6.0 | Markdown 解析 |
+| Catch2 | 2.13.10 | 单元测试 |
+
+---
+
+## 2. 快速开始
+
+### 2.1 环境要求
+
+| 项目 | 要求 |
+|---|---|
+| 操作系统 | Windows 10 / Windows 11，x64 |
+| 编译器 | Visual Studio 2022 Build Tools 或完整版，安装「使用 C++ 的桌面开发」工作负载 |
+| Windows SDK | Windows 10 / 11 SDK |
+| CMake | 3.20 或更高 |
+| Ninja | 任意近期版本，需在 `PATH` 中 |
+| PowerShell | Windows PowerShell 5.1 或 PowerShell 7 |
+| Git | 可选，用于获取源码 |
+
+> 界面使用 Direct2D / DirectComposition。Windows 11 支持云母（Mica）背景；Windows 10 或系统关闭透明效果时会自动回退为纯色背景，属于预期行为。
+
+### 2.2 获取源码
+
+```powershell
+git clone <your-repository-url> notepad
+cd notepad
+```
+
+项目已内置所有第三方依赖，无需额外执行包管理器安装。
+
+### 2.3 构建
+
+推荐在 **Visual Studio Developer PowerShell** 中执行：
+
+```powershell
+# 默认 Release，构建应用并运行单元测试
+.\tools\build.ps1
+
+# 清理后重新构建
+.\tools\build.ps1 -Clean
+
+# 仅构建应用，跳过测试
+.\tools\build.ps1 -SkipTests
+
+# 构建 Debug 版本
+.\tools\build.ps1 -Configuration Debug
+```
+
+构建脚本会自动完成 CMake 配置、Ninja 构建与 CTest 测试。输出路径：
+
+```text
+build/msvc/src/app/NotepadStudio.exe
+```
+
+项目不提供安装程序，构建产物即为可直接运行的绿色版可执行文件；使用静态 CRT，无需额外安装 VC++ 运行库。
+
+手动构建方式：
+
+```powershell
+cmake -S . -B build/msvc -G Ninja `
+  -DCMAKE_BUILD_TYPE=Release `
+  -DCMAKE_C_COMPILER=cl.exe `
+  -DCMAKE_CXX_COMPILER=cl.exe `
+  -DNOTEPAD_BUILD_APP=ON `
+  -DNOTEPAD_BUILD_TESTS=ON
+
+cmake --build build/msvc --target NotepadStudio -j 8
+ctest --test-dir build/msvc --output-on-failure
+```
+
+> 手动构建同样需要资源编译器 `rc.exe` 与清单工具 `mt.exe`。在 Developer PowerShell 中通常已就绪；否则请使用 `build.ps1`，或显式传入 `-DCMAKE_RC_COMPILER` 与 `-DCMAKE_MT`。
+
+若当前终端不是 Developer PowerShell，构建脚本会尝试从以下位置查找 MSVC 与 Windows SDK，也可以通过环境变量覆盖：
+
+| 环境变量 | 含义 |
+|---|---|
+| `NOTEPAD_MSVC_ROOT` | MSVC 工具链根目录（包含 `bin/Hostx64/x64/cl.exe`） |
+| `NOTEPAD_WINSDK_INCLUDE` | Windows SDK 头文件目录（包含 `ucrt`、`um`、`shared`、`winrt`） |
+| `NOTEPAD_WINSDK_LIB` | Windows SDK 库目录（包含 `ucrt/x64`、`um/x64`） |
+| `NOTEPAD_WINSDK_BIN` | Windows SDK 工具目录（包含 `rc.exe`、`mt.exe`） |
+
+### 2.4 基础配置
+
+项目采用「开箱即用」策略，首次启动不需要任何配置文件：
+
+- 默认主题为浅色，自动换行关闭，空格 / Tab 标记关闭，问题面板隐藏；
+- 新建文件默认 UTF-8 + CRLF，缩进为 2 个空格；
+- 打开已有文件时自动识别编码与换行风格，保存时沿用原格式；
+- 主题、空白字符显示等运行时选项通过菜单切换，仅对当前会话生效。
+
+需要持久化配置时，可参考 [5.4 配置文件说明](#54-配置文件说明) 在应用层扩展。
+
+### 2.5 运行
+
+```powershell
+# 启动欢迎页
+.\build\msvc\src\app\NotepadStudio.exe
+
+# 启动并打开指定文件
+.\build\msvc\src\app\NotepadStudio.exe .\README.md
+```
+
+启动后可继续通过 `Ctrl+O` 打开更多文件，或在工具栏点击「打开」。
+
+### 2.6 最小化启动示例
+
+```powershell
+# 构建
+.\tools\build.ps1 -SkipTests
+
+# 创建一个 Markdown 示例文件并打开
+@'
+# Hello Notepad Studio
+
+- [ ] 第一项任务
+- [ ] 第二项任务
+
+`Ctrl+Shift+V` 可以在编辑 / 分屏 / 仅预览之间切换。
+'@ | Set-Content -Encoding UTF8 .\demo.md
+
+.\build\msvc\src\app\NotepadStudio.exe .\demo.md
+```
+
+### 2.7 验证构建
+
+```powershell
+ctest --test-dir build/msvc --output-on-failure
+```
+
+当前测试集包含 **12 个测试用例、76 项断言**，覆盖文本工具、JSON / YAML 校验与格式化、Markdown 列表变换与预览解析。
+
+---
+
+## 3. 功能特性
+
+### 3.1 编辑与文档管理
+
+- 普通文本与 Markdown 文档的创建、打开、多标签切换、保存、另存为。
+- 打开 UTF-8、UTF-8 BOM、UTF-16 LE / BE 文本（UTF-16 需带 BOM），保存时保持原编码。
+- 自动识别并保留 LF / CRLF 换行风格。
+- 二进制内容检测：前 4KB 出现 NUL 时拒绝作为文本打开。
+- 多标签、脏标记、关闭前保存提示。
+- 完整的撤销 / 重做、剪切 / 复制 / 粘贴、全选。
+- 自动换行开关（`Alt+Z`）。
+- 状态栏实时显示行列、选区字符数、字数、语言、编码 / 换行与问题数量。
+- 窗口尺寸自适应工作区，最小 900 × 600。
+
+### 3.2 Markdown
+
+- 编辑 + 实时分屏预览，输入停止约 90ms 后刷新。
+- 三种视图：编辑、分屏预览、仅预览；标题栏胶囊可一键在编辑 / 预览之间切换。
+- 支持标题、段落、粗体、斜体、删除线、行内代码、链接、引用、代码块、表格、分隔线、任务列表。
+- 预览不渲染原始 HTML，避免注入与样式污染。
+- 列表编辑：
+  - 有序列表、无序列表、任务列表互相切换；
+  - `Tab` / `Shift+Tab` 增加 / 减少缩进；
+  - `Enter` 自动续写列表，有序列表自动递增编号；
+  - 空列表项回车自动退出列表。
+
+### 3.3 JSON / YAML
+
+- Lexilla 语法高亮。
+- JSON：
+  - 2 空格格式化；
+  - 使用 `ordered_json`，格式化后保留键顺序；
+  - 语法错误精确定位到行、列与字节范围。
+- YAML：
+  - 2 空格缩进规范化；
+  - 保留注释与块标量；
+  - 检测 Tab 缩进错误；
+  - 非 2 空格缩进给出警告；
+  - 语法错误精确定位到行、列。
+- 编辑停止后约 340ms（90ms 内容防抖 + 250ms 校验计时）自动校验；手动校验会同时打开问题面板。
+- 编辑器波浪线高亮错误，问题面板点击可跳转到对应位置。
+- 格式化失败时保留原文，并显示错误位置。
+
+### 3.4 界面与体验
+
+- 原生 Fluent 风格：自定义标题栏、菜单栏、图标工具栏、标签页、状态栏、问题面板。
+- 六套内置主题：
+  - 浅色
+  - 深色
+  - Solarized 浅色
+  - Solarized 深色
+  - One Dark
+  - Monokai
+- 主题同步作用于窗口、菜单、工具栏、标签、编辑器语法配色、预览区与状态栏。
+- 浅色主题保留云母（Mica）窗口背景；其余主题使用与配色一致的纯色窗口底色，避免壁纸颜色干扰深色界面。
+- 标题栏右侧「编辑 / 预览」胶囊状态组件，带平滑滑块与颜色过渡动画。
+- 空格与 Tab 可视化：空格显示为点，Tab 显示为箭头。
+- 选中区域使用不透明高对比背景，所有主题下边界清晰、文字可读。
+- 多尺寸专属应用图标（16–256px），应用于窗口、任务栏、Alt+Tab 与资源管理器。
+- 无障碍支持：工具栏按钮、标题栏胶囊均设置可访问名称与描述，便于自动化与辅助技术识别。
+
+### 3.5 差异化优势
+
+- **原生而非 Web 套壳**：直接使用 Direct2D / DirectComposition，启动快、内存占用可控。
+- **核心逻辑可独立复用**：`notepad_core` 不依赖窗口系统，可用于 CLI、服务端或测试程序。
+- **数据错误定位精确**：不仅提示「语法错误」，还提供行列、字节范围与问题跳转。
+- **编码与换行不丢失**：打开什么编码就按什么编码保存，避免配置文件被隐式改写。
+- **列表编辑语义完整**：有序编号递增、任务列表、空项退出、缩进层级均有专门处理。
+- **预览安全**：Markdown 原始 HTML 不参与渲染。
+
+---
+
+## 4. 使用文档
+
+### 4.1 常用操作
+
+**新建文档**
+
+- `Ctrl+N`：新建普通文本。
+- `Ctrl+Shift+N`：新建 Markdown 文档。
+- 工具栏对应图标：文件图标 / 编辑图标。
+
+**打开与保存**
+
+- `Ctrl+O`：打开一个或多个文件。
+- `Ctrl+S`：保存当前文档。
+- `Ctrl+Shift+S`：另存为。
+- 保存时沿用文档原始编码与换行风格。
+
+**切换标签**
+
+- `Ctrl+Tab`：下一个标签。
+- `Ctrl+Shift+Tab`：上一个标签。
+- 点击标签右侧 `×` 关闭；有未保存修改时会弹出确认。
+
+**Markdown 预览**
+
+- `Ctrl+Shift+V`：在编辑 / 分屏 / 仅预览之间循环。
+- 标题栏胶囊：在「编辑」（分屏）与「预览」（仅预览）之间切换。
+- 菜单：**格式 → Markdown 视图**。
+
+**Markdown 列表**
+
+- 工具栏 `1.` / 列表图标 / 复选框图标：切换有序、无序、任务列表。
+- `Tab` / `Shift+Tab`：增加 / 减少一级缩进（2 个空格）。
+- 在列表行按 `Enter`：自动续写。
+- 在空列表项按 `Enter`：退出列表。
+
+**JSON / YAML**
+
+- `Ctrl+Shift+F`：格式化。
+- `Ctrl+Shift+K`：校验并打开问题面板。
+- 点击问题面板中的条目：跳转到对应行列。
+
+**主题与显示**
+
+- **设置 → 编辑器主题**：切换六套主题。
+- **视图 → 自动换行** 或 `Alt+Z`。
+- **视图 → 显示空格与 Tab 标记**：开关空白字符可视化。
+- **视图 → 显示/隐藏问题面板**。
+
+### 4.2 快捷键
+
+| 快捷键 | 功能 |
+|---|---|
+| `Ctrl+N` | 新建普通文本 |
+| `Ctrl+Shift+N` | 新建 Markdown |
+| `Ctrl+O` | 打开文件 |
+| `Ctrl+S` | 保存 |
+| `Ctrl+Shift+S` | 另存为 |
+| `Ctrl+W` | 关闭当前标签 |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | 切换标签 |
+| `Ctrl+Shift+V` | 切换 Markdown 视图 |
+| `Ctrl+Shift+F` | 格式化 JSON / YAML |
+| `Ctrl+Shift+K` | 校验 JSON / YAML |
+| `Alt+Z` | 自动换行 |
+| `Alt+Shift+F` | 格式化（兼容别名） |
+| `Alt+Shift+V` | 校验（兼容别名） |
+| `Tab` / `Shift+Tab` | 缩进 / 反缩进 |
+| `Ctrl+Z` / `Ctrl+Y` | 撤销 / 重做 |
+| `Ctrl+X` / `Ctrl+C` / `Ctrl+V` | 剪切 / 复制 / 粘贴 |
+| `Ctrl+A` | 全选 |
+
+> 撤销、剪贴板、方向键、Home / End、PageUp / PageDown 等编辑操作由 Scintilla 原生提供；快捷键需编辑器处于焦点状态。
+
+### 4.3 核心 API
+
+核心库目标为 `notepad_core`，头文件位于 `src/core`。以下示例可直接用于 CLI、测试或其他宿主程序。
+
+在自己的 CMake 工程中复用时，可先 `add_subdirectory(notepad)`，然后：
+
+```cmake
+target_link_libraries(your_target PRIVATE notepad_core)
+```
+
+#### 4.3.1 文档读取与保存
+
+```cpp
+#include "core/DocumentIO.h"
+
+#include <filesystem>
+#include <string>
+
+notepad::DecodedText decoded;
+std::string error;
+
+if (!notepad::loadTextFile(std::filesystem::path("config.json"), decoded, error))
+{
+    // error 中包含失败原因
+}
+// decoded.text 为 UTF-8 + LF；decoded.encoding / decoded.eol 记录原始格式
+
+if (!notepad::saveTextFile(std::filesystem::path("config.json"), decoded.text,
+        decoded.encoding, decoded.eol, error))
+{
+    // 写入失败
+}
+```
+
+`loadTextFile` 会自动识别 UTF-8、UTF-8 BOM、UTF-16 LE / BE（带 BOM），并统一转换为 UTF-8 + LF；`saveTextFile` 按指定编码与换行风格写回。
+
+#### 4.3.2 JSON 校验与格式化
+
+```cpp
+#include "core/JsonService.h"
+
+const std::string jsonText = R"({"name": "notepad", "version": 1})";
+
+const notepad::ValidationResult validation = notepad::validateJson(jsonText);
+if (validation.hasErrors())
+{
+    const notepad::TextIssue& issue = validation.issues.front();
+    // issue.start.line / issue.start.column：1 基行列
+    // issue.from / issue.to：UTF-8 字节偏移，可直接用于 Scintilla 高亮
+    // issue.message：错误说明
+}
+
+const notepad::FormatResult formatted = notepad::formatJson(jsonText);
+if (formatted.ok)
+{
+    // formatted.text 为 2 空格缩进、保留键顺序的 JSON
+}
+```
+
+#### 4.3.3 YAML 校验与格式化
+
+```cpp
+#include "core/YamlService.h"
+
+const notepad::ValidationResult validation = notepad::validateYaml(yamlText);
+if (validation.hasErrors())
+{
+    const notepad::TextIssue& issue = validation.issues.front();
+    // issue.start.line / column 为错误位置
+}
+
+const notepad::FormatResult formatted = notepad::formatYaml(yamlText);
+if (formatted.ok)
+{
+    // 2 空格缩进，保留注释与块标量
+}
+```
+
+#### 4.3.4 Markdown 预览解析
+
+```cpp
+#include "core/MarkdownPreview.h"
+
+const notepad::PreviewDocument preview =
+    notepad::buildMarkdownPreview("# 标题\n\n- 项目一\n- 项目二\n");
+
+for (const notepad::PreviewLine& line : preview.lines)
+{
+    // line.style：段落 / 标题 / 列表 / 引用 / 代码块 / 表格等
+    // line.indent：列表缩进层级
+    for (const notepad::PreviewRun& run : line.runs)
+    {
+        // run.text：std::wstring
+        // run.style.strong / emphasis / code / link / strikethrough / marker
+    }
+}
+```
+
+预览模型只包含结构化文本与样式，不包含原始 HTML，宿主可自行决定如何渲染。
+
+#### 4.3.5 Markdown 列表编辑
+
+```cpp
+#include "core/MarkdownListService.h"
+
+// 切换选中行的列表类型
+const notepad::ListEditResult toggled = notepad::toggleList(
+    text, selectionStart, selectionEnd, notepad::MarkdownListKind::TASK);
+const std::string toggledText = notepad::applyTextChanges(text, toggled.changes);
+
+// 增加 / 减少一级缩进（selectionStart / selectionEnd 需基于当前文本）
+const notepad::ListEditResult indented =
+    notepad::indentLines(text, selectionStart, selectionEnd, true);
+const std::string indentedText = notepad::applyTextChanges(text, indented.changes);
+
+// 回车续写列表
+const notepad::ListEnterResult next =
+    notepad::continueListOnEnter(lineText, caretOffsetInLine);
+if (next.handled)
+{
+    // 用 [next.replaceFrom, next.replaceTo) 替换为 next.insert
+}
+```
+
+#### 4.3.6 文本工具
+
+```cpp
+#include "core/TextUtils.h"
+
+const notepad::TextPosition pos = notepad::text::positionAt(text, byteOffset);
+const std::size_t offset = notepad::text::offsetAt(text, pos);
+const notepad::TextLanguage language =
+    notepad::text::detectLanguageFromName("README.md");
+const std::size_t words = notepad::text::countWords(text);
+```
+
+#### 4.3.7 应用层扩展点
+
+- `notepad::EditorHost`（`src/app/EditorHost.h`）：封装 Scintilla 的创建、宿主窗口、通知、主题、空白字符与编辑命令。属于应用层，不承诺与核心库相同的稳定性。
+- `notepad::GetEditorPalette` / `notepad::GetEditorThemeName`（`src/app/EditorThemes.h`）：查询六套内置主题的语法配色与名称。
+- `notepad::App`（`src/app/App.h`）：主窗口与文档管理，可参考其主题应用、菜单构建与快捷键分发方式。
+
+### 4.4 典型使用场景
+
+**场景一：修复 JSON 配置错误**
+
+1. 打开 `.json` 文件；
+2. 编辑器自动校验，波浪线标出错误；
+3. `Ctrl+Shift+K` 打开问题面板并跳转到首个错误；
+4. 修复后 `Ctrl+Shift+F` 格式化。
+
+**场景二：编写任务清单**
+
+1. `Ctrl+Shift+N` 新建 Markdown；
+2. 工具栏切换任务列表；
+3. 输入任务后回车自动续写；
+4. `Enter` 在空任务项退出列表；
+5. 右侧预览实时显示复选框。
+
+**场景三：对比编辑与预览**
+
+1. 打开 Markdown 文档，默认进入分屏；
+2. 点击标题栏胶囊切换到「预览」专注阅读；
+3. 再点击回到「编辑」继续修改。
+
+---
+
+## 5. 配置说明
+
+### 5.1 运行时配置
+
+当前版本不读写外部配置文件，以下选项仅对当前会话生效，退出后恢复默认。
+
+| 配置项 | 入口 | 可选值 | 默认值 | 说明 |
+|---|---|---|---|---|
+| 编辑器主题 | 设置 → 编辑器主题 | 浅色 / 深色 / Solarized 浅色 / Solarized 深色 / One Dark / Monokai | 浅色 | 同步应用到界面外壳、编辑器、预览与状态栏 |
+| Markdown 视图 | 格式 → Markdown 视图；标题栏胶囊；`Ctrl+Shift+V` | 编辑 / 分屏预览 / 仅预览 | Markdown 新文档为分屏 | 按文档保存于内存，不持久化 |
+| 自动换行 | 视图 → 自动换行；`Alt+Z` | 开 / 关 | 关 | 对所有文档生效 |
+| 空格与 Tab 标记 | 视图 → 显示空格与 Tab 标记 | 开 / 关 | 关 | 空格显示为点，Tab 显示为箭头 |
+| 问题面板 | 视图 → 显示/隐藏问题面板 | 显示 / 隐藏 | 隐藏 | 手动校验或格式化失败时自动显示 |
+| 文档编码 | 自动读取 | UTF-8 / UTF-8 BOM / UTF-16 LE / UTF-16 BE（带 BOM） | 跟随文件 | 保存时沿用原编码 |
+| 换行风格 | 自动读取 | LF / CRLF | 跟随文件 | 新建文件默认 CRLF |
+| 窗口尺寸 | 自动 | 最小 900 × 600 | 根据工作区自适应 | 初始不超过 1800 × 1040 |
+
+### 5.2 固定参数
+
+以下参数当前作为常量写在源码中，修改后需要重新编译。
+
+| 参数 | 值 | 位置 |
+|---|---|---|
+| 缩进宽度 | 2 个空格 | `EditorHost::ConfigureEditor` |
+| Tab 行为 | 使用空格，不使用真实 Tab 字符 | `SCI_SETUSETABS(FALSE)` |
+| 编辑器字体 | Consolas 12pt | `EditorHost::SetDefaultStyles` |
+| 行号字体 | 10pt | `EditorHost::SetDefaultStyles` |
+| JSON 格式化缩进 | 2 空格 | `JsonService` |
+| YAML 格式化缩进 | 2 空格 | `YamlService` |
+| Markdown 预览防抖 | 90ms | `App::OnTextModified` |
+| JSON / YAML 自动校验延迟 | 约 340ms（90ms + 250ms） | `App::OnTextModified` / `App::OnContentTimer` |
+| 新建文件编码 | UTF-8 | `App::NewDocument` |
+| 新建文件换行 | CRLF | `App::NewDocument` |
+| 默认主题 | 浅色 | `App::editorTheme_` |
+| 默认空白字符显示 | 关闭 | `App::showWhitespace_` |
+
+### 5.3 构建配置
+
+| CMake 选项 | 默认值 | 说明 |
+|---|---|---|
+| `NOTEPAD_BUILD_APP` | `ON` | 构建 GUI 应用 `NotepadStudio` |
+| `NOTEPAD_BUILD_TESTS` | `ON` | 构建 Catch2 单元测试 `notepad_tests` |
+| `CMAKE_BUILD_TYPE` | 由脚本设为 `Release` | 构建类型 |
+| `CMAKE_MSVC_RUNTIME_LIBRARY` | `MultiThreaded` | 静态 CRT（/MT） |
+| `CMAKE_CXX_STANDARD` | `20` | 强制 C++20 |
+
+`tools/build.ps1` 参数：
+
+| 参数 | 说明 |
+|---|---|
+| `-Configuration <Debug/Release>` | 构建配置，默认 `Release` |
+| `-Clean` | 删除 `build/msvc` 后重新配置 |
+| `-SkipTests` | 跳过测试构建与执行 |
+
+### 5.4 配置文件说明
+
+当前版本没有 `.ini`、`.json` 或注册表形式的持久化配置。若需要记住主题或空白字符开关，可在 `App::CreateWindowAndUi` 中读取自定义配置，并调用：
+
+```cpp
+ApplyEditorTheme(EditorThemeId::DARK);
+SetWhitespaceVisible(true);
+```
+
+---
+
+## 6. 常见问题
+
+### Q1：构建时提示找不到 CMake 或 Ninja？
+
+请安装 CMake 3.20+ 与 Ninja，并确保它们位于 `PATH` 中。构建脚本还会尝试默认安装路径 `C:\Program Files\CMake\bin`。
+
+### Q2：提示 `MSVC was not found`？
+
+请在 **Visual Studio Developer PowerShell** 中运行构建脚本，或安装带有「使用 C++ 的桌面开发」工作负载的 VS 2022 Build Tools，并设置 `NOTEPAD_MSVC_ROOT` 等环境变量。
+
+### Q3：链接时报 `LNK1104: cannot open file ...NotepadStudio.exe`？
+
+上一次运行的编辑器进程仍在占用可执行文件。关闭窗口，或执行：
+
+```powershell
+Get-Process NotepadStudio -ErrorAction SilentlyContinue | Stop-Process -Force
+```
+
+然后重新构建。
+
+### Q4：为什么重启后主题和空白字符设置恢复默认？
+
+当前版本没有持久化配置，运行时选项仅保存在内存中。参见 [5.4 配置文件说明](#54-配置文件说明)。
+
+### Q5：打开文件提示「文件包含二进制内容」？
+
+程序会检查文件前 4KB，若出现 NUL 字节则视为二进制文件并拒绝打开。这是为了避免把图片、可执行文件等误当作文本载入。
+
+### Q6：JSON 格式化后键顺序会变化吗？
+
+不会。JSON 使用 `nlohmann::ordered_json`，格式化保留原始键顺序，仅调整缩进与空白。
+
+### Q7：YAML 格式化会丢失注释或块标量吗？
+
+不会。格式化器保留注释与 `|` / `>` 块标量，并把缩进规范为 2 空格。若格式化结果无法再次通过解析校验，会回退为原文并提示错误。
+
+### Q8：Markdown 预览为什么不显示 HTML？
+
+预览解析器不输出原始 HTML，以避免脚本注入和样式污染。Markdown 语法本身（标题、列表、表格、代码块等）均正常渲染。
+
+### Q9：快捷键没有反应？
+
+大多数快捷键由 Scintilla 编辑器接收。请先点击编辑区使其获得焦点，再使用快捷键；标题栏胶囊只负责 Markdown 视图切换。
+
+### Q10：大文件 Markdown 预览卡顿？
+
+预览会在输入停止约 90ms 后重新解析整个文档。编辑超大 Markdown 时，可切换到「仅编辑」模式，或关闭预览面板以降低开销。
+
+### Q11：Windows 10 上窗口背景不是云母效果？
+
+云母（Mica）依赖 Windows 11 的合成能力。Windows 10 或系统关闭透明效果时，程序会自动回退为纯色背景，这是预期行为。
+
+### Q12：任务栏图标没有立即变化？
+
+图标已嵌入可执行文件并通过 `WM_SETICON` 应用。若任务栏仍显示旧图标，通常是 Explorer 图标缓存导致，重启 Explorer 或重新登录后刷新。
+
+---
+
+## 7. 贡献指南
+
+### 7.1 开发环境搭建
+
+1. 安装 Visual Studio 2022（含 C++ 桌面开发工作负载）、Windows SDK、CMake、Ninja。
+2. 克隆仓库并进入目录。
+3. 运行 `.\tools\build.ps1`，确认应用与测试均可构建。
+4. 使用 Visual Studio 打开根目录（CMake 工程）或直接使用 VS Code + CMake Tools。
+
+### 7.2 分支与提交规范
+
+- 从 `main` 创建功能分支：
+  - `feature/<short-name>`
+  - `fix/<short-name>`
+  - `docs/<short-name>`
+- 提交信息遵循 Conventional Commits：
+
+```text
+feat: 增加 YAML 缩进警告
+fix: 修复标题栏胶囊文字垂直偏移
+docs: 补充核心 API 示例
+refactor: 抽离编辑器主题配色
+test: 覆盖空列表项回车退出
+chore: 更新第三方依赖版本
+```
+
+- 一个提交只包含一个逻辑变更，提交信息说明「为什么」而不只是「改了什么」。
+- 不要提交构建产物、临时文件或调试输出。
+
+### 7.3 PR 流程
+
+1. Fork 仓库并创建分支。
+2. 完成修改，补充或更新测试。
+3. 本地运行完整构建与测试：
+
+```powershell
+.\tools\build.ps1
+```
+
+4. 提交 PR，说明：
+   - 变更目的与范围；
+   - 影响的模块；
+   - 验证方式与结果；
+   - 涉及界面的变更请附截图（不同主题、900×600 与默认尺寸）。
+5. 等待代码审查，按反馈修改。
+
+### 7.4 代码规范
+
+- C++20；使用 4 个空格缩进，Allman 大括号风格。
+- 类名使用 PascalCase；函数与局部变量使用 camelCase；私有成员使用小驼峰加 `_` 后缀。
+- 常量使用 `constexpr`；枚举优先使用 `enum class`，枚举值全大写。
+- 优先使用 `std::unique_ptr` / `std::shared_ptr`，避免裸 `new` / `delete`；遵循 RAII。
+- 输入参数优先 `const&`；不修改状态的成员函数加 `const`。
+- 不使用 `using namespace std;`。
+- 核心逻辑不要依赖窗口系统；UI 相关代码放在 `src/app`。
+- 修改第三方库应尽量避免；如必须修改，需在 PR 中说明原因并记录上游版本。
+- 新增用户可见功能时同步更新 `CHANGELOG.md`。
+
+### 7.5 测试与验收
+
+- 核心逻辑变更必须补充 Catch2 测试（`tests/test_core.cpp`）。
+- 运行：
+
+```powershell
+ctest --test-dir build/msvc --output-on-failure
+```
+
+- 界面变更至少验证：
+  - 900 × 600 与默认窗口尺寸；
+  - 浅色、深色及自定义主题；
+  - 高 DPI 下无裁剪或错位；
+  - 文本选择、Markdown 预览、问题面板跳转正常。
+
+---
+
+## 8. 项目结构
+
+```text
+notepad/
+├─ CMakeLists.txt              # 顶层构建配置
+├─ CHANGELOG.md                # 更新记录
+├─ README.md
+├─ src/
+│  ├─ core/                    # 与 UI 解耦的核心库 notepad_core
+│  │  ├─ TextTypes.h           # 语言、编码、换行、问题、格式化结果
+│  │  ├─ TextUtils.h/.cpp      # UTF-8/UTF-16、行列转换、语言识别、字数统计
+│  │  ├─ DocumentIO.h/.cpp     # 文本读取、编码识别、保存
+│  │  ├─ JsonService.h/.cpp    # JSON 校验与格式化
+│  │  ├─ YamlService.h/.cpp    # YAML 校验与缩进规范化
+│  │  ├─ MarkdownListService.h/.cpp  # Markdown 列表切换、缩进、回车续写
+│  │  └─ MarkdownPreview.h/.cpp      # Markdown 预览模型
+│  └─ app/                     # ZufyUI + Scintilla 桌面应用
+│     ├─ main.cpp
+│     ├─ App.h/.cpp            # 主窗口、菜单、文档与主题管理
+│     ├─ EditorHost.h/.cpp     # Scintilla 宿主与编辑命令
+│     ├─ EditorThemes.h/.cpp   # 六套编辑器配色
+│     ├─ ViewModeToggle.h/.cpp # 标题栏编辑/预览胶囊
+│     ├─ app.rc                # 应用资源
+│     └─ res/NotepadStudio.ico # 多尺寸应用图标
+├─ tests/
+│  └─ test_core.cpp            # Catch2 单元测试
+├─ thirdParty/                 # 内置第三方依赖
+│  ├─ ZufyUI/
+│  ├─ Scintilla/
+│  ├─ Lexilla/
+│  ├─ nlohmann_json/
+│  ├─ yaml-cpp/
+│  ├─ md4c/
+│  └─ Catch2/
+├─ tools/
+│  └─ build.ps1                # 一键构建与测试脚本
+└─ build/                      # 生成目录（不提交）
+```
+
+---
+
+## 9. 许可证
+
+本项目采用 **MIT License** 发布。
+
+```text
+MIT License
+
+Copyright (c) 2026 Notepad Studio contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+`thirdParty/` 下的第三方组件归各自作者所有，遵循其各自的开源许可证；使用或再分发时请保留对应版权与许可证声明。

@@ -1,0 +1,582 @@
+#include "TextUtils.h"
+
+#include <algorithm>
+#include <cctype>
+#include <iomanip>
+#include <sstream>
+
+namespace notepad::text
+{
+    namespace
+    {
+        struct CodePoint
+        {
+            std::uint32_t value = 0xFFFD;
+            std::size_t length = 1;
+        };
+
+        /** @brief 解码一个 UTF-8 码点；非法序列返回 U+FFFD 并只前进 1 字节。 */
+        CodePoint decodeUtf8(const std::string& text, std::size_t offset)
+        {
+            if (offset >= text.size())
+            {
+                return {};
+            }
+
+            const auto lead = static_cast<std::uint8_t>(text[offset]);
+            if (lead < 0x80)
+            {
+                return { lead, 1 };
+            }
+
+            std::size_t length = 0;
+            std::uint32_t value = 0;
+            if ((lead & 0xE0) == 0xC0)
+            {
+                length = 2;
+                value = lead & 0x1F;
+            }
+            else if ((lead & 0xF0) == 0xE0)
+            {
+                length = 3;
+                value = lead & 0x0F;
+            }
+            else if ((lead & 0xF8) == 0xF0)
+            {
+                length = 4;
+                value = lead & 0x07;
+            }
+            else
+            {
+                return {};
+            }
+
+            if (offset + length > text.size())
+            {
+                return {};
+            }
+
+            for (std::size_t i = 1; i < length; ++i)
+            {
+                const auto next = static_cast<std::uint8_t>(text[offset + i]);
+                if ((next & 0xC0) != 0x80)
+                {
+                    return {};
+                }
+                value = (value << 6) | (next & 0x3F);
+            }
+
+            const bool overlong = (length == 2 && value < 0x80)
+                || (length == 3 && value < 0x800)
+                || (length == 4 && value < 0x10000);
+            if (overlong || value > 0x10FFFF || (value >= 0xD800 && value <= 0xDFFF))
+            {
+                return {};
+            }
+
+            return { value, length };
+        }
+
+        void appendUtf8(std::string& output, std::uint32_t codePoint)
+        {
+            if (codePoint <= 0x7F)
+            {
+                output.push_back(static_cast<char>(codePoint));
+            }
+            else if (codePoint <= 0x7FF)
+            {
+                output.push_back(static_cast<char>(0xC0 | (codePoint >> 6)));
+                output.push_back(static_cast<char>(0x80 | (codePoint & 0x3F)));
+            }
+            else if (codePoint <= 0xFFFF)
+            {
+                output.push_back(static_cast<char>(0xE0 | (codePoint >> 12)));
+                output.push_back(static_cast<char>(0x80 | ((codePoint >> 6) & 0x3F)));
+                output.push_back(static_cast<char>(0x80 | (codePoint & 0x3F)));
+            }
+            else
+            {
+                output.push_back(static_cast<char>(0xF0 | (codePoint >> 18)));
+                output.push_back(static_cast<char>(0x80 | ((codePoint >> 12) & 0x3F)));
+                output.push_back(static_cast<char>(0x80 | ((codePoint >> 6) & 0x3F)));
+                output.push_back(static_cast<char>(0x80 | (codePoint & 0x3F)));
+            }
+        }
+
+        bool isCjkCodePoint(std::uint32_t codePoint)
+        {
+            return (codePoint >= 0x3400 && codePoint <= 0x4DBF)
+                || (codePoint >= 0x4E00 && codePoint <= 0x9FFF)
+                || (codePoint >= 0xF900 && codePoint <= 0xFAFF)
+                || (codePoint >= 0x3040 && codePoint <= 0x30FF)
+                || (codePoint >= 0xAC00 && codePoint <= 0xD7AF);
+        }
+
+        std::string toLowerAscii(std::string value)
+        {
+            std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch)
+            {
+                return static_cast<char>(std::tolower(ch));
+            });
+            return value;
+        }
+    }
+
+    std::size_t utf8CodePointLength(std::uint8_t leadByte)
+    {
+        if (leadByte < 0x80)
+        {
+            return 1;
+        }
+        if ((leadByte & 0xE0) == 0xC0)
+        {
+            return 2;
+        }
+        if ((leadByte & 0xF0) == 0xE0)
+        {
+            return 3;
+        }
+        if ((leadByte & 0xF8) == 0xF0)
+        {
+            return 4;
+        }
+        return 1;
+    }
+
+    TextPosition positionAt(const std::string& utf8Text, std::size_t offset)
+    {
+        const std::size_t end = std::min(offset, utf8Text.size());
+        TextPosition position;
+        std::size_t index = 0;
+
+        while (index < end)
+        {
+            if (utf8Text[index] == '\n')
+            {
+                ++position.line;
+                position.column = 1;
+                ++index;
+                continue;
+            }
+
+            const CodePoint codePoint = decodeUtf8(utf8Text, index);
+            index += codePoint.length;
+            ++position.column;
+        }
+
+        return position;
+    }
+
+    std::size_t offsetAt(const std::string& utf8Text, TextPosition position)
+    {
+        const int targetLine = std::max(1, position.line);
+        const int targetColumn = std::max(1, position.column);
+
+        std::size_t lineStart = 0;
+        int currentLine = 1;
+        while (currentLine < targetLine && lineStart < utf8Text.size())
+        {
+            const std::size_t newline = utf8Text.find('\n', lineStart);
+            if (newline == std::string::npos)
+            {
+                lineStart = utf8Text.size();
+                break;
+            }
+            lineStart = newline + 1;
+            ++currentLine;
+        }
+
+        std::size_t index = lineStart;
+        int currentColumn = 1;
+        while (currentColumn < targetColumn && index < utf8Text.size())
+        {
+            if (utf8Text[index] == '\n')
+            {
+                break;
+            }
+            const CodePoint codePoint = decodeUtf8(utf8Text, index);
+            index += codePoint.length;
+            ++currentColumn;
+        }
+
+        return std::min(index, utf8Text.size());
+    }
+
+    EolStyle detectEol(const std::string& text)
+    {
+        const std::size_t newline = text.find('\n');
+        if (newline != std::string::npos)
+        {
+            if (newline > 0 && text[newline - 1] == '\r')
+            {
+                return EolStyle::CRLF;
+            }
+            return EolStyle::LF;
+        }
+        if (text.find('\r') != std::string::npos)
+        {
+            return EolStyle::CRLF;
+        }
+        return EolStyle::LF;
+    }
+
+    std::string normalizeToLf(const std::string& text)
+    {
+        std::string result;
+        result.reserve(text.size());
+        for (std::size_t i = 0; i < text.size(); ++i)
+        {
+            if (text[i] == '\r')
+            {
+                if (i + 1 < text.size() && text[i + 1] == '\n')
+                {
+                    ++i;
+                }
+                result.push_back('\n');
+            }
+            else
+            {
+                result.push_back(text[i]);
+            }
+        }
+        return result;
+    }
+
+    std::string convertEol(const std::string& text, EolStyle eol)
+    {
+        const std::string normalized = normalizeToLf(text);
+        if (eol == EolStyle::LF)
+        {
+            return normalized;
+        }
+
+        std::string result;
+        result.reserve(normalized.size() + normalized.size() / 8);
+        for (char ch : normalized)
+        {
+            if (ch == '\n')
+            {
+                result.push_back('\r');
+            }
+            result.push_back(ch);
+        }
+        return result;
+    }
+
+    bool isProbablyBinary(const std::string& text)
+    {
+        const std::size_t limit = std::min<std::size_t>(text.size(), 4096);
+        for (std::size_t i = 0; i < limit; ++i)
+        {
+            if (text[i] == '\0')
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    std::wstring utf8ToWide(const std::string& utf8Text)
+    {
+        std::wstring result;
+        result.reserve(utf8Text.size());
+
+        std::size_t index = 0;
+        while (index < utf8Text.size())
+        {
+            const CodePoint codePoint = decodeUtf8(utf8Text, index);
+            index += codePoint.length;
+
+            if constexpr (sizeof(wchar_t) == 2)
+            {
+                if (codePoint.value <= 0xFFFF)
+                {
+                    result.push_back(static_cast<wchar_t>(codePoint.value));
+                }
+                else
+                {
+                    const std::uint32_t value = codePoint.value - 0x10000;
+                    result.push_back(static_cast<wchar_t>(0xD800 + (value >> 10)));
+                    result.push_back(static_cast<wchar_t>(0xDC00 + (value & 0x3FF)));
+                }
+            }
+            else
+            {
+                result.push_back(static_cast<wchar_t>(codePoint.value));
+            }
+        }
+
+        return result;
+    }
+
+    std::string wideToUtf8(const std::wstring& wideText)
+    {
+        std::string result;
+        result.reserve(wideText.size());
+
+        std::size_t index = 0;
+        while (index < wideText.size())
+        {
+            std::uint32_t value = static_cast<std::uint32_t>(wideText[index]);
+            ++index;
+
+            if constexpr (sizeof(wchar_t) == 2)
+            {
+                if (value >= 0xD800 && value <= 0xDBFF && index < wideText.size())
+                {
+                    const std::uint32_t low = static_cast<std::uint32_t>(wideText[index]);
+                    if (low >= 0xDC00 && low <= 0xDFFF)
+                    {
+                        value = 0x10000 + ((value - 0xD800) << 10) + (low - 0xDC00);
+                        ++index;
+                    }
+                    else
+                    {
+                        value = 0xFFFD;
+                    }
+                }
+                else if (value >= 0xD800 && value <= 0xDFFF)
+                {
+                    value = 0xFFFD;
+                }
+            }
+
+            appendUtf8(result, value);
+        }
+
+        return result;
+    }
+
+    std::string utf16ToUtf8(const std::string& bytes, bool littleEndian)
+    {
+        std::size_t offset = 0;
+        if (bytes.size() >= 2)
+        {
+            const auto first = static_cast<std::uint8_t>(bytes[0]);
+            const auto second = static_cast<std::uint8_t>(bytes[1]);
+            if ((first == 0xFF && second == 0xFE) || (first == 0xFE && second == 0xFF))
+            {
+                offset = 2;
+            }
+        }
+
+        std::string result;
+        result.reserve(bytes.size());
+
+        auto readUnit = [&bytes, littleEndian](std::size_t at, std::uint16_t& unit) -> bool
+        {
+            if (at + 1 >= bytes.size())
+            {
+                return false;
+            }
+            const auto first = static_cast<std::uint8_t>(bytes[at]);
+            const auto second = static_cast<std::uint8_t>(bytes[at + 1]);
+            unit = littleEndian
+                ? static_cast<std::uint16_t>(first | (second << 8))
+                : static_cast<std::uint16_t>((first << 8) | second);
+            return true;
+        };
+
+        while (offset + 1 < bytes.size())
+        {
+            std::uint16_t unit = 0;
+            readUnit(offset, unit);
+            offset += 2;
+
+            std::uint32_t value = unit;
+            if (unit >= 0xD800 && unit <= 0xDBFF && offset + 1 < bytes.size())
+            {
+                std::uint16_t low = 0;
+                readUnit(offset, low);
+                if (low >= 0xDC00 && low <= 0xDFFF)
+                {
+                    value = 0x10000 + ((static_cast<std::uint32_t>(unit) - 0xD800) << 10)
+                        + (static_cast<std::uint32_t>(low) - 0xDC00);
+                    offset += 2;
+                }
+                else
+                {
+                    value = 0xFFFD;
+                }
+            }
+            else if (unit >= 0xD800 && unit <= 0xDFFF)
+            {
+                value = 0xFFFD;
+            }
+
+            appendUtf8(result, value);
+        }
+
+        return result;
+    }
+
+    std::string utf8ToUtf16(const std::string& utf8Text, bool littleEndian, bool withBom)
+    {
+        std::string result;
+        result.reserve(utf8Text.size() * 2 + 2);
+
+        auto appendUnit = [&result, littleEndian](std::uint16_t unit)
+        {
+            const auto first = static_cast<std::uint8_t>(unit & 0xFF);
+            const auto second = static_cast<std::uint8_t>((unit >> 8) & 0xFF);
+            if (littleEndian)
+            {
+                result.push_back(static_cast<char>(first));
+                result.push_back(static_cast<char>(second));
+            }
+            else
+            {
+                result.push_back(static_cast<char>(second));
+                result.push_back(static_cast<char>(first));
+            }
+        };
+
+        if (withBom)
+        {
+            appendUnit(0xFEFF);
+        }
+
+        std::size_t index = 0;
+        while (index < utf8Text.size())
+        {
+            const CodePoint codePoint = decodeUtf8(utf8Text, index);
+            index += codePoint.length;
+
+            if (codePoint.value <= 0xFFFF)
+            {
+                appendUnit(static_cast<std::uint16_t>(codePoint.value));
+            }
+            else
+            {
+                const std::uint32_t value = codePoint.value - 0x10000;
+                appendUnit(static_cast<std::uint16_t>(0xD800 + (value >> 10)));
+                appendUnit(static_cast<std::uint16_t>(0xDC00 + (value & 0x3FF)));
+            }
+        }
+
+        return result;
+    }
+
+    TextLanguage detectLanguageFromName(const std::string& fileName)
+    {
+        const std::size_t dot = fileName.find_last_of('.');
+        const std::size_t separator = fileName.find_last_of("/\\");
+        if (dot == std::string::npos || (separator != std::string::npos && dot < separator))
+        {
+            return TextLanguage::PLAIN_TEXT;
+        }
+
+        const std::string extension = toLowerAscii(fileName.substr(dot));
+        if (extension == ".md" || extension == ".markdown" || extension == ".mdown" || extension == ".mkd")
+        {
+            return TextLanguage::MARKDOWN;
+        }
+        if (extension == ".json")
+        {
+            return TextLanguage::JSON;
+        }
+        if (extension == ".yaml" || extension == ".yml")
+        {
+            return TextLanguage::YAML;
+        }
+        return TextLanguage::PLAIN_TEXT;
+    }
+
+    const char* languageDisplayName(TextLanguage language)
+    {
+        switch (language)
+        {
+        case TextLanguage::MARKDOWN:
+            return "Markdown";
+        case TextLanguage::JSON:
+            return "JSON";
+        case TextLanguage::YAML:
+            return "YAML";
+        case TextLanguage::PLAIN_TEXT:
+        default:
+            return "纯文本";
+        }
+    }
+
+    const char* languageExtension(TextLanguage language)
+    {
+        switch (language)
+        {
+        case TextLanguage::MARKDOWN:
+            return ".md";
+        case TextLanguage::JSON:
+            return ".json";
+        case TextLanguage::YAML:
+            return ".yaml";
+        case TextLanguage::PLAIN_TEXT:
+        default:
+            return ".txt";
+        }
+    }
+
+    std::string formatByteSize(std::uintmax_t bytes)
+    {
+        static const char* units[] = { "B", "KB", "MB", "GB" };
+        double value = static_cast<double>(bytes);
+        int unitIndex = 0;
+        while (value >= 1024.0 && unitIndex < 3)
+        {
+            value /= 1024.0;
+            ++unitIndex;
+        }
+
+        std::ostringstream stream;
+        if (unitIndex == 0)
+        {
+            stream << bytes << ' ' << units[unitIndex];
+        }
+        else
+        {
+            stream << std::fixed << std::setprecision(1) << value << ' ' << units[unitIndex];
+        }
+        return stream.str();
+    }
+
+    std::size_t countWords(const std::string& utf8Text)
+    {
+        std::size_t words = 0;
+        bool inLatinWord = false;
+        std::size_t index = 0;
+
+        while (index < utf8Text.size())
+        {
+            const CodePoint codePoint = decodeUtf8(utf8Text, index);
+            index += codePoint.length;
+
+            if (isCjkCodePoint(codePoint.value))
+            {
+                ++words;
+                inLatinWord = false;
+                continue;
+            }
+
+            if (codePoint.value <= 0x7F)
+            {
+                const auto ch = static_cast<unsigned char>(codePoint.value);
+                if (std::isalnum(ch))
+                {
+                    if (!inLatinWord)
+                    {
+                        ++words;
+                        inLatinWord = true;
+                    }
+                }
+                else
+                {
+                    inLatinWord = false;
+                }
+            }
+            else
+            {
+                inLatinWord = false;
+            }
+        }
+
+        return words;
+    }
+}
