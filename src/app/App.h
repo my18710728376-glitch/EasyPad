@@ -119,6 +119,13 @@ namespace easypad
         void ApplyWindowIcon();
         void SetWhitespaceVisible(bool visible);
 
+        /** @brief 注册整窗文件拖放：拖入即加载，并提供全窗口视觉反馈。 */
+        void SetupFileDrop();
+        void HandleDragOver(ZufyUI::DragEventArgs& e);
+        void HandleFileDrop(ZufyUI::DragEventArgs& e);
+        void SetDropActive(bool active);
+        void DrawDropOverlay(ID2D1RenderTarget* renderTarget);
+
         void ShowAbout();
         void ShowShortcuts();
         void ShowSettingsMenu();
@@ -187,6 +194,10 @@ namespace easypad
         bool showWhitespace_ = false;
         bool showProblems_ = false;
         bool allowClose_ = false;
+        bool dropActive_ = false;
+        ZufyUI::Connection drawOverlayConnection_;
+        Microsoft::WRL::ComPtr<IDropTarget> editorDropTarget_;
+        Microsoft::WRL::ComPtr<IDropTarget> editorHostDropTarget_;
         HICON iconLarge_ = nullptr;
         HICON iconSmall_ = nullptr;
     };

@@ -22,6 +22,7 @@
 #include "core/TextUtils.h"
 #include "core/YamlService.h"
 
+#include "AppFonts.h"
 #include "UiDialogs.h"
 
 #undef min
@@ -35,14 +36,9 @@ namespace easypad
         constexpr int kAppIconResourceId = 101;
 
         ZufyUI::FontSpec MakeFont(float size, bool bold = false, bool italic = false,
-            const wchar_t* family = L"Segoe UI")
+            fonts::Role role = fonts::Role::UI)
         {
-            ZufyUI::FontSpec font;
-            font.familyName = family;
-            font.size = size;
-            font.weight = bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL;
-            font.style = italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
-            return font;
+            return fonts::make(size, bold, italic, role);
         }
 
         ZufyUI::Color Transparent()
@@ -518,6 +514,22 @@ namespace easypad
 
     App::~App()
     {
+        drawOverlayConnection_.disconnect();
+        if (editor_ && editor_->IsValid())
+        {
+            HWND editorHwnd = editor_->GetWindowHandle();
+            RevokeDragDrop(editorHwnd);
+            if (editor_->GetView())
+            {
+                HWND hostHwnd = editor_->GetView()->GetHostHwnd();
+                if (hostHwnd != nullptr)
+                {
+                    RevokeDragDrop(hostHwnd);
+                }
+            }
+        }
+        editorDropTarget_.Reset();
+        editorHostDropTarget_.Reset();
         editor_.reset();
         HWND hwnd = window_.GetHwnd();
         if (hwnd != nullptr)
@@ -557,12 +569,13 @@ namespace easypad
 
     bool App::CreateWindowAndUi()
     {
-        RECT workArea{};
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
-        const int workWidth = workArea.right > workArea.left ? workArea.right - workArea.left : 1360;
-        const int workHeight = workArea.bottom > workArea.top ? workArea.bottom - workArea.top : 820;
-        const int initialWidth = std::max(900, std::min(1800, workWidth - 60));
-        const int initialHeight = std::max(600, std::min(1040, workHeight - 60));
+        // 固定初始尺寸：宽 38cm、高 25cm，按 96 DPI 换算为逻辑单位（DIP），
+        // 由 ZufyUI 按系统 DPI 还原为物理尺寸，保证不同缩放下的物理大小一致。
+        constexpr float kWindowWidthCm = 38.0f;
+        constexpr float kWindowHeightCm = 25.0f;
+        constexpr float kDipPerCm = 96.0f / 2.54f;
+        const int initialWidth = static_cast<int>(std::lround(kWindowWidthCm * kDipPerCm));
+        const int initialHeight = static_cast<int>(std::lround(kWindowHeightCm * kDipPerCm));
 
         if (!window_.Create(initialWidth, initialHeight, kAppTitle))
         {
@@ -680,6 +693,7 @@ namespace easypad
         BuildStatusBar();
 
         ApplyWindowIcon();
+        SetupFileDrop();
 
         AddWelcomeDocument();
         UpdateToolbarVisibility();
@@ -688,9 +702,144 @@ namespace easypad
         return true;
     }
 
+    void App::SetupFileDrop()
+    {
+        if (window_.GetHwnd() == nullptr)
+        {
+            return;
+        }
+
+        // Scintilla 自带文本拖放目标会截获文件拖入；撤销后在编辑窗口与其宿主
+        // 重新注册文件落点，保证拖放区域覆盖整个应用窗口。
+        if (editor_ && editor_->IsValid())
+        {
+            HWND editorHwnd = editor_->GetWindowHandle();
+            RevokeDragDrop(editorHwnd);
+            auto* target = new ZufyUI::detail::WindowDropTarget(&window_);
+            if (FAILED(RegisterDragDrop(editorHwnd, target)))
+            {
+                target->Release();
+            }
+            else
+            {
+                editorDropTarget_.Attach(target);
+            }
+
+            HWND hostHwnd = editor_->GetView() ? editor_->GetView()->GetHostHwnd() : nullptr;
+            if (hostHwnd != nullptr)
+            {
+                auto* hostTarget = new ZufyUI::detail::WindowDropTarget(&window_);
+                if (FAILED(RegisterDragDrop(hostHwnd, hostTarget)))
+                {
+                    hostTarget->Release();
+                }
+                else
+                {
+                    editorHostDropTarget_.Attach(hostTarget);
+                }
+            }
+        }
+
+        window_.SetDropTargetEnabled(true);
+        window_.DragEnter.connect([this](ZufyUI::DragEventArgs& e) { HandleDragOver(e); });
+        window_.DragOver.connect([this](ZufyUI::DragEventArgs& e) { HandleDragOver(e); });
+        window_.DragLeave.connect([this](ZufyUI::DragEventArgs&) { SetDropActive(false); });
+        window_.Drop.connect([this](ZufyUI::DragEventArgs& e) { HandleFileDrop(e); });
+
+        drawOverlayConnection_ = ZufyUI::UIZSignals::DrawOverlay.connect(
+            [this](ZufyUI::Window* window, ID2D1RenderTarget* renderTarget)
+            {
+                if (window == &window_)
+                {
+                    DrawDropOverlay(renderTarget);
+                }
+            });
+    }
+
+    void App::HandleDragOver(ZufyUI::DragEventArgs& e)
+    {
+        const bool hasFiles = e.data.HasFiles();
+        e.effect = hasFiles ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+        SetDropActive(hasFiles);
+    }
+
+    void App::HandleFileDrop(ZufyUI::DragEventArgs& e)
+    {
+        std::vector<std::wstring> files;
+        if (e.data.HasFiles())
+        {
+            for (const std::wstring& path : e.data.GetFiles())
+            {
+                std::error_code error;
+                if (std::filesystem::is_regular_file(path, error))
+                {
+                    files.push_back(path);
+                }
+            }
+        }
+
+        e.effect = files.empty() ? DROPEFFECT_NONE : DROPEFFECT_COPY;
+        SetDropActive(false);
+
+        for (const std::wstring& path : files)
+        {
+            OpenPath(path);
+        }
+    }
+
+    void App::SetDropActive(bool active)
+    {
+        if (dropActive_ == active)
+        {
+            return;
+        }
+        dropActive_ = active;
+        if (HWND hwnd = window_.GetHwnd())
+        {
+            // 拖放期间消息队列被 OLE 连续占满，普通 InvalidateRect 的 WM_PAINT 会被饿死；
+            // 用 UPDATENOW 同步重绘，保证拖入/离开时的视觉反馈立即出现。
+            RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+        }
+    }
+
+    void App::DrawDropOverlay(ID2D1RenderTarget* renderTarget)
+    {
+        if (!dropActive_ || renderTarget == nullptr)
+        {
+            return;
+        }
+
+        const float width = window_.GetClientWidthDip();
+        const float height = window_.GetClientHeightDip();
+        if (width <= 8.0f || height <= 8.0f)
+        {
+            return;
+        }
+
+        const ZufyUI::Color accent = GetUiPalette().accent;
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> fillBrush;
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> borderBrush;
+        if (FAILED(renderTarget->CreateSolidColorBrush(
+            D2D1::ColorF(accent.r, accent.g, accent.b, 0.12f), fillBrush.GetAddressOf())))
+        {
+            return;
+        }
+        if (FAILED(renderTarget->CreateSolidColorBrush(
+            D2D1::ColorF(accent.r, accent.g, accent.b, 1.0f), borderBrush.GetAddressOf())))
+        {
+            return;
+        }
+
+        const D2D1_ROUNDED_RECT outline = D2D1::RoundedRect(
+            D2D1::RectF(6.0f, 6.0f, width - 6.0f, height - 6.0f), 14.0f, 14.0f);
+        renderTarget->FillRoundedRectangle(outline, fillBrush.Get());
+        renderTarget->DrawRoundedRectangle(outline, borderBrush.Get(), 2.5f);
+    }
+
     void App::BuildMenuBar()
     {
         menuBar_ = std::make_shared<ZufyUI::MenuBar>();
+        menuBar_->SetFont(MakeFont(13.0f));
 
         auto fileMenu = std::make_shared<ZufyUI::Menu>();
         fileMenu->AddItem(L"新建文本          Ctrl+N", [this]() { NewDocument(TextLanguage::PLAIN_TEXT); });
@@ -2497,8 +2646,8 @@ namespace easypad
             ? ZufyUI::Color::FromArgb(255, 206, 145, 120)
             : UiColor(themeSystem_.Resolved().syntax.code);
 
-        const ZufyUI::FontSpec bodyFont = MakeFont(14.5f, false, false, L"Microsoft YaHei UI");
-        const ZufyUI::FontSpec monoFont = MakeFont(13.0f, false, false, L"Consolas");
+        const ZufyUI::FontSpec bodyFont = MakeFont(14.5f, false, false, fonts::Role::UI);
+        const ZufyUI::FontSpec monoFont = MakeFont(13.0f, false, false, fonts::Role::CODE);
 
         const PreviewDocument model = buildMarkdownPreview(document->text);
         std::vector<std::vector<ZufyUI::TextRun>> lines;
@@ -2548,10 +2697,10 @@ namespace easypad
                 lineColor = codeColor;
                 break;
             case PreviewLineStyle::TABLE:
-                lineFont = MakeFont(12.5f, false, false, L"Consolas");
+                lineFont = MakeFont(12.5f, false, false, fonts::Role::CODE);
                 break;
             case PreviewLineStyle::TABLE_HEADER:
-                lineFont = MakeFont(12.5f, true, false, L"Consolas");
+                lineFont = MakeFont(12.5f, true, false, fonts::Role::CODE);
                 break;
             case PreviewLineStyle::HORIZONTAL_RULE:
                 lineColor = secondaryColor;

@@ -19,6 +19,7 @@ file(GLOB LEXILLA_SOURCES
 add_executable(EasyPad WIN32
     main.cpp
     App.cpp
+    AppFonts.cpp
     EditorHost.cpp
     EditorThemes.cpp
     BuiltinThemes.cpp

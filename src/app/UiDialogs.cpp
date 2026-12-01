@@ -1,5 +1,6 @@
 #include "UiDialogs.h"
 
+#include "AppFonts.h"
 #include "UiTheme.h"
 
 #include <memory>
@@ -23,14 +24,9 @@ namespace easypad
         }
 
         ZufyUI::FontSpec Font(float size, bool bold = false, bool italic = false,
-            const wchar_t* family = L"Microsoft YaHei UI")
+            fonts::Role role = fonts::Role::UI)
         {
-            ZufyUI::FontSpec spec;
-            spec.familyName = family;
-            spec.size = size;
-            spec.weight = bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL;
-            spec.style = italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
-            return spec;
+            return fonts::make(size, bold, italic, role);
         }
 
         constexpr int kAccent = 0x18BDB3;
@@ -52,10 +48,10 @@ namespace easypad
         }
 
         std::shared_ptr<ZufyUI::Label> MakeLabel(const std::wstring& text, float size,
-            ZufyUI::Color color, bool bold = false)
+            ZufyUI::Color color, bool bold = false, fonts::Role role = fonts::Role::UI)
         {
             auto label = std::make_shared<ZufyUI::Label>(text);
-            label->SetFont(Font(size, bold));
+            label->SetFont(Font(size, bold, false, role));
             label->SetTextColor(color);
             return label;
         }
@@ -109,7 +105,8 @@ namespace easypad
 
         std::shared_ptr<ZufyUI::Label> MakeKeycap(const std::wstring& text)
         {
-            auto label = MakeLabel(text, 10.5f, GetUiPalette().textSecondary);
+            auto label = MakeLabel(text, 10.5f, GetUiPalette().textSecondary, false,
+                fonts::Role::LATIN);
             label->SetBackgroundColor(GetUiPalette().surfaceAlt);
             label->SetBackgroundCornerRadius(6.0f);
             label->SetPadding(ZufyUI::Thickness(8, 3, 8, 3));
@@ -260,7 +257,8 @@ namespace easypad
             keyLabel->SetWidth(74.0f);
             row->AddChild(keyLabel);
 
-            row->AddChild(MakeLabel(value, 12.0f, GetUiPalette().text));
+            row->AddChild(MakeLabel(value, 12.0f, GetUiPalette().text, false,
+                fonts::Role::LATIN));
             return row;
         }
     }
@@ -297,8 +295,10 @@ namespace easypad
         auto nameRow = std::make_shared<ZufyUI::RowBox>();
         nameRow->SetSpacing(10.0f);
         nameRow->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
-        nameRow->AddChild(MakeLabel(L"EasyPad", 26.0f, GetUiPalette().text, true));
-        auto version = MakeLabel(L"v1.0.0", 10.5f, GetUiPalette().accent, true);
+        nameRow->AddChild(MakeLabel(L"EasyPad", 26.0f, GetUiPalette().text, true,
+            fonts::Role::LATIN));
+        auto version = MakeLabel(L"v1.0.0", 10.5f, GetUiPalette().accent, true,
+            fonts::Role::LATIN);
         version->SetBackgroundColor(GetUiPalette().surfaceAlt);
         version->SetBackgroundCornerRadius(8.0f);
         version->SetPadding(ZufyUI::Thickness(8, 3, 8, 3));
@@ -1123,7 +1123,7 @@ namespace easypad
         messageCard->SetBorderColor(GetUiPalette().border);
         auto messageLabel = std::make_shared<ZufyUI::Label>(
             languageName + L" 语法错误：" + message);
-        messageLabel->SetFont(Font(12.5f, false, false, L"Consolas"));
+        messageLabel->SetFont(Font(12.5f));
         messageLabel->SetTextColor(GetUiPalette().text);
         messageLabel->SetTextOverflow(ZufyUI::Label::TextOverflow::Wrap);
         messageLabel->SetMaxLines(0);

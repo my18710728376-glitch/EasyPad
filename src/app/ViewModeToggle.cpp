@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "AppFonts.h"
+
 #undef min
 #undef max
 
@@ -181,9 +183,7 @@ namespace easypad
         FillRoundedRect(renderTarget, thumb, (pillHeight - innerPadding * 2.0f) * 0.5f,
             thumbColor, thumbBrush_);
 
-        ZufyUI::FontSpec fontSpec;
-        fontSpec.familyName = L"Microsoft YaHei UI";
-        fontSpec.size = 11.5f;
+        ZufyUI::FontSpec fontSpec = fonts::make(11.5f);
         fontSpec.weight = DWRITE_FONT_WEIGHT_SEMI_BOLD;
         IDWriteTextFormat* format = ZufyUI::FontManager::Instance().GetFormat(fontSpec);
         if (format == nullptr)

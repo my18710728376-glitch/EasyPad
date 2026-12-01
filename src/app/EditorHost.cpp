@@ -16,6 +16,8 @@
 
 #include "core/MarkdownListService.h"
 
+#include "AppFonts.h"
+
 #undef min
 #undef max
 
@@ -401,8 +403,15 @@ namespace easypad
     {
         const EditorPalette& palette = palette_;
 
+        // 按语言切换正文字体：Markdown / 纯文本用中文主字体，
+        // JSON / YAML 等配置文件用代码字体，保证缩进与符号对齐。
+        const fonts::Role textRole = (language_ == TextLanguage::JSON
+            || language_ == TextLanguage::YAML) ? fonts::Role::CODE : fonts::Role::UI;
+        const std::string textFont = fonts::familyUtf8(textRole);
+        const std::string codeFont = fonts::familyUtf8(fonts::Role::CODE);
+
         SendMessageW(sciWindow_, SCI_STYLESETFONT, STYLE_DEFAULT,
-            reinterpret_cast<LPARAM>("Consolas"));
+            reinterpret_cast<LPARAM>(textFont.c_str()));
         SendMessageW(sciWindow_, SCI_STYLESETSIZE, STYLE_DEFAULT, 12);
         SendMessageW(sciWindow_, SCI_STYLESETFORE, STYLE_DEFAULT, palette.foreground);
         SendMessageW(sciWindow_, SCI_STYLESETBACK, STYLE_DEFAULT, palette.background);
@@ -414,6 +423,8 @@ namespace easypad
 
         SendMessageW(sciWindow_, SCI_STYLESETFORE, STYLE_LINENUMBER, palette.gutterForeground);
         SendMessageW(sciWindow_, SCI_STYLESETBACK, STYLE_LINENUMBER, palette.gutterBackground);
+        SendMessageW(sciWindow_, SCI_STYLESETFONT, STYLE_LINENUMBER,
+            reinterpret_cast<LPARAM>(codeFont.c_str()));
         SendMessageW(sciWindow_, SCI_STYLESETSIZE, STYLE_LINENUMBER, 10);
         SendMessageW(sciWindow_, SCI_SETMARGINBACKN, 0, palette.gutterBackground);
 
