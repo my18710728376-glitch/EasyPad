@@ -699,6 +699,7 @@ namespace easypad
         UpdateToolbarVisibility();
         UpdateStatus();
         UpdateWindowTitle();
+        TrimStartupMemory();
         return true;
     }
 
@@ -2609,6 +2610,23 @@ namespace easypad
         if (iconSmall_ != nullptr)
         {
             SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(iconSmall_));
+        }
+    }
+
+    void App::TrimStartupMemory()
+    {
+        // 编辑/预览面板覆盖面积大且内容随输入、滚动频繁变化，离屏缓存命中率低，
+        // 却会额外持有一份与面板等大的位图（高 DPI 下成倍放大）。
+        // 工具栏等小面积卡片保留缓存，以维持悬停动画的流畅度。
+        const std::shared_ptr<ZufyUI::UIElement> largeSurfaces[] = {
+            editorPane_, previewCard_, problemsCard_
+        };
+        for (const std::shared_ptr<ZufyUI::UIElement>& surface : largeSurfaces)
+        {
+            if (surface)
+            {
+                surface->SetUseCache(false);
+            }
         }
     }
 

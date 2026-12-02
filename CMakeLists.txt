@@ -65,3 +65,16 @@ endif()
 if(EASYPAD_BUILD_APP)
     add_subdirectory(src/app)
 endif()
+
+# 启动内存回归校验：通过 ctest 运行 tools/check-startup-memory.ps1。
+# 需要可交互桌面环境，默认关闭，按需在本地或专用 CI 机器上启用。
+option(EASYPAD_ENABLE_MEMORY_CHECK "Add startup memory regression test (interactive desktop)" OFF)
+if(EASYPAD_BUILD_APP AND WIN32 AND EASYPAD_ENABLE_MEMORY_CHECK)
+    enable_testing()
+    add_test(NAME easypad_startup_memory
+        COMMAND powershell -NoProfile -ExecutionPolicy Bypass
+            -File "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-startup-memory.ps1"
+            -Exe "$<TARGET_FILE:EasyPad>"
+            -Baseline "${CMAKE_BINARY_DIR}/memory-baseline.json")
+    set_tests_properties(easypad_startup_memory PROPERTIES TIMEOUT 90)
+endif()

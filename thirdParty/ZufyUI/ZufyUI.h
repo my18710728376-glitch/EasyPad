@@ -2136,6 +2136,8 @@ namespace detail { inline bool DebugEnabled(); }                          // 前
         // ---------- 缓存相关（新增） ----------
         // 控件可重写此方法声明不使用离屏缓存（如动画频繁的控件）
         virtual bool UseCache() const { return useCache_; }
+        /** @brief 显式缓存开关（供覆写 UseCache 的控件叠加使用）。 */
+        bool IsCacheEnabledByUser() const { return useCache_; }
         void SetUseCache(bool use) { if (useCache_ && !use) { cacheBitmap_.Reset(); cacheValid_ = false; } useCache_ = use; }
         void InvalidateCache() { cacheBitmap_.Reset(); cacheValid_ = false; }
 
@@ -3669,7 +3671,7 @@ namespace detail { inline bool DebugEnabled(); }                          // 前
             if (layout_) layout_->ReleaseDeviceResources();
         }
 
-        bool UseCache() const override { return HasShadow(); }
+        bool UseCache() const override { return IsCacheEnabledByUser() && HasShadow(); }
 
     private:
         float padding_;

@@ -118,6 +118,8 @@ namespace easypad
         void ApplyWindowBackdrop();
         void ApplyWindowIcon();
         void SetWhitespaceVisible(bool visible);
+        /** @brief 关闭大尺寸元素的离屏缓存，降低常驻显存/内存占用。 */
+        void TrimStartupMemory();
 
         /** @brief 注册整窗文件拖放：拖入即加载，并提供全窗口视觉反馈。 */
         void SetupFileDrop();
