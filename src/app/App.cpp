@@ -20,6 +20,7 @@
 #include "core/JsonService.h"
 #include "core/MarkdownInsertService.h"
 #include "core/MarkdownPreview.h"
+#include "core/SessionStore.h"
 #include "core/TextUtils.h"
 #include "core/YamlService.h"
 
@@ -157,6 +158,63 @@ namespace easypad
                 static_cast<uint8_t>((rrggbb >> 16) & 0xFF),
                 static_cast<uint8_t>((rrggbb >> 8) & 0xFF),
                 static_cast<uint8_t>(rrggbb & 0xFF));
+        }
+
+        /** @brief 将主窗口居中到主显示器工作区，并在窗口超出工作区时收缩到边界内。 */
+        void CenterMainWindow(HWND hwnd)
+        {
+            if (hwnd == nullptr || !IsWindow(hwnd))
+            {
+                return;
+            }
+
+            RECT windowRect = {};
+            if (!GetWindowRect(hwnd, &windowRect))
+            {
+                return;
+            }
+            int width = windowRect.right - windowRect.left;
+            int height = windowRect.bottom - windowRect.top;
+            if (width <= 0 || height <= 0)
+            {
+                return;
+            }
+
+            // 多显示器环境固定使用主显示器；工作区已排除任务栏等系统占用区域。
+            RECT workArea = {};
+            MONITORINFO monitorInfo = {};
+            monitorInfo.cbSize = sizeof(monitorInfo);
+            const HMONITOR primary = MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+            if (primary != nullptr && GetMonitorInfoW(primary, &monitorInfo))
+            {
+                workArea = monitorInfo.rcWork;
+            }
+            else if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0))
+            {
+                return;
+            }
+
+            const int workWidth = workArea.right - workArea.left;
+            const int workHeight = workArea.bottom - workArea.top;
+            if (workWidth <= 0 || workHeight <= 0)
+            {
+                return;
+            }
+
+            // 窗口大于工作区时按工作区收缩，保证不会超出屏幕可见边界。
+            width = std::min(width, workWidth);
+            height = std::min(height, workHeight);
+
+            const int x = workArea.left + (workWidth - width) / 2;
+            const int y = workArea.top + (workHeight - height) / 2;
+            SetWindowPos(hwnd, nullptr, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+
+        /** @brief 去掉回车符，便于比较不同换行风格下的文本内容。 */
+        std::string StripCarriageReturns(std::string value)
+        {
+            value.erase(std::remove(value.begin(), value.end(), '\r'), value.end());
+            return value;
         }
 
         /** @brief 换行匹配：把查询中的字面量 \n 转为实际换行符。 */
@@ -665,6 +723,8 @@ namespace easypad
             OpenPath(startupFile);
         }
 
+        // 显示前把窗口居中到主显示器工作区；每次启动都显式计算，不沿用上次位置。
+        CenterMainWindow(window_.GetHwnd());
         window_.Show();
         window_.Run();
         editor_.reset();
@@ -770,6 +830,8 @@ namespace easypad
         });
         window_.Closing.connect([this](bool* cancel)
         {
+            // 关闭前先落盘会话（含未保存内容），与关闭确认结果无关，避免异常退出丢失
+            SaveSession();
             if (!CanCloseApplication() && cancel != nullptr)
             {
                 *cancel = true;
@@ -808,7 +870,12 @@ namespace easypad
         ApplyWindowIcon();
         SetupFileDrop();
 
-        AddWelcomeDocument();
+        // 优先恢复上次会话（含未保存内容）；没有可用会话时才显示欢迎文档。
+        if (!RestoreSession())
+        {
+            AddWelcomeDocument();
+        }
+
         UpdateToolbarVisibility();
         UpdateStatus();
         UpdateWindowTitle();
@@ -1465,6 +1532,118 @@ namespace easypad
         ActivateDocument(static_cast<int>(documents_.size()) - 1, true);
     }
 
+    void App::SaveSession()
+    {
+        // 活动文档以编辑器中的实时内容为准，确保未保存修改也被完整记录。
+        if (editor_ && activeIndex_ >= 0 && activeIndex_ < static_cast<int>(documents_.size()))
+        {
+            documents_[activeIndex_].text = editor_->GetText();
+            // 光标位置由选择变更/输入回调持续维护；此处不覆盖，
+            // 避免刚恢复文档、窗口尚未显示时读取光标得到 0 而丢失上次位置。
+        }
+
+        SessionState state;
+        state.activeIndex = documents_.empty() ? -1 : activeIndex_;
+        state.documents.reserve(documents_.size());
+        for (const TextDocument& document : documents_)
+        {
+            SessionDocumentState saved;
+            saved.path = document.path;
+            saved.name = document.name;
+            saved.language = document.language;
+            saved.encoding = document.encoding;
+            saved.eol = document.eol;
+            saved.text = document.text;
+            saved.caret = document.caret;
+            saved.dirty = document.dirty;
+            state.documents.push_back(std::move(saved));
+        }
+
+        std::string error;
+        SaveSessionState(state, DefaultSessionFilePath(), error);
+        lastSessionSave_ = std::chrono::steady_clock::now();
+    }
+
+    bool App::RestoreSession()
+    {
+        SessionState state;
+        std::string error;
+        if (!LoadSessionState(DefaultSessionFilePath(), state, error)
+            || state.documents.empty())
+        {
+            return false;
+        }
+
+        std::vector<TextDocument> restored;
+        restored.reserve(state.documents.size());
+        for (const SessionDocumentState& saved : state.documents)
+        {
+            TextDocument document;
+            document.path = saved.path;
+            document.name = saved.name;
+            document.language = saved.language;
+            document.encoding = saved.encoding;
+            document.eol = saved.eol;
+            document.text = saved.text;
+            document.caret = saved.caret;
+            document.dirty = saved.dirty;
+            document.viewMode = document.language == TextLanguage::MARKDOWN ? 1 : 0;
+
+            if (!document.path.empty())
+            {
+                if (document.name.empty())
+                {
+                    document.name = std::filesystem::path(document.path).filename().wstring();
+                }
+                DecodedText decoded;
+                std::string loadError;
+                if (loadTextFile(std::filesystem::path(document.path), decoded, loadError))
+                {
+                    // 磁盘内容与退出时不一致 → 说明存在尚未保存的修改，保持脏标记
+                    if (StripCarriageReturns(document.text)
+                        != StripCarriageReturns(decoded.text))
+                    {
+                        document.dirty = true;
+                    }
+                }
+                else
+                {
+                    // 文件已被删除或不可读：保留完整内容并转为未命名文档，避免丢失编辑
+                    document.path.clear();
+                    document.dirty = true;
+                }
+            }
+            else
+            {
+                // 未命名文档：内容只存在于会话中，恢复后视为未保存
+                document.dirty = true;
+            }
+
+            if (document.name.empty())
+            {
+                ++untitledCounter_;
+                document.name = L"未命名-" + std::to_wstring(untitledCounter_)
+                    + LanguageExtensionWide(document.language);
+            }
+            restored.push_back(std::move(document));
+        }
+
+        if (restored.empty())
+        {
+            return false;
+        }
+
+        documents_ = std::move(restored);
+        activeIndex_ = -1;
+        int active = state.activeIndex;
+        if (active < 0 || active >= static_cast<int>(documents_.size()))
+        {
+            active = 0;
+        }
+        ActivateDocument(active, true);
+        return true;
+    }
+
     std::wstring App::NextUntitledName(TextLanguage language) const
     {
         const std::wstring extension = LanguageExtensionWide(language);
@@ -1767,6 +1946,8 @@ namespace easypad
             RefreshTabStrip();
             UpdateWindowTitle();
         }
+
+        SaveSession();
     }
 
     bool App::CanCloseApplication()
@@ -1880,6 +2061,9 @@ namespace easypad
         {
             editor_->FocusEditor();
         }
+
+        // 文档切换即持久化会话（含各文档上次编辑位置与未保存内容）。
+        SaveSession();
     }
 
     void App::CycleDocument(int delta)
@@ -2142,6 +2326,10 @@ namespace easypad
         statusCursorLabel_->SetText(L"行 " + std::to_wstring(editor_->GetCursorLine())
             + L", 列 " + std::to_wstring(editor_->GetCursorColumn()));
         statusSelectionLabel_->SetText(L"选中: " + std::to_wstring(editor_->GetSelectionCharCount()));
+        if (TextDocument* document = ActiveDocument())
+        {
+            document->caret = editor_->GetCursorPosition();
+        }
     }
 
     void App::UpdateProblemsPanel()
@@ -2250,6 +2438,13 @@ namespace easypad
         document->text = editor_->GetText();
         document->caret = editor_->GetCursorPosition();
         UpdateStatus();
+
+        // 崩溃容错：编辑过程中最多每 2 秒静默持久化一次会话。
+        const auto now = std::chrono::steady_clock::now();
+        if (now - lastSessionSave_ >= std::chrono::seconds(2))
+        {
+            SaveSession();
+        }
 
         // 分屏 / 仅预览模式下，左侧内容稳定后自动重建右侧，无需手动触发。
         if (previewCard_ && previewCard_->IsVisible() && previewNeedsRefresh_)

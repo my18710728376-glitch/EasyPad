@@ -250,7 +250,9 @@ namespace easypad
         SendMessageW(sciWindow_, SCI_SETTEXT, 0, reinterpret_cast<LPARAM>(utf8Text.c_str()));
         SendMessageW(sciWindow_, SCI_EMPTYUNDOBUFFER, 0, 0);
         SendMessageW(sciWindow_, SCI_SETSAVEPOINT, 0, 0);
-        SendMessageW(sciWindow_, SCI_SETCURRENTPOS, 0, static_cast<sptr_t>(caretPosition));
+        // 用 GOTOPOS 而不是 SETCURRENTPOS：隐藏/未布局状态下 SETCURRENTPOS 可能不生效，
+        // 加载完成后光标会停留在 0，导致会话记忆的编辑位置丢失。
+        SendMessageW(sciWindow_, SCI_GOTOPOS, static_cast<WPARAM>(caretPosition), 0);
         SendMessageW(sciWindow_, SCI_SCROLLCARET, 0, 0);
         loading_ = false;
     }
@@ -1392,7 +1394,10 @@ namespace easypad
                 }
                 break;
             case SCN_UPDATEUI:
-                if ((notification->updated & SC_UPDATE_SELECTION) != 0 && callbacks_.onSelectionChanged)
+                // 静默加载期间忽略光标/选区回调：此时 SETTEXT 会先触发一次光标归零，
+                // 回调若记录该位置会覆盖刚恢复的文档光标，导致会话记忆丢失。
+                if (!loading_ && (notification->updated & SC_UPDATE_SELECTION) != 0
+                    && callbacks_.onSelectionChanged)
                 {
                     callbacks_.onSelectionChanged();
                 }

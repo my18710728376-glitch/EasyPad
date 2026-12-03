@@ -38,6 +38,7 @@ target_include_directories(md4c PUBLIC
 add_library(easypad_core STATIC
     src/core/TextUtils.cpp
     src/core/DocumentIO.cpp
+    src/core/SessionStore.cpp
     src/core/JsonService.cpp
     src/core/YamlService.cpp
     src/core/MarkdownListService.cpp

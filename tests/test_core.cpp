@@ -2,6 +2,8 @@
 #include <catch2/catch.hpp>
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -9,6 +11,7 @@
 #include "core/MarkdownInsertService.h"
 #include "core/MarkdownListService.h"
 #include "core/MarkdownPreview.h"
+#include "core/SessionStore.h"
 #include "core/TextUtils.h"
 #include "core/YamlService.h"
 
@@ -608,4 +611,142 @@ TEST_CASE("预览：纵向合并单元格不绘制内部横线", "[markdown]")
     // 两条数据行之间的横线：合并列(0)不画，未合并列(1)保留
     REQUIRE(grid.horizontal[2 * 2 + 0] == 0);
     REQUIRE(grid.horizontal[2 * 2 + 1] == 1);
+}
+
+TEST_CASE("会话：多文档与未保存内容可完整还原", "[session]")
+{
+    using namespace easypad;
+
+    const std::filesystem::path path =
+        std::filesystem::temp_directory_path() / "easypad-session-roundtrip.json";
+
+    SessionState state;
+    state.activeIndex = 1;
+    {
+        SessionDocumentState document;
+        document.path = L"C:\\docs\\a.md";
+        document.name = L"a.md";
+        document.language = TextLanguage::MARKDOWN;
+        document.encoding = TextEncoding::UTF8_BOM;
+        document.eol = EolStyle::CRLF;
+        document.text = "# 标题\n\n未保存的修改\n";
+        document.caret = 7;
+        document.dirty = true;
+        state.documents.push_back(document);
+    }
+    {
+        SessionDocumentState document;
+        document.name = L"未命名-1.txt";
+        document.language = TextLanguage::PLAIN_TEXT;
+        document.text = "草稿内容";
+        document.caret = 6;
+        document.dirty = true;
+        state.documents.push_back(document);
+    }
+
+    std::string error;
+    REQUIRE(SaveSessionState(state, path.wstring(), error));
+
+    SessionState loaded;
+    REQUIRE(LoadSessionState(path.wstring(), loaded, error));
+    REQUIRE(loaded.activeIndex == 1);
+    REQUIRE(loaded.documents.size() == 2);
+    REQUIRE(loaded.documents[0].path == L"C:\\docs\\a.md");
+    REQUIRE(loaded.documents[0].language == TextLanguage::MARKDOWN);
+    REQUIRE(loaded.documents[0].encoding == TextEncoding::UTF8_BOM);
+    REQUIRE(loaded.documents[0].eol == EolStyle::CRLF);
+    REQUIRE(loaded.documents[0].text == "# 标题\n\n未保存的修改\n");
+    REQUIRE(loaded.documents[0].caret == 7);
+    REQUIRE(loaded.documents[0].dirty);
+    REQUIRE(loaded.documents[1].path.empty());
+    REQUIRE(loaded.documents[1].text == "草稿内容");
+    REQUIRE(loaded.documents[1].dirty);
+
+    // 模拟跨重启：再次读取同一文件，内容保持一致
+    SessionState restarted;
+    REQUIRE(LoadSessionState(path.wstring(), restarted, error));
+    REQUIRE(restarted.documents.size() == 2);
+    REQUIRE(restarted.documents[1].text == "草稿内容");
+
+    std::error_code code;
+    std::filesystem::remove(path, code);
+}
+
+TEST_CASE("会话：损坏文件不破坏旧快照且可覆盖保存", "[session]")
+{
+    using namespace easypad;
+
+    const std::filesystem::path path =
+        std::filesystem::temp_directory_path() / "easypad-session-corrupt.json";
+
+    SessionState first;
+    first.activeIndex = 0;
+    SessionDocumentState document;
+    document.name = L"未命名-1.txt";
+    document.text = "旧内容";
+    document.caret = 3;
+    first.documents.push_back(document);
+
+    std::string error;
+    REQUIRE(SaveSessionState(first, path.wstring(), error));
+
+    // 模拟异常退出导致的半截/损坏文件
+    {
+        std::ofstream broken(path, std::ios::binary | std::ios::trunc);
+        broken << "{\"version\":1,\"documents\":[{\"text\":";
+    }
+
+    SessionState untouched;
+    untouched.activeIndex = 42;
+    REQUIRE_FALSE(LoadSessionState(path.wstring(), untouched, error));
+    REQUIRE(untouched.activeIndex == 42);
+    REQUIRE(untouched.documents.empty());
+
+    // 损坏后仍可原子覆盖为新的有效快照
+    SessionState second;
+    second.activeIndex = 0;
+    SessionDocumentState replacement;
+    replacement.name = L"未命名-2.txt";
+    replacement.text = "新内容";
+    replacement.caret = 2;
+    second.documents.push_back(replacement);
+    REQUIRE(SaveSessionState(second, path.wstring(), error));
+
+    SessionState loaded;
+    REQUIRE(LoadSessionState(path.wstring(), loaded, error));
+    REQUIRE(loaded.documents.size() == 1);
+    REQUIRE(loaded.documents[0].text == "新内容");
+    REQUIRE(loaded.documents[0].caret == 2);
+
+    std::error_code code;
+    std::filesystem::remove(path, code);
+}
+
+TEST_CASE("会话：文件缺失返回失败且活动索引越界自动回退", "[session]")
+{
+    using namespace easypad;
+
+    const std::filesystem::path missing =
+        std::filesystem::temp_directory_path() / "easypad-session-missing.json";
+    std::error_code code;
+    std::filesystem::remove(missing, code);
+
+    SessionState state;
+    std::string error;
+    REQUIRE_FALSE(LoadSessionState(missing.wstring(), state, error));
+
+    const std::filesystem::path path =
+        std::filesystem::temp_directory_path() / "easypad-session-active-index.json";
+    SessionState saved;
+    saved.activeIndex = 9;
+    SessionDocumentState document;
+    document.name = L"未命名-1.txt";
+    document.text = "x";
+    saved.documents.push_back(document);
+    REQUIRE(SaveSessionState(saved, path.wstring(), error));
+
+    SessionState loaded;
+    REQUIRE(LoadSessionState(path.wstring(), loaded, error));
+    REQUIRE(loaded.activeIndex == 0);
+    std::filesystem::remove(path, code);
 }

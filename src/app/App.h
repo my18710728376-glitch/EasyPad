@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <string>
@@ -145,6 +146,10 @@ namespace easypad
         void ApplyThemeById(const std::string& id, bool save);
         void ApplyThemeConfig(const ThemeConfig& config);
         void OpenThemeCenter();
+        /** @brief 保存当前会话快照（原子写入，静默失败，不影响编辑）。 */
+        void SaveSession();
+        /** @brief 启动时恢复上次会话；返回是否恢复了文档。 */
+        bool RestoreSession();
         void ApplyChromeColors();
         void ApplyWindowBackdrop();
         void ApplyWindowIcon();
@@ -233,6 +238,8 @@ namespace easypad
         bool txtEditing_ = false;
         /** @brief 左侧内容已变更、右侧预览需要在下一次内容定时器中重建。 */
         bool previewNeedsRefresh_ = true;
+        /** @brief 上次写入会话文件的时间，用于节流自动持久化。 */
+        std::chrono::steady_clock::time_point lastSessionSave_{};
         /** @brief 纯文本渲染视图的逐行纯文本，用于点击定位源码。 */
         std::vector<std::wstring> previewPlainLines_;
         /** @brief 渲染行 → 源码行（纯文本，单调递增映射）。 */
