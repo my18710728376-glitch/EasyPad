@@ -272,58 +272,41 @@ namespace easypad
             return token;
         }
 
-        std::string AsciiLower(std::string value)
-        {
-            for (char& ch : value)
-            {
-                if (ch >= 'A' && ch <= 'Z')
-                {
-                    ch = static_cast<char>(ch - 'A' + 'a');
-                }
-            }
-            return value;
-        }
-
-        std::vector<std::pair<std::size_t, std::size_t>> FindMatchesInText(
-            const std::string& text, const std::string& query, bool matchCase)
-        {
-            std::vector<std::pair<std::size_t, std::size_t>> matches;
-            if (query.empty())
-            {
-                return matches;
-            }
-            const std::string haystack = matchCase ? text : AsciiLower(text);
-            const std::string needle = matchCase ? query : AsciiLower(query);
-            std::size_t position = 0;
-            while ((position = haystack.find(needle, position)) != std::string::npos)
-            {
-                matches.emplace_back(position, position + needle.size());
-                position += needle.size();
-            }
-            return matches;
-        }
-
-        std::string ReplaceAllInText(const std::string& text, const std::string& query,
-            const std::string& replacement, bool matchCase)
-        {
-            const auto matches = FindMatchesInText(text, query, matchCase);
-            if (matches.empty())
-            {
-                return text;
-            }
-            std::string result = text;
-            for (std::size_t index = matches.size(); index-- > 0;)
-            {
-                result.replace(matches[index].first,
-                    matches[index].second - matches[index].first, replacement);
-            }
-            return result;
-        }
-
         /** @brief 纯文本与 Markdown 共用列表、加粗与预览能力。 */
         bool SupportsMarkdownEditing(TextLanguage language)
         {
             return language == TextLanguage::MARKDOWN || language == TextLanguage::PLAIN_TEXT;
+        }
+
+        EditorHost::TextSearchOptions ToEditorSearchOptions(const SearchOptions& options)
+        {
+            EditorHost::TextSearchOptions editorOptions;
+            editorOptions.matchCase = options.matchCase;
+            editorOptions.wholeWord = options.wholeWord;
+            editorOptions.newlineMode = options.newlineMode;
+            return editorOptions;
+        }
+
+        /** @brief 打开查找时优先使用编辑器中的单行选区作为初始查询词。 */
+        std::wstring PreferredSearchQuery(EditorHost* editor, const std::wstring& fallback)
+        {
+            if (editor == nullptr)
+            {
+                return fallback;
+            }
+            const std::size_t start = editor->GetSelectionStart();
+            const std::size_t end = editor->GetSelectionEnd();
+            if (end <= start || end - start > 512)
+            {
+                return fallback;
+            }
+            const std::string selected = editor->GetTextRange(start, end);
+            if (selected.find('\n') != std::string::npos
+                || selected.find('\r') != std::string::npos)
+            {
+                return fallback;
+            }
+            return text::utf8ToWide(selected);
         }
 
         COLORREF ToColorRef(const ZufyUI::Color& color)
@@ -778,6 +761,7 @@ namespace easypad
         {
             const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+            const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
             if (!ctrl || alt)
             {
                 return false;
@@ -795,9 +779,21 @@ namespace easypad
                 }
                 return true;
             }
-            if (vk == 'F' || vk == 'H')
+            if (vk == 'F')
             {
-                ShowFindReplace();
+                if (shift)
+                {
+                    FormatActiveDocument();
+                }
+                else
+                {
+                    ShowFind();
+                }
+                return true;
+            }
+            if (vk == 'H' && !shift)
+            {
+                ShowReplace();
                 return true;
             }
             return false;
@@ -1045,7 +1041,8 @@ namespace easypad
         editMenu->AddItem(L"粘贴              Ctrl+V", [this]() { if (editor_) editor_->Paste(); });
         editMenu->AddItem(L"全选              Ctrl+A", [this]() { if (editor_) editor_->SelectAll(); });
         editMenu->AddSeparator();
-        editMenu->AddItem(L"查找与替换        Ctrl+F", [this]() { ShowFindReplace(); });
+        editMenu->AddItem(L"查找…             Ctrl+F", [this]() { ShowFind(); });
+        editMenu->AddItem(L"替换…             Ctrl+H", [this]() { ShowReplace(); });
         menuBar_->AddMenu(L"编辑(E)", editMenu);
 
         auto formatMenu = std::make_shared<ZufyUI::Menu>();
@@ -3880,7 +3877,12 @@ namespace easypad
         }
         if (ctrl && !alt && !shift && keyCode == 'F')
         {
-            FormatActiveDocument();
+            ShowFind();
+            return true;
+        }
+        if (ctrl && !alt && !shift && keyCode == 'H')
+        {
+            ShowReplace();
             return true;
         }
         if (ctrl && !alt && !shift && keyCode == 'B')
@@ -3997,104 +3999,50 @@ namespace easypad
         ShowShortcutsDialog(window_);
     }
 
-    void App::ShowFindReplace()
+    void App::ShowFind()
     {
-        SearchHost host;
+        ShowFindReplaceDialog(window_, BuildFindReplaceHost(), false);
+        PostMessageW(window_.GetHwnd(), kFocusEditorMessage, 0, 0);
+    }
 
-        auto toEditorOptions = [](const SearchOptions& options)
+    void App::ShowReplace()
+    {
+        ShowFindReplaceDialog(window_, BuildFindReplaceHost(), true);
+        PostMessageW(window_.GetHwnd(), kFocusEditorMessage, 0, 0);
+    }
+
+    FindReplaceHost App::BuildFindReplaceHost()
+    {
+        FindReplaceHost host;
+        host.initialQuery = PreferredSearchQuery(editor_.get(), lastFindQuery_);
+        host.initialReplacement = lastReplaceText_;
+        host.initialOptions = lastSearchOptions_;
+        host.countAll = [this](const std::wstring& query, const SearchOptions& options)
         {
-            EditorHost::TextSearchOptions editorOptions;
-            editorOptions.matchCase = options.matchCase;
-            editorOptions.newlineMode = options.newlineMode;
-            return editorOptions;
+            lastFindQuery_ = query;
+            lastSearchOptions_ = options;
+            return CountSearchMatches(query, options);
         };
-
-        host.countAll = [this, toEditorOptions](const std::wstring& query,
-            const SearchOptions& options) -> int
+        host.findNext = [this](const std::wstring& query, const SearchOptions& options)
         {
-            const std::string needle = ExpandSearchQuery(text::wideToUtf8(query), options.newlineMode);
-            if (needle.empty())
-            {
-                if (editor_)
-                {
-                    editor_->ClearSearchHighlights();
-                }
-                return 0;
-            }
-            if (!options.global)
-            {
-                return editor_ ? editor_->HighlightMatches(needle, toEditorOptions(options)) : 0;
-            }
-
-            int total = 0;
-            for (int i = 0; i < static_cast<int>(documents_.size()); ++i)
-            {
-                const std::string text = (i == activeIndex_ && editor_)
-                    ? editor_->GetText()
-                    : documents_[i].text;
-                total += static_cast<int>(
-                    FindMatchesInText(text, needle, options.matchCase).size());
-            }
-            if (editor_)
-            {
-                editor_->HighlightMatches(needle, toEditorOptions(options));
-            }
-            return total;
+            lastFindQuery_ = query;
+            lastSearchOptions_ = options;
+            return FindNextSearchHit(query, options);
         };
-
-        host.findNext = [this, toEditorOptions](const std::wstring& query,
-            const SearchOptions& options) -> int
-        {
-            if (!editor_)
-            {
-                return 0;
-            }
-            const std::string needle = ExpandSearchQuery(text::wideToUtf8(query), options.newlineMode);
-            if (needle.empty())
-            {
-                return 0;
-            }
-            const EditorHost::TextSearchOptions editorOptions = toEditorOptions(options);
-            if (editor_->FindNext(needle, editorOptions))
-            {
-                return 1;
-            }
-            if (!options.global)
-            {
-                return 0;
-            }
-
-            const int count = static_cast<int>(documents_.size());
-            for (int offset = 1; offset < count; ++offset)
-            {
-                const int index = (activeIndex_ + offset) % count;
-                if (FindMatchesInText(documents_[index].text, needle, options.matchCase).empty())
-                {
-                    continue;
-                }
-                ActivateDocument(index, true);
-                if (editor_)
-                {
-                    editor_->HighlightMatches(needle, editorOptions);
-                    if (editor_->FindNext(needle, editorOptions))
-                    {
-                        return 1;
-                    }
-                }
-            }
-            return 0;
-        };
-
-        host.replaceCurrent = [this, toEditorOptions](const std::wstring& query,
+        host.replaceCurrent = [this](const std::wstring& query,
             const std::wstring& replacement, const SearchOptions& options) -> int
         {
+            lastFindQuery_ = query;
+            lastReplaceText_ = replacement;
+            lastSearchOptions_ = options;
             if (!editor_)
             {
                 return 0;
             }
-            const std::string needle = ExpandSearchQuery(text::wideToUtf8(query), options.newlineMode);
-            const int replaced = editor_->ReplaceCurrent(needle, text::wideToUtf8(replacement),
-                toEditorOptions(options));
+            const std::string needle = ExpandSearchQuery(text::wideToUtf8(query),
+                options.newlineMode);
+            const int replaced = editor_->ReplaceCurrent(needle,
+                text::wideToUtf8(replacement), ToEditorSearchOptions(options));
             if (replaced > 0)
             {
                 TextDocument* document = ActiveDocument();
@@ -4115,11 +4063,14 @@ namespace easypad
             }
             return replaced;
         };
-
-        host.replaceAll = [this, toEditorOptions](const std::wstring& query,
+        host.replaceAll = [this](const std::wstring& query,
             const std::wstring& replacement, const SearchOptions& options) -> int
         {
-            const std::string needle = ExpandSearchQuery(text::wideToUtf8(query), options.newlineMode);
+            lastFindQuery_ = query;
+            lastReplaceText_ = replacement;
+            lastSearchOptions_ = options;
+            const std::string needle = ExpandSearchQuery(text::wideToUtf8(query),
+                options.newlineMode);
             const std::string replacementText = text::wideToUtf8(replacement);
             if (needle.empty())
             {
@@ -4131,7 +4082,8 @@ namespace easypad
             {
                 if (editor_)
                 {
-                    total = editor_->ReplaceAll(needle, replacementText, toEditorOptions(options));
+                    total = editor_->ReplaceAll(needle, replacementText,
+                        ToEditorSearchOptions(options));
                 }
             }
             else
@@ -4142,20 +4094,21 @@ namespace easypad
                     if (i == activeIndex_ && editor_)
                     {
                         total += editor_->ReplaceAll(needle, replacementText,
-                            toEditorOptions(options));
+                            ToEditorSearchOptions(options));
                     }
                     else
                     {
-                        const std::string replaced = ReplaceAllInText(document.text, needle,
-                            replacementText, options.matchCase);
-                        if (replaced != document.text)
+                        const int matches = static_cast<int>(text::findAllMatches(
+                            document.text, needle, options.matchCase, options.wholeWord).size());
+                        if (matches == 0)
                         {
-                            total += static_cast<int>(
-                                FindMatchesInText(document.text, needle, options.matchCase).size());
-                            document.text = replaced;
-                            document.dirty = true;
-                            document.issues.clear();
+                            continue;
                         }
+                        document.text = text::replaceAllMatches(document.text, needle,
+                            replacementText, options.matchCase, options.wholeWord);
+                        total += matches;
+                        document.dirty = true;
+                        document.issues.clear();
                     }
                 }
             }
@@ -4180,8 +4133,106 @@ namespace easypad
             }
             return total;
         };
+        return host;
+    }
 
-        ShowFindReplaceDialog(window_, std::move(host));
+    int App::CountSearchMatches(const std::wstring& query, const SearchOptions& options)
+    {
+        const std::string needle = ExpandSearchQuery(text::wideToUtf8(query),
+            options.newlineMode);
+        if (needle.empty())
+        {
+            if (editor_)
+            {
+                editor_->ClearSearchHighlights();
+            }
+            return 0;
+        }
+        if (!options.global)
+        {
+            return editor_
+                ? editor_->HighlightMatches(needle, ToEditorSearchOptions(options))
+                : 0;
+        }
+
+        int total = 0;
+        for (int i = 0; i < static_cast<int>(documents_.size()); ++i)
+        {
+            std::string activeText;
+            const std::string* text = &documents_[i].text;
+            if (i == activeIndex_ && editor_)
+            {
+                activeText = editor_->GetText();
+                text = &activeText;
+            }
+            total += static_cast<int>(text::findAllMatches(
+                *text, needle, options.matchCase, options.wholeWord).size());
+        }
+        if (editor_)
+        {
+            editor_->HighlightMatches(needle, ToEditorSearchOptions(options));
+        }
+        return total;
+    }
+
+    SearchHit App::FindNextSearchHit(const std::wstring& query, const SearchOptions& options)
+    {
+        SearchHit hit;
+        if (!editor_)
+        {
+            return hit;
+        }
+        const std::string needle = ExpandSearchQuery(text::wideToUtf8(query),
+            options.newlineMode);
+        if (needle.empty())
+        {
+            return hit;
+        }
+
+        const EditorHost::TextSearchOptions editorOptions = ToEditorSearchOptions(options);
+        auto documentName = [this](int index) -> std::wstring
+        {
+            if (index < 0 || index >= static_cast<int>(documents_.size()))
+            {
+                return {};
+            }
+            return documents_[index].name;
+        };
+
+        if (editor_->FindNext(needle, editorOptions))
+        {
+            hit.found = true;
+            hit.location = documentName(activeIndex_);
+            return hit;
+        }
+        if (!options.global)
+        {
+            return hit;
+        }
+
+        const int count = static_cast<int>(documents_.size());
+        const int startIndex = activeIndex_;
+        for (int offset = 1; offset < count; ++offset)
+        {
+            const int index = (startIndex + offset + count) % count;
+            if (text::findAllMatches(documents_[index].text, needle,
+                options.matchCase, options.wholeWord).empty())
+            {
+                continue;
+            }
+            ActivateDocument(index, true);
+            if (editor_)
+            {
+                editor_->HighlightMatches(needle, editorOptions);
+                if (editor_->FindNext(needle, editorOptions))
+                {
+                    hit.found = true;
+                    hit.location = documentName(index);
+                    return hit;
+                }
+            }
+        }
+        return hit;
     }
 
     ZufyUI::FastButton App::ShowMessage(const std::wstring& title, const std::wstring& content,

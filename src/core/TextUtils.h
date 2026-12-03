@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "TextTypes.h"
 
@@ -55,4 +57,16 @@ namespace easypad::text
 
     /** @brief 统计中英文混合文本的字数（CJK 每字计 1，拉丁/数字连续串计 1）。 */
     std::size_t countWords(const std::string& utf8Text);
+
+    /** @brief [start, end) 处的匹配前后均不连接单词字符时返回 true（全字匹配）。 */
+    bool isWholeWordMatch(const std::string& utf8Text, std::size_t start, std::size_t end);
+
+    /** @brief 收集全部匹配区间；支持区分大小写与全字匹配。 */
+    std::vector<std::pair<std::size_t, std::size_t>> findAllMatches(
+        const std::string& utf8Text, const std::string& query,
+        bool matchCase, bool wholeWord);
+
+    /** @brief 替换全部匹配并返回新文本；匹配规则与 findAllMatches 一致。 */
+    std::string replaceAllMatches(const std::string& utf8Text, const std::string& query,
+        const std::string& replacement, bool matchCase, bool wholeWord);
 }

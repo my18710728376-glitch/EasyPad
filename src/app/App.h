@@ -13,6 +13,7 @@
 #include "EditorHost.h"
 #include "EditorThemes.h"
 #include "ThemeSystem.h"
+#include "UiDialogs.h"
 #include "UiTheme.h"
 #include "ViewModeToggle.h"
 #include "core/MarkdownInsertService.h"
@@ -166,7 +167,16 @@ namespace easypad
 
         void ShowAbout();
         void ShowShortcuts();
-        void ShowFindReplace();
+        /** @brief 打开选项卡式查找/替换对话框（Ctrl+F，默认「查找」页）。 */
+        void ShowFind();
+        /** @brief 打开选项卡式查找/替换对话框并激活「替换」页（Ctrl+H）。 */
+        void ShowReplace();
+        /** @brief 组装查找/替换两个选项卡共用的后端回调。 */
+        FindReplaceHost BuildFindReplaceHost();
+        /** @brief 统计当前查询的匹配数量，并刷新编辑器高亮。 */
+        int CountSearchMatches(const std::wstring& query, const SearchOptions& options);
+        /** @brief 查找下一个匹配；范围选项为全局时跨所有已打开文件。 */
+        SearchHit FindNextSearchHit(const std::wstring& query, const SearchOptions& options);
 
         ZufyUI::FastButton ShowMessage(const std::wstring& title, const std::wstring& content,
             ZufyUI::MessageBox::Icon icon = ZufyUI::MessageBox::Icon::None,
@@ -228,6 +238,10 @@ namespace easypad
         std::vector<TextDocument> documents_;
         int activeIndex_ = -1;
         int untitledCounter_ = 1;
+        /** @brief 查找/替换对话框之间共享的上次查询与选项。 */
+        std::wstring lastFindQuery_;
+        std::wstring lastReplaceText_;
+        SearchOptions lastSearchOptions_;
         ThemeSystem themeSystem_;
         bool wrap_ = false;
         bool showWhitespace_ = false;

@@ -15,6 +15,7 @@
 #include "Lexilla.h"
 
 #include "core/MarkdownListService.h"
+#include "core/TextUtils.h"
 
 #include "AppFonts.h"
 
@@ -980,6 +981,25 @@ namespace easypad
         FocusEditor();
     }
 
+    bool EditorHost::IsWholeWordMatchAt(std::size_t start, std::size_t end) const
+    {
+        if (sciWindow_ == nullptr || start >= end)
+        {
+            return false;
+        }
+        const std::size_t length = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETLENGTH, 0, 0));
+        if (end > length)
+        {
+            return false;
+        }
+        // 只取匹配两侧各 4 字节的上下文，避免全字匹配时复制整篇文档。
+        const std::size_t windowStart = start >= 4 ? start - 4 : 0;
+        const std::size_t windowEnd = std::min(length, end + 4);
+        const std::string local = GetRange(windowStart, windowEnd);
+        return text::isWholeWordMatch(local, start - windowStart, end - windowStart);
+    }
+
     int EditorHost::HighlightMatches(const std::string& query, const TextSearchOptions& options)
     {
         ClearSearchHighlights();
@@ -1015,6 +1035,11 @@ namespace easypad
                 SendMessageW(sciWindow_, SCI_GETTARGETSTART, 0, 0));
             const std::size_t end = static_cast<std::size_t>(
                 SendMessageW(sciWindow_, SCI_GETTARGETEND, 0, 0));
+            if (options.wholeWord && !IsWholeWordMatchAt(start, end))
+            {
+                position = start + 1;
+                continue;
+            }
             SendMessageW(sciWindow_, SCI_SETINDICATORCURRENT, 2, 0);
             SendMessageW(sciWindow_, SCI_INDICATORFILLRANGE, start,
                 static_cast<sptr_t>(end - start));
@@ -1043,23 +1068,31 @@ namespace easypad
 
         auto searchFrom = [&](std::size_t from) -> bool
         {
-            SendMessageW(sciWindow_, SCI_SETTARGETRANGE, from,
-                static_cast<sptr_t>(length));
-            const sptr_t found = SendMessageW(sciWindow_, SCI_SEARCHINTARGET,
-                static_cast<WPARAM>(needle.size()),
-                reinterpret_cast<LPARAM>(needle.c_str()));
-            if (found < 0)
+            while (from <= length)
             {
-                return false;
+                SendMessageW(sciWindow_, SCI_SETTARGETRANGE, from,
+                    static_cast<sptr_t>(length));
+                const sptr_t found = SendMessageW(sciWindow_, SCI_SEARCHINTARGET,
+                    static_cast<WPARAM>(needle.size()),
+                    reinterpret_cast<LPARAM>(needle.c_str()));
+                if (found < 0)
+                {
+                    return false;
+                }
+                const std::size_t start = static_cast<std::size_t>(
+                    SendMessageW(sciWindow_, SCI_GETTARGETSTART, 0, 0));
+                const std::size_t end = static_cast<std::size_t>(
+                    SendMessageW(sciWindow_, SCI_GETTARGETEND, 0, 0));
+                if (!options.wholeWord || IsWholeWordMatchAt(start, end))
+                {
+                    SendMessageW(sciWindow_, SCI_SETSEL, static_cast<WPARAM>(start),
+                        static_cast<sptr_t>(end));
+                    SendMessageW(sciWindow_, SCI_SCROLLCARET, 0, 0);
+                    return true;
+                }
+                from = start + 1;
             }
-            const std::size_t start = static_cast<std::size_t>(
-                SendMessageW(sciWindow_, SCI_GETTARGETSTART, 0, 0));
-            const std::size_t end = static_cast<std::size_t>(
-                SendMessageW(sciWindow_, SCI_GETTARGETEND, 0, 0));
-            SendMessageW(sciWindow_, SCI_SETSEL, static_cast<WPARAM>(start),
-                static_cast<sptr_t>(end));
-            SendMessageW(sciWindow_, SCI_SCROLLCARET, 0, 0);
-            return true;
+            return false;
         };
 
         const std::size_t caret = static_cast<std::size_t>(
@@ -1089,9 +1122,10 @@ namespace easypad
         std::size_t end = static_cast<std::size_t>(
             SendMessageW(sciWindow_, SCI_GETSELECTIONEND, 0, 0));
         const std::string selected = GetRange(start, end);
-        const bool selectionMatches = options.matchCase
-            ? selected == needle
-            : EqualsAsciiIgnoreCase(selected, needle);
+        const bool selectionMatches = (!options.wholeWord || IsWholeWordMatchAt(start, end))
+            && (options.matchCase
+                ? selected == needle
+                : EqualsAsciiIgnoreCase(selected, needle));
         if (!selectionMatches)
         {
             if (!FindNext(query, options))
@@ -1149,8 +1183,15 @@ namespace easypad
                 SendMessageW(sciWindow_, SCI_GETTARGETSTART, 0, 0));
             const std::size_t end = static_cast<std::size_t>(
                 SendMessageW(sciWindow_, SCI_GETTARGETEND, 0, 0));
-            matches.emplace_back(start, end);
-            position = end > start ? end : start + 1;
+            if (!options.wholeWord || IsWholeWordMatchAt(start, end))
+            {
+                matches.emplace_back(start, end);
+                position = end > start ? end : start + 1;
+            }
+            else
+            {
+                position = start + 1;
+            }
         }
 
         if (matches.empty())

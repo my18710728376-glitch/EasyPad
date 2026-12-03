@@ -94,6 +94,7 @@ namespace easypad
         struct TextSearchOptions
         {
             bool matchCase = false;
+            bool wholeWord = false;     /**< 仅匹配前后不连接单词字符的独立片段。 */
             bool newlineMode = false;   /**< 将查询中的字面量 \n 解释为换行符。 */
         };
 
@@ -136,6 +137,8 @@ namespace easypad
         void ApplyStyle(int style, int foreground, bool bold = false, bool italic = false);
         void SetDefaultStyles();
         std::string GetRange(std::size_t from, std::size_t to) const;
+        /** @brief 检查 [start, end) 处的匹配是否满足全字匹配边界。 */
+        bool IsWholeWordMatchAt(std::size_t start, std::size_t end) const;
         void ReplaceRange(std::size_t from, std::size_t to, const std::string& text);
         std::vector<TextChange> ApplyChangesWithUndo(const std::vector<TextChange>& changes,
             std::size_t selectionStart, std::size_t selectionEnd);

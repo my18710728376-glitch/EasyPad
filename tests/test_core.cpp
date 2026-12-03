@@ -750,3 +750,29 @@ TEST_CASE("会话：文件缺失返回失败且活动索引越界自动回退", 
     REQUIRE(loaded.activeIndex == 0);
     std::filesystem::remove(path, code);
 }
+
+TEST_CASE("文本搜索：全字匹配与替换", "[text][search]")
+{
+    using namespace easypad;
+
+    const std::string latin = "cat category cat scatter";
+    REQUIRE(text::findAllMatches(latin, "cat", false, false).size() == 4);
+    const auto wholeLatin = text::findAllMatches(latin, "cat", false, true);
+    REQUIRE(wholeLatin.size() == 2);   // 仅开头的 cat 与独立单词 cat
+    REQUIRE(text::replaceAllMatches(latin, "cat", "dog", false, true)
+        == "dog category dog scatter");
+
+    // 大小写不敏感时全字匹配仍需检查边界。
+    REQUIRE(text::findAllMatches("Cat cat_ cat", "cat", false, true).size() == 2);
+    REQUIRE(text::findAllMatches("Cat cat", "cat", true, true).size() == 1);
+
+    // 中文按“字符序列”匹配：后接中文文字视为同一词组，标点/空白视为边界。
+    const std::string chinese = "测试，测试用例。测试";
+    REQUIRE(text::findAllMatches(chinese, "测试", false, false).size() == 3);
+    REQUIRE(text::findAllMatches(chinese, "测试", false, true).size() == 2);
+
+    // 不同文件类型的文本共用同一套匹配规则。
+    REQUIRE(text::findAllMatches("{\"key\": \"value\"}", "key", false, true).size() == 1);
+    REQUIRE(text::findAllMatches("key: value\nkeyword: x\n", "key", false, true).size() == 1);
+    REQUIRE(text::findAllMatches("# key\nkey word", "key", false, true).size() == 2);
+}

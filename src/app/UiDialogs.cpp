@@ -228,13 +228,29 @@ namespace easypad
             const float scale = (dpi > 0 ? dpi : 96) / 96.0f;
             const int dialogW = static_cast<int>(width * scale);
             const int dialogH = static_cast<int>(height * scale);
-            const int x = ownerRect.left + ((ownerRect.right - ownerRect.left) - dialogW) / 2;
-            const int y = ownerRect.top + ((ownerRect.bottom - ownerRect.top) - dialogH) / 2;
-            dialog->SetPosition(x, y);
+            int x = ownerRect.left + ((ownerRect.right - ownerRect.left) - dialogW) / 2;
+            int y = ownerRect.top + ((ownerRect.bottom - ownerRect.top) - dialogH) / 2;
+
+            // GetWindowRect 返回物理像素，而 SetPosition 接收 DIP；同时把对话框限制在显示器工作区内。
+            MONITORINFO monitorInfo{};
+            monitorInfo.cbSize = sizeof(monitorInfo);
+            const HMONITOR monitor = MonitorFromWindow(owner.GetHwnd(), MONITOR_DEFAULTTONEAREST);
+            if (GetMonitorInfoW(monitor, &monitorInfo))
+            {
+                const int maxX = std::max(static_cast<int>(monitorInfo.rcWork.left),
+                    static_cast<int>(monitorInfo.rcWork.right) - dialogW);
+                const int maxY = std::max(static_cast<int>(monitorInfo.rcWork.top),
+                    static_cast<int>(monitorInfo.rcWork.bottom) - dialogH);
+                x = std::clamp(x, static_cast<int>(monitorInfo.rcWork.left), maxX);
+                y = std::clamp(y, static_cast<int>(monitorInfo.rcWork.top), maxY);
+            }
+            dialog->SetPosition(MulDiv(x, 96, dpi > 0 ? dpi : 96),
+                MulDiv(y, 96, dpi > 0 ? dpi : 96));
             return dialog;
         }
 
-        void RunDialog(const std::shared_ptr<ZufyUI::Window>& dialog, ZufyUI::Window& owner)
+        void RunDialog(const std::shared_ptr<ZufyUI::Window>& dialog, ZufyUI::Window& owner,
+            const std::shared_ptr<ZufyUI::UIElement>& focusTarget = nullptr)
         {
             if (!dialog)
             {
@@ -247,6 +263,10 @@ namespace easypad
             }
             dialog->SetCloseOnEscape(true);
             dialog->Show();
+            if (focusTarget)
+            {
+                dialog->FocusElement(focusTarget.get());
+            }
             ModalOutsideClickGuard outsideClickGuard(dialog->GetHwnd());
             dialog->RunModal(&owner);
         }
@@ -320,6 +340,101 @@ namespace easypad
 
             row->AddChild(MakeLabel(value, 12.0f, GetUiPalette().text, false,
                 fonts::Role::LATIN));
+            return row;
+        }
+
+        std::shared_ptr<ZufyUI::TextBox> MakeSearchInput(const std::wstring& initial,
+            const std::wstring& placeholder)
+        {
+            auto box = std::make_shared<ZufyUI::TextBox>();
+            box->SetHeight(34.0f);
+            box->SetPlaceholder(placeholder);
+            box->SetBackgroundColor(GetUiPalette().surface);
+            box->SetBorderColor(GetUiPalette().border);
+            box->SetTextColor(GetUiPalette().text);
+            box->SetHorizontalStretchWeight(1.0f);
+            if (!initial.empty())
+            {
+                box->SetText(initial);
+                box->SelectAll();
+            }
+            return box;
+        }
+
+        std::shared_ptr<ZufyUI::RowBox> MakeSearchFieldRow(const std::wstring& caption,
+            const std::shared_ptr<ZufyUI::TextBox>& box)
+        {
+            auto row = std::make_shared<ZufyUI::RowBox>();
+            row->SetHeight(34.0f);
+            row->SetSpacing(10.0f);
+            row->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+            auto label = MakeLabel(caption, 12.0f, GetUiPalette().text);
+            label->SetWidth(64.0f);
+            row->AddChild(label);
+            row->AddChild(box);
+            return row;
+        }
+
+        std::shared_ptr<ZufyUI::CheckBox> MakeSearchCheckBox(const std::wstring& text,
+            bool checked)
+        {
+            auto check = std::make_shared<ZufyUI::CheckBox>(checked);
+            check->SetLabel(text);
+            check->SetLabelColor(GetUiPalette().textSecondary);
+            check->SetBoxColor(GetUiPalette().accent);
+            check->SetBorderColor(GetUiPalette().border);
+            check->SetCheckColor(Hex(0xFFFFFF));
+            return check;
+        }
+
+        std::shared_ptr<ZufyUI::RowBox> MakeSearchOptionsRow(
+            const std::shared_ptr<ZufyUI::CheckBox>& matchCase,
+            const std::shared_ptr<ZufyUI::CheckBox>& wholeWord,
+            const std::shared_ptr<ZufyUI::CheckBox>& newlineMode)
+        {
+            auto row = std::make_shared<ZufyUI::RowBox>();
+            row->SetHeight(26.0f);
+            row->SetSpacing(18.0f);
+            row->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+            row->AddChild(matchCase);
+            row->AddChild(wholeWord);
+            row->AddChild(newlineMode);
+            return row;
+        }
+
+        std::shared_ptr<ZufyUI::ComboBox> MakeSearchScopeCombo(bool global)
+        {
+            auto combo = std::make_shared<ZufyUI::ComboBox>();
+            combo->AddItem(L"当前文件");
+            combo->AddItem(L"全部已打开文件");
+            combo->SetSelectedIndex(global ? 1 : 0);
+            combo->SetWidth(190.0f);
+            combo->SetHorizontalStretchWeight(0.0f);
+            combo->SetHeight(34.0f);
+            combo->SetFont(Font(12.5f));
+            combo->SetNormalBgColor(GetUiPalette().surface.ToD2D());
+            combo->SetHoverBgColor(GetUiPalette().surfaceAlt.ToD2D());
+            combo->SetHoverItemColor(GetUiPalette().surfaceAlt.ToD2D());
+            combo->SetBorderColor(GetUiPalette().border.ToD2D());
+            combo->SetIndicatorColor(GetUiPalette().accent.ToD2D());
+            return combo;
+        }
+
+        std::shared_ptr<ZufyUI::RowBox> MakeSearchScopeRow(
+            const std::shared_ptr<ZufyUI::ComboBox>& combo)
+        {
+            auto row = std::make_shared<ZufyUI::RowBox>();
+            row->SetHeight(34.0f);
+            row->SetSpacing(10.0f);
+            row->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+            auto label = MakeLabel(L"查找范围", 12.0f, GetUiPalette().text);
+            label->SetWidth(64.0f);
+            row->AddChild(label);
+            row->AddChild(combo);
+            auto stretch = std::make_shared<ZufyUI::Label>(L"");
+            stretch->SetHeight(1.0f);
+            stretch->SetHorizontalStretchWeight(1.0f);
+            row->AddChild(stretch);
             return row;
         }
     }
@@ -581,168 +696,308 @@ namespace easypad
         RunDialog(dialog, owner);
     }
 
-    void ShowFindReplaceDialog(ZufyUI::Window& owner, SearchHost host)
+    void ShowFindReplaceDialog(ZufyUI::Window& owner, FindReplaceHost host, bool startOnReplace)
     {
-        auto dialog = CreateModalWindow(owner, 640, 340, L"查找与替换");
+        auto dialog = CreateModalWindow(owner, 640, 420, L"查找与替换");
         if (!dialog)
         {
             return;
         }
-        auto root = dialog->GetRootColumnBox();
-        root->SetMargin(ZufyUI::Thickness(24, 14, 24, 16));
-        root->SetSpacing(12.0f);
 
-        auto makeEditRow = [](const std::wstring& caption,
-            const std::wstring& placeholder) -> std::pair<std::shared_ptr<ZufyUI::RowBox>,
-                std::shared_ptr<ZufyUI::TextBox>>
+        // 每个选项卡拥有独立的控件与状态，只共享后端搜索/替换能力。
+        struct Pane
         {
-            auto row = std::make_shared<ZufyUI::RowBox>();
-            row->SetHeight(34.0f);
-            row->SetSpacing(10.0f);
-            row->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
-            auto label = MakeLabel(caption, 12.0f, GetUiPalette().text);
-            label->SetWidth(44.0f);
-            row->AddChild(label);
-
-            auto box = std::make_shared<ZufyUI::TextBox>();
-            box->SetHeight(34.0f);
-            box->SetPlaceholder(placeholder);
-            box->SetBackgroundColor(GetUiPalette().surface);
-            box->SetBorderColor(GetUiPalette().border);
-            box->SetTextColor(GetUiPalette().text);
-            box->SetHorizontalStretchWeight(1.0f);
-            row->AddChild(box);
-            return { row, box };
+            std::shared_ptr<ZufyUI::ColumnBox> root;
+            std::shared_ptr<ZufyUI::TextBox> query;
+            std::shared_ptr<ZufyUI::TextBox> replacement;
+            std::function<void()> refresh;
         };
 
-        auto findPair = makeEditRow(L"查找", L"输入要查找的文本");
-        auto replacePair = makeEditRow(L"替换", L"输入替换文本");
-        root->AddChild(findPair.first);
-        root->AddChild(replacePair.first);
-
-        auto optionRow = std::make_shared<ZufyUI::RowBox>();
-        optionRow->SetHeight(26.0f);
-        optionRow->SetSpacing(22.0f);
-        optionRow->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
-
-        auto makeCheck = [](const std::wstring& text) -> std::shared_ptr<ZufyUI::CheckBox>
+        auto makePaneRoot = []()
         {
-            auto check = std::make_shared<ZufyUI::CheckBox>(false);
-            check->SetLabel(text);
-            check->SetLabelColor(GetUiPalette().textSecondary);
-            check->SetBoxColor(GetUiPalette().accent);
-            check->SetBorderColor(GetUiPalette().border);
-            check->SetCheckColor(Hex(0xFFFFFF));
-            return check;
+            auto pane = std::make_shared<ZufyUI::ColumnBox>();
+            pane->SetMargin(ZufyUI::Thickness(16, 14, 16, 14));
+            pane->SetSpacing(12.0f);
+            return pane;
         };
-        auto matchCase = makeCheck(L"区分大小写");
-        auto newlineMode = makeCheck(L"换行匹配（\\n）");
-        auto global = makeCheck(L"所有标签");
-        optionRow->AddChild(matchCase);
-        optionRow->AddChild(newlineMode);
-        optionRow->AddChild(global);
-        root->AddChild(optionRow);
-
-        auto status = MakeLabel(L"匹配 0 处", 11.0f, GetUiPalette().textSecondary);
-        root->AddChild(status);
-
-        auto spacer = std::make_shared<ZufyUI::Label>(L"");
-        spacer->SetHeight(1.0f);
-        spacer->SetVerticalStretchWeight(1.0f);
-        root->AddChild(spacer);
-
-        auto footer = std::make_shared<ZufyUI::RowBox>();
-        footer->SetHeight(38.0f);
-        footer->SetSpacing(10.0f);
-        footer->SetJustify(ZufyUI::Justify::End);
-        footer->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
-
-        auto readOptions = [matchCase, newlineMode, global]()
+        auto makeFooter = []()
         {
-            SearchOptions options;
-            options.matchCase = matchCase->IsChecked();
-            options.newlineMode = newlineMode->IsChecked();
-            options.global = global->IsChecked();
-            return options;
+            auto footer = std::make_shared<ZufyUI::RowBox>();
+            footer->SetHeight(38.0f);
+            footer->SetSpacing(10.0f);
+            footer->SetJustify(ZufyUI::Justify::End);
+            footer->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+            return footer;
+        };
+        auto appendSpacer = [](const std::shared_ptr<ZufyUI::ColumnBox>& pane)
+        {
+            auto spacer = std::make_shared<ZufyUI::Label>(L"");
+            spacer->SetHeight(1.0f);
+            spacer->SetVerticalStretchWeight(1.0f);
+            pane->AddChild(spacer);
         };
 
-        auto refresh = [&host, &findPair, status, readOptions]()
+        auto buildFindPane = [host, dialog, makePaneRoot, makeFooter, appendSpacer]() -> Pane
         {
-            const std::wstring query = findPair.second->GetText();
-            if (query.empty())
+            Pane pane;
+            pane.root = makePaneRoot();
+
+            pane.query = MakeSearchInput(host.initialQuery, L"输入要查找的文本");
+            pane.root->AddChild(MakeSearchFieldRow(L"查找内容", pane.query));
+
+            auto matchCase = MakeSearchCheckBox(L"区分大小写", host.initialOptions.matchCase);
+            auto wholeWord = MakeSearchCheckBox(L"全字匹配", host.initialOptions.wholeWord);
+            auto newlineMode = MakeSearchCheckBox(L"换行匹配（\\n）",
+                host.initialOptions.newlineMode);
+            pane.root->AddChild(MakeSearchOptionsRow(matchCase, wholeWord, newlineMode));
+
+            auto scopeCombo = MakeSearchScopeCombo(host.initialOptions.global);
+            pane.root->AddChild(MakeSearchScopeRow(scopeCombo));
+
+            auto status = MakeLabel(L"", 11.0f, GetUiPalette().textSecondary);
+            pane.root->AddChild(status);
+            appendSpacer(pane.root);
+
+            auto footer = makeFooter();
+
+            auto readOptions = [matchCase, wholeWord, newlineMode, scopeCombo]()
             {
-                status->SetText(L"请输入查找内容");
-                return;
-            }
-            const int count = host.countAll ? host.countAll(query, readOptions()) : 0;
-            status->SetText(L"匹配 " + std::to_wstring(count) + L" 处");
+                SearchOptions options;
+                options.matchCase = matchCase->IsChecked();
+                options.wholeWord = wholeWord->IsChecked();
+                options.newlineMode = newlineMode->IsChecked();
+                options.global = scopeCombo->GetSelectedIndex() == 1;
+                return options;
+            };
+
+            auto queryBox = pane.query;
+            auto refresh = [host, queryBox, status, readOptions]()
+            {
+                const std::wstring query = queryBox->GetText();
+                if (query.empty())
+                {
+                    status->SetText(L"请输入查找内容");
+                    return;
+                }
+                const SearchOptions options = readOptions();
+                const int count = host.countAll ? host.countAll(query, options) : 0;
+                status->SetText((options.global
+                    ? std::wstring(L"全部已打开文件 · ")
+                    : std::wstring(L"当前文件 · "))
+                    + L"匹配 " + std::to_wstring(count) + L" 处");
+            };
+            pane.refresh = refresh;
+
+            auto findButton = MakePrimaryButton(L"查找下一个", 118.0f);
+            findButton->Connect(findButton->Clicked,
+                [host, queryBox, status, readOptions, dialog]()
+            {
+                const std::wstring query = queryBox->GetText();
+                if (query.empty())
+                {
+                    status->SetText(L"请输入查找内容");
+                    return;
+                }
+                const SearchHit hit = host.findNext
+                    ? host.findNext(query, readOptions())
+                    : SearchHit{};
+                if (!hit.found)
+                {
+                    status->SetText(L"未找到匹配");
+                }
+                else if (!hit.location.empty())
+                {
+                    status->SetText(L"已定位：" + hit.location);
+                }
+                else
+                {
+                    status->SetText(L"已定位匹配");
+                }
+                dialog->FocusElement(queryBox.get());
+            });
+            footer->AddChild(findButton);
+
+            auto closeButton = MakeGhostButton(L"关闭", 80.0f);
+            closeButton->Connect(closeButton->Clicked, [dialog]() { dialog->Close(); });
+            footer->AddChild(closeButton);
+            pane.root->AddChild(footer);
+
+            queryBox->Connect(queryBox->TextChanged,
+                [refresh](const std::wstring&) { refresh(); });
+            queryBox->Connect(queryBox->ReturnPressed,
+                [findButton]() { findButton->Clicked.Fire(); });
+            matchCase->Connect(matchCase->Toggled, [refresh](bool) { refresh(); });
+            wholeWord->Connect(wholeWord->Toggled, [refresh](bool) { refresh(); });
+            newlineMode->Connect(newlineMode->Toggled, [refresh](bool) { refresh(); });
+            scopeCombo->Connect(scopeCombo->SelectionChanged, [refresh](int) { refresh(); });
+            return pane;
         };
 
-        auto findButton = MakeSoftButton(L"查找下一个", 108.0f);
-        findButton->Connect(findButton->Clicked, [&host, &findPair, status, readOptions]()
+        auto buildReplacePane = [host, dialog, makePaneRoot, makeFooter, appendSpacer]() -> Pane
         {
-            const std::wstring query = findPair.second->GetText();
-            if (query.empty())
+            Pane pane;
+            pane.root = makePaneRoot();
+
+            pane.query = MakeSearchInput(host.initialQuery, L"输入要查找的文本");
+            pane.root->AddChild(MakeSearchFieldRow(L"查找内容", pane.query));
+
+            pane.replacement = MakeSearchInput(host.initialReplacement, L"输入替换文本");
+            pane.root->AddChild(MakeSearchFieldRow(L"替换为", pane.replacement));
+
+            auto matchCase = MakeSearchCheckBox(L"区分大小写", host.initialOptions.matchCase);
+            auto wholeWord = MakeSearchCheckBox(L"全字匹配", host.initialOptions.wholeWord);
+            auto newlineMode = MakeSearchCheckBox(L"换行匹配（\\n）",
+                host.initialOptions.newlineMode);
+            pane.root->AddChild(MakeSearchOptionsRow(matchCase, wholeWord, newlineMode));
+
+            auto scopeCombo = MakeSearchScopeCombo(host.initialOptions.global);
+            pane.root->AddChild(MakeSearchScopeRow(scopeCombo));
+
+            auto status = MakeLabel(L"", 11.0f, GetUiPalette().textSecondary);
+            pane.root->AddChild(status);
+            appendSpacer(pane.root);
+
+            auto footer = makeFooter();
+
+            auto readOptions = [matchCase, wholeWord, newlineMode, scopeCombo]()
             {
-                status->SetText(L"请输入查找内容");
-                return;
+                SearchOptions options;
+                options.matchCase = matchCase->IsChecked();
+                options.wholeWord = wholeWord->IsChecked();
+                options.newlineMode = newlineMode->IsChecked();
+                options.global = scopeCombo->GetSelectedIndex() == 1;
+                return options;
+            };
+
+            auto queryBox = pane.query;
+            auto replacementBox = pane.replacement;
+            auto refresh = [host, queryBox, status, readOptions]()
+            {
+                const std::wstring query = queryBox->GetText();
+                if (query.empty())
+                {
+                    status->SetText(L"请输入查找内容");
+                    return;
+                }
+                const SearchOptions options = readOptions();
+                const int count = host.countAll ? host.countAll(query, options) : 0;
+                status->SetText((options.global
+                    ? std::wstring(L"全部已打开文件 · ")
+                    : std::wstring(L"当前文件 · "))
+                    + L"匹配 " + std::to_wstring(count) + L" 处");
+            };
+            pane.refresh = refresh;
+
+            auto replaceButton = MakeSoftButton(L"替换", 88.0f);
+            replaceButton->Connect(replaceButton->Clicked,
+                [host, queryBox, replacementBox, status, readOptions, refresh, dialog]()
+            {
+                const std::wstring query = queryBox->GetText();
+                if (query.empty())
+                {
+                    status->SetText(L"请输入查找内容");
+                    return;
+                }
+                const int replaced = host.replaceCurrent
+                    ? host.replaceCurrent(query, replacementBox->GetText(), readOptions())
+                    : 0;
+                refresh();
+                status->SetText(replaced > 0 ? L"已替换 1 处" : L"未找到匹配");
+                dialog->FocusElement(queryBox.get());
+            });
+            footer->AddChild(replaceButton);
+
+            auto replaceAllButton = MakePrimaryButton(L"全部替换", 104.0f);
+            replaceAllButton->Connect(replaceAllButton->Clicked,
+                [host, queryBox, replacementBox, status, readOptions, refresh, dialog]()
+            {
+                const std::wstring query = queryBox->GetText();
+                if (query.empty())
+                {
+                    status->SetText(L"请输入查找内容");
+                    return;
+                }
+                const SearchOptions options = readOptions();
+                const int replaced = host.replaceAll
+                    ? host.replaceAll(query, replacementBox->GetText(), options)
+                    : 0;
+                refresh();
+                const std::wstring suffix = options.global ? L"（全部已打开文件）" : L"";
+                status->SetText(L"已替换 " + std::to_wstring(replaced) + L" 处" + suffix);
+                dialog->FocusElement(queryBox.get());
+            });
+            footer->AddChild(replaceAllButton);
+
+            auto closeButton = MakeGhostButton(L"关闭", 80.0f);
+            closeButton->Connect(closeButton->Clicked, [dialog]() { dialog->Close(); });
+            footer->AddChild(closeButton);
+            pane.root->AddChild(footer);
+
+            queryBox->Connect(queryBox->TextChanged,
+                [refresh](const std::wstring&) { refresh(); });
+            replacementBox->Connect(replacementBox->ReturnPressed,
+                [replaceButton]() { replaceButton->Clicked.Fire(); });
+            matchCase->Connect(matchCase->Toggled, [refresh](bool) { refresh(); });
+            wholeWord->Connect(wholeWord->Toggled, [refresh](bool) { refresh(); });
+            newlineMode->Connect(newlineMode->Toggled, [refresh](bool) { refresh(); });
+            scopeCombo->Connect(scopeCombo->SelectionChanged, [refresh](int) { refresh(); });
+            return pane;
+        };
+
+        const Pane findPane = buildFindPane();
+        const Pane replacePane = buildReplacePane();
+
+        auto tabs = std::make_shared<ZufyUI::TabView>();
+        tabs->SetHorizontalStretchWeight(1.0f);
+        tabs->SetVerticalStretchWeight(1.0f);
+        tabs->SetBorder(true, GetUiPalette().border);
+        tabs->SetCornerRadius(12.0f);
+        tabs->SetTabHeight(38.0f);
+        tabs->SetTabMinWidth(96.0f);
+        tabs->SetTabPadding(20.0f);
+        tabs->SetIndicatorHeight(2.5f);
+        tabs->SetAnimationDuration(0.18f);
+        tabs->SetAutoTransitionDirection(true);
+        tabs->SetBackgroundColor(GetUiPalette().surfaceAlt);
+        tabs->SetContentColor(GetUiPalette().surface);
+        tabs->SetSelectedTabColor(UiColor(MixThemeColor(
+            GetUiPalette().surfaceValue, GetUiPalette().accentValue, 0.12f)));
+        tabs->SetTextColor(GetUiPalette().textSecondary, GetUiPalette().text);
+        tabs->SetIndicatorColor(GetUiPalette().accent);
+        tabs->SetHoverColor(UiColor(MixThemeColor(
+            GetUiPalette().surfaceValue, GetUiPalette().accentValue, 0.06f)));
+
+        tabs->AddTab(L"查找", findPane.root);
+        tabs->AddTab(L"替换", replacePane.root);
+
+        tabs->Connect(tabs->SelectionChanged, [findPane, replacePane, tabsPtr = tabs.get()](int index)
+        {
+            const Pane& active = index == 1 ? replacePane : findPane;
+            if (active.refresh)
+            {
+                active.refresh();
             }
-            const bool found = host.findNext && host.findNext(query, readOptions()) > 0;
-            status->SetText(found ? L"已定位匹配项" : L"未找到匹配");
+            if (ZufyUI::Window* window = tabsPtr->GetWindow();
+                window != nullptr && tabsPtr->IsVisible())
+            {
+                if (active.query)
+                {
+                    window->FocusElement(active.query.get());
+                }
+            }
         });
-        footer->AddChild(findButton);
 
-        auto replaceButton = MakeSoftButton(L"替换", 88.0f);
-        replaceButton->Connect(replaceButton->Clicked,
-            [&host, &findPair, &replacePair, status, readOptions, refresh]()
+        dialog->GetRootColumnBox()->AddChild(tabs);
+        if (startOnReplace)
         {
-            const std::wstring query = findPair.second->GetText();
-            if (query.empty())
-            {
-                status->SetText(L"请输入查找内容");
-                return;
-            }
-            const int replaced = host.replaceCurrent
-                ? host.replaceCurrent(query, replacePair.second->GetText(), readOptions())
-                : 0;
-            status->SetText(replaced > 0 ? L"已替换 1 处" : L"未找到匹配");
-            refresh();
-        });
-        footer->AddChild(replaceButton);
-
-        auto replaceAllButton = MakePrimaryButton(L"全部替换", 104.0f);
-        replaceAllButton->Connect(replaceAllButton->Clicked,
-            [&host, &findPair, &replacePair, status, readOptions, refresh]()
+            tabs->SetSelectedIndex(1);
+        }
+        else
         {
-            const std::wstring query = findPair.second->GetText();
-            if (query.empty())
-            {
-                status->SetText(L"请输入查找内容");
-                return;
-            }
-            const int replaced = host.replaceAll
-                ? host.replaceAll(query, replacePair.second->GetText(), readOptions())
-                : 0;
-            status->SetText(L"已替换 " + std::to_wstring(replaced) + L" 处");
-            refresh();
-        });
-        footer->AddChild(replaceAllButton);
+            findPane.refresh();
+        }
 
-        auto closeButton = MakeGhostButton(L"关闭", 80.0f);
-        closeButton->Connect(closeButton->Clicked, [dialog]() { dialog->Close(); });
-        footer->AddChild(closeButton);
-        root->AddChild(footer);
-
-        findPair.second->Connect(findPair.second->TextChanged,
-            [refresh](const std::wstring&) { refresh(); });
-        findPair.second->Connect(findPair.second->ReturnPressed,
-            [findButton]() { findButton->Clicked.Fire(); });
-        matchCase->Connect(matchCase->Toggled, [refresh](bool) { refresh(); });
-        newlineMode->Connect(newlineMode->Toggled, [refresh](bool) { refresh(); });
-        global->Connect(global->Toggled, [refresh](bool) { refresh(); });
-
-        refresh();
-        RunDialog(dialog, owner);
+        RunDialog(dialog, owner, startOnReplace ? replacePane.query : findPane.query);
     }
 
     std::wstring ShowRenameTabDialog(ZufyUI::Window& owner, const std::wstring& currentName)

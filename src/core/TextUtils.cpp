@@ -120,6 +120,50 @@ namespace easypad::text
             });
             return value;
         }
+
+        /** @brief 判断码点是否属于单词字符：字母、数字、下划线与 CJK 文字。 */
+        bool isWordCodePoint(std::uint32_t codePoint)
+        {
+            if (codePoint < 0x80)
+            {
+                const auto ch = static_cast<unsigned char>(codePoint);
+                return std::isalnum(ch) != 0 || ch == '_';
+            }
+            if (isCjkCodePoint(codePoint))
+            {
+                return true;
+            }
+            // 中文/西文标点、空白与常见符号作为词边界分隔符，其余非 ASCII 字母视为单词字符。
+            const bool separator =
+                (codePoint >= 0x00A0 && codePoint <= 0x00BF)
+                || (codePoint >= 0x2000 && codePoint <= 0x206F)
+                || (codePoint >= 0x2190 && codePoint <= 0x2BFF)
+                || (codePoint >= 0x3000 && codePoint <= 0x303F)
+                || (codePoint >= 0xFF00 && codePoint <= 0xFF20)
+                || (codePoint >= 0xFF3B && codePoint <= 0xFF40)
+                || (codePoint >= 0xFF5B && codePoint <= 0xFF65)
+                || (codePoint >= 0x1F000 && codePoint <= 0x1FAFF);
+            return !separator;
+        }
+
+        /** @brief 返回 offset 前一个码点的起始字节偏移。 */
+        std::size_t previousCodePointStart(const std::string& text, std::size_t offset)
+        {
+            if (offset == 0 || offset > text.size())
+            {
+                return 0;
+            }
+            std::size_t index = offset - 1;
+            std::size_t steps = 0;
+            while (index > 0
+                && (static_cast<unsigned char>(text[index]) & 0xC0) == 0x80
+                && steps < 3)
+            {
+                --index;
+                ++steps;
+            }
+            return index;
+        }
     }
 
     std::size_t utf8CodePointLength(std::uint8_t leadByte)
@@ -578,5 +622,80 @@ namespace easypad::text
         }
 
         return words;
+    }
+
+    bool isWholeWordMatch(const std::string& utf8Text, std::size_t start, std::size_t end)
+    {
+        if (start >= end || end > utf8Text.size())
+        {
+            return false;
+        }
+
+        if (start > 0)
+        {
+            const std::size_t previousStart = previousCodePointStart(utf8Text, start);
+            if (isWordCodePoint(decodeUtf8(utf8Text, previousStart).value)
+                && isWordCodePoint(decodeUtf8(utf8Text, start).value))
+            {
+                return false;
+            }
+        }
+
+        if (end < utf8Text.size())
+        {
+            const std::size_t lastStart = previousCodePointStart(utf8Text, end);
+            if (isWordCodePoint(decodeUtf8(utf8Text, lastStart).value)
+                && isWordCodePoint(decodeUtf8(utf8Text, end).value))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    std::vector<std::pair<std::size_t, std::size_t>> findAllMatches(
+        const std::string& utf8Text, const std::string& query, bool matchCase, bool wholeWord)
+    {
+        std::vector<std::pair<std::size_t, std::size_t>> matches;
+        if (query.empty() || query.size() > utf8Text.size())
+        {
+            return matches;
+        }
+
+        const std::string haystack = matchCase ? utf8Text : toLowerAscii(utf8Text);
+        const std::string needle = matchCase ? query : toLowerAscii(query);
+        std::size_t position = 0;
+        while ((position = haystack.find(needle, position)) != std::string::npos)
+        {
+            const std::size_t end = position + needle.size();
+            if (!wholeWord || isWholeWordMatch(utf8Text, position, end))
+            {
+                matches.emplace_back(position, end);
+                position = end;
+            }
+            else
+            {
+                ++position;
+            }
+        }
+        return matches;
+    }
+
+    std::string replaceAllMatches(const std::string& utf8Text, const std::string& query,
+        const std::string& replacement, bool matchCase, bool wholeWord)
+    {
+        const auto matches = findAllMatches(utf8Text, query, matchCase, wholeWord);
+        if (matches.empty())
+        {
+            return utf8Text;
+        }
+
+        std::string result = utf8Text;
+        for (std::size_t index = matches.size(); index-- > 0;)
+        {
+            result.replace(matches[index].first, matches[index].second - matches[index].first,
+                replacement);
+        }
+        return result;
     }
 }

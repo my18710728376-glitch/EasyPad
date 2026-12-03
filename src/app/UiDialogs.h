@@ -54,15 +54,26 @@ namespace easypad
     struct SearchOptions
     {
         bool matchCase = false;
+        bool wholeWord = false;   /**< 全字匹配：不命中更长的单词组合。 */
         bool newlineMode = false;
-        bool global = false;   /**< 在所有打开的标签中搜索。 */
+        bool global = false;      /**< 在全部已打开文件中搜索。 */
     };
 
-    /** @brief 查找替换对话框的宿主回调，由 App 提供具体实现。 */
-    struct SearchHost
+    /** @brief 一次查找跳转的结果。 */
+    struct SearchHit
     {
-        std::function<int(const std::wstring& query, const SearchOptions& options)> findNext;
+        bool found = false;
+        std::wstring location;   /**< 命中的文件名称，用于状态提示。 */
+    };
+
+    /** @brief 查找/替换对话框的宿主回调，两个选项卡共用后端能力。 */
+    struct FindReplaceHost
+    {
+        std::wstring initialQuery;
+        std::wstring initialReplacement;
+        SearchOptions initialOptions;
         std::function<int(const std::wstring& query, const SearchOptions& options)> countAll;
+        std::function<SearchHit(const std::wstring& query, const SearchOptions& options)> findNext;
         std::function<int(const std::wstring& query, const std::wstring& replacement,
             const SearchOptions& options)> replaceCurrent;
         std::function<int(const std::wstring& query, const std::wstring& replacement,
@@ -76,8 +87,12 @@ namespace easypad
     /** @brief 快捷键说明对话框（分类标签 + 键帽）。 */
     void ShowShortcutsDialog(ZufyUI::Window& owner);
 
-    /** @brief 查找与替换对话框。 */
-    void ShowFindReplaceDialog(ZufyUI::Window& owner, SearchHost host);
+    /**
+     * @brief 选项卡式查找/替换对话框。
+     * @param startOnReplace true 时默认激活「替换」选项卡（Ctrl+H 入口）。
+     */
+    void ShowFindReplaceDialog(ZufyUI::Window& owner, FindReplaceHost host,
+        bool startOnReplace = false);
 
     /** @brief 主题预览中心。 */
     void ShowThemeCenterDialog(ZufyUI::Window& owner, ThemeCenterHost host);
