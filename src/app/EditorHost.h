@@ -50,6 +50,14 @@ namespace easypad
         void ReplaceAllText(const std::string& utf8Text);
         void SetCursorPosition(std::size_t position);
         std::size_t GetCursorPosition() const;
+        std::size_t GetSelectionStart() const;
+        std::size_t GetSelectionEnd() const;
+        std::string GetTextRange(std::size_t from, std::size_t to) const;
+        void SelectRange(std::size_t from, std::size_t to);
+        /** @brief 在光标处插入文本（替换选区），作为单个撤销步骤。 */
+        void InsertText(const std::string& utf8Text);
+        /** @brief 替换任意文本区间，作为单个撤销步骤。 */
+        void ReplaceTextRange(std::size_t from, std::size_t to, const std::string& utf8Text);
 
         void ApplyTheme(EditorThemeId themeId);
         /** @brief 应用主题 JSON 解析出的自定义调色板。 */

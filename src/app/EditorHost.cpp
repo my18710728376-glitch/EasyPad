@@ -344,6 +344,54 @@ namespace easypad
         return static_cast<std::size_t>(SendMessageW(sciWindow_, SCI_GETCURRENTPOS, 0, 0));
     }
 
+    std::size_t EditorHost::GetSelectionStart() const
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return 0;
+        }
+        return static_cast<std::size_t>(SendMessageW(sciWindow_, SCI_GETSELECTIONSTART, 0, 0));
+    }
+
+    std::size_t EditorHost::GetSelectionEnd() const
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return 0;
+        }
+        return static_cast<std::size_t>(SendMessageW(sciWindow_, SCI_GETSELECTIONEND, 0, 0));
+    }
+
+    std::string EditorHost::GetTextRange(std::size_t from, std::size_t to) const
+    {
+        return GetRange(from, to);
+    }
+
+    void EditorHost::SelectRange(std::size_t from, std::size_t to)
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+        SendMessageW(sciWindow_, SCI_SETSEL, static_cast<WPARAM>(from), static_cast<LPARAM>(to));
+    }
+
+    void EditorHost::InsertText(const std::string& utf8Text)
+    {
+        ReplaceTextRange(GetSelectionStart(), GetSelectionEnd(), utf8Text);
+    }
+
+    void EditorHost::ReplaceTextRange(std::size_t from, std::size_t to, const std::string& utf8Text)
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+        SendMessageW(sciWindow_, SCI_BEGINUNDOACTION, 0, 0);
+        ReplaceRange(from, to, utf8Text);
+        SendMessageW(sciWindow_, SCI_ENDUNDOACTION, 0, 0);
+    }
+
     void EditorHost::ApplyTheme(EditorThemeId themeId)
     {
         theme_ = themeId;
@@ -1298,11 +1346,15 @@ namespace easypad
                 modifiers |= SCMOD_ALT;
             }
 
+            // 先置位再回调：快捷键可能同步打开模态对话框并重入消息循环，
+            // 若回调返回后才置位，紧随其后的 WM_CHAR 会把控制字符（如 Ctrl+T 的 0x14）
+            // 插入文档。
+            self->suppressNextChar_ = true;
             if (self->callbacks_.onShortcut(static_cast<int>(wParam), modifiers))
             {
-                self->suppressNextChar_ = true;
                 return 0;
             }
+            self->suppressNextChar_ = false;
         }
         else if (message == WM_CHAR)
         {

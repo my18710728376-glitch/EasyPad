@@ -2,7 +2,10 @@
 
 #include "AppFonts.h"
 #include "UiTheme.h"
+#include "core/TextUtils.h"
 
+#include <algorithm>
+#include <cmath>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -266,7 +269,7 @@ namespace easypad
     void ShowAboutDialog(ZufyUI::Window& owner,
         const std::vector<ThemeLicenseEntry>& licenses)
     {
-        auto dialog = CreateModalWindow(owner, 430, 486, L"关于 EasyPad");
+        auto dialog = CreateModalWindow(owner, 430, 528, L"关于 EasyPad");
         if (!dialog)
         {
             return;
@@ -330,10 +333,14 @@ namespace easypad
         featureColumn->AddChild(MakeLabel(L"功能特性", 12.0f, GetUiPalette().text, true));
         featureColumn->AddChild(MakeLabel(L"· Markdown 实时预览与列表自动续写", 11.0f,
             GetUiPalette().textSecondary));
+        featureColumn->AddChild(MakeLabel(L"· 表格与代码块插入、编辑、合并及语法着色", 11.0f,
+            GetUiPalette().textSecondary));
         featureColumn->AddChild(MakeLabel(L"· JSON / YAML 格式化、校验与错误定位", 11.0f,
             GetUiPalette().textSecondary));
         featureColumn->AddChild(MakeLabel(L"· 六套编辑器主题、编码与换行自动识别", 11.0f,
             GetUiPalette().textSecondary));
+        featureColumn->AddChild(MakeLabel(L"支持格式：TXT / Markdown / JSON / YAML / 常用代码文本",
+            11.0f, GetUiPalette().textSecondary));
         featureCard->SetContent(featureColumn);
         root->AddChild(featureCard);
 
@@ -396,6 +403,7 @@ namespace easypad
 
         const std::vector<ShortcutEntry> editing = {
             { L"新建文件", { L"Ctrl", L"N" } },
+            { L"新建 Markdown", { L"Ctrl", L"Shift", L"N" } },
             { L"打开文件", { L"Ctrl", L"O" } },
             { L"保存文件", { L"Ctrl", L"S" } },
             { L"撤销", { L"Ctrl", L"Z" } },
@@ -405,7 +413,9 @@ namespace easypad
             { L"加粗", { L"Ctrl", L"B" } },
             { L"斜体", { L"Ctrl", L"I" } },
             { L"代码", { L"Ctrl", L"`" } },
-            { L"链接", { L"Ctrl", L"K" } }
+            { L"链接", { L"Ctrl", L"K" } },
+            { L"插入表格", { L"Ctrl", L"T" } },
+            { L"插入代码块", { L"Ctrl", L"Shift", L"C" } }
         };
         const std::vector<ShortcutEntry> viewing = {
             { L"切换预览", { L"Ctrl", L"Shift", L"V" } },
@@ -1226,5 +1236,289 @@ namespace easypad
 
         RunDialog(dialog, owner);
         return choice;
+    }
+
+    namespace
+    {
+        void StyleComboBox(const std::shared_ptr<ZufyUI::ComboBox>& combo)
+        {
+            combo->SetHeight(34.0f);
+            combo->SetFont(Font(12.5f));
+            combo->SetNormalBgColor(GetUiPalette().surface.ToD2D());
+            combo->SetHoverBgColor(GetUiPalette().surfaceAlt.ToD2D());
+            combo->SetHoverItemColor(GetUiPalette().surfaceAlt.ToD2D());
+            combo->SetBorderColor(GetUiPalette().border.ToD2D());
+            combo->SetIndicatorColor(GetUiPalette().accent.ToD2D());
+        }
+
+        void StyleNumberBox(const std::shared_ptr<ZufyUI::NumberBox>& box)
+        {
+            box->SetHeight(34.0f);
+            box->SetColors(GetUiPalette().surfaceAlt, GetUiPalette().textSecondary,
+                GetUiPalette().accent);
+            if (std::shared_ptr<ZufyUI::TextBox> edit = box->GetTextBox())
+            {
+                edit->SetBackgroundColor(GetUiPalette().surface);
+                edit->SetBorderColor(GetUiPalette().border);
+                edit->SetTextColor(GetUiPalette().text);
+                edit->SetFont(Font(12.5f, false, false, fonts::Role::LATIN));
+            }
+        }
+
+        std::shared_ptr<ZufyUI::RowBox> MakeFormRow(const std::wstring& caption,
+            const std::shared_ptr<ZufyUI::UIElement>& field, float captionWidth)
+        {
+            auto row = std::make_shared<ZufyUI::RowBox>();
+            row->SetHeight(34.0f);
+            row->SetSpacing(10.0f);
+            row->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+            auto label = MakeLabel(caption, 12.0f, GetUiPalette().text);
+            label->SetWidth(captionWidth);
+            row->AddChild(label);
+            row->AddChild(field);
+            return row;
+        }
+
+        std::wstring LimitPreviewLines(const std::string& table, std::size_t maxLines)
+        {
+            std::vector<std::string> lines;
+            std::size_t begin = 0;
+            while (begin <= table.size())
+            {
+                const std::size_t newline = table.find('\n', begin);
+                if (newline == std::string::npos)
+                {
+                    lines.push_back(table.substr(begin));
+                    break;
+                }
+                lines.push_back(table.substr(begin, newline - begin));
+                begin = newline + 1;
+            }
+
+            std::string limited;
+            for (std::size_t index = 0; index < lines.size() && index < maxLines; ++index)
+            {
+                if (index > 0)
+                {
+                    limited += '\n';
+                }
+                limited += lines[index];
+            }
+            if (lines.size() > maxLines)
+            {
+                limited += "\n...";
+            }
+            return text::utf8ToWide(limited);
+        }
+    }
+
+    void ShowInsertTableDialog(ZufyUI::Window& owner, TableInsertHost host)
+    {
+        auto dialog = CreateModalWindow(owner, 580, 390, L"插入表格");
+        if (!dialog)
+        {
+            return;
+        }
+        auto root = dialog->GetRootColumnBox();
+
+        auto rowsBox = std::make_shared<ZufyUI::NumberBox>(host.rows);
+        rowsBox->SetRange(2, 20);
+        rowsBox->SetStep(1);
+        rowsBox->SetDecimals(0);
+        rowsBox->SetWidth(92.0f);
+        StyleNumberBox(rowsBox);
+
+        auto columnsBox = std::make_shared<ZufyUI::NumberBox>(host.columns);
+        columnsBox->SetRange(1, 12);
+        columnsBox->SetStep(1);
+        columnsBox->SetDecimals(0);
+        columnsBox->SetWidth(92.0f);
+        StyleNumberBox(columnsBox);
+
+        auto sizeRow = std::make_shared<ZufyUI::RowBox>();
+        sizeRow->SetHeight(34.0f);
+        sizeRow->SetSpacing(10.0f);
+        sizeRow->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+        auto rowsLabel = MakeLabel(L"行数（含表头）", 12.0f, GetUiPalette().text);
+        rowsLabel->SetWidth(100.0f);
+        sizeRow->AddChild(rowsLabel);
+        sizeRow->AddChild(rowsBox);
+        auto gap = MakeLabel(L"", 12.0f, GetUiPalette().text);
+        gap->SetWidth(18.0f);
+        sizeRow->AddChild(gap);
+        auto columnsLabel = MakeLabel(L"列数", 12.0f, GetUiPalette().text);
+        columnsLabel->SetWidth(40.0f);
+        sizeRow->AddChild(columnsLabel);
+        sizeRow->AddChild(columnsBox);
+        auto stretch = MakeLabel(L"", 12.0f, GetUiPalette().text);
+        stretch->SetHeight(1.0f);
+        stretch->SetHorizontalStretchWeight(1.0f);
+        sizeRow->AddChild(stretch);
+        root->AddChild(sizeRow);
+
+        auto presetCombo = std::make_shared<ZufyUI::ComboBox>();
+        presetCombo->AddItem(L"默认（左对齐）");
+        presetCombo->AddItem(L"居中");
+        presetCombo->AddItem(L"右对齐");
+        presetCombo->SetSelectedIndex(0);
+        presetCombo->SetHorizontalStretchWeight(1.0f);
+        StyleComboBox(presetCombo);
+        root->AddChild(MakeFormRow(L"预设样式", presetCombo, 100.0f));
+
+        auto previewLabel = MakeLabel(L"", 11.5f, GetUiPalette().textSecondary, false,
+            fonts::Role::CODE);
+        previewLabel->SetBackgroundColor(GetUiPalette().surfaceAlt);
+        previewLabel->SetBackgroundCornerRadius(10.0f);
+        previewLabel->SetPadding(ZufyUI::Thickness(14, 12, 14, 12));
+        previewLabel->SetTextOverflow(ZufyUI::Label::TextOverflow::Wrap);
+        previewLabel->SetWidth(500.0f);
+        root->AddChild(previewLabel);
+
+        auto refreshPreview = [rowsBox, columnsBox, presetCombo, previewLabel]()
+        {
+            TableSpec spec;
+            spec.rows = static_cast<int>(std::lround(rowsBox->GetValue()));
+            spec.columns = static_cast<int>(std::lround(columnsBox->GetValue()));
+            switch (presetCombo->GetSelectedIndex())
+            {
+            case 1:
+                spec.alignment = TableAlignment::CENTER;
+                break;
+            case 2:
+                spec.alignment = TableAlignment::RIGHT;
+                break;
+            default:
+                spec.alignment = TableAlignment::DEFAULT;
+                break;
+            }
+            previewLabel->SetText(LimitPreviewLines(buildMarkdownTable(spec), 6));
+        };
+
+        rowsBox->Connect(rowsBox->ValueChanged, [refreshPreview](double) { refreshPreview(); });
+        columnsBox->Connect(columnsBox->ValueChanged,
+            [refreshPreview](double) { refreshPreview(); });
+        presetCombo->Connect(presetCombo->SelectionChanged,
+            [refreshPreview](int) { refreshPreview(); });
+        refreshPreview();
+
+        auto footer = std::make_shared<ZufyUI::RowBox>();
+        footer->SetHeight(36.0f);
+        footer->SetSpacing(10.0f);
+        footer->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+        auto footerStretch = MakeLabel(L"", 12.0f, GetUiPalette().text);
+        footerStretch->SetHeight(1.0f);
+        footerStretch->SetHorizontalStretchWeight(1.0f);
+        footer->AddChild(footerStretch);
+
+        auto cancel = MakeGhostButton(L"取消", 88.0f);
+        cancel->Connect(cancel->Clicked, [dialog]() { dialog->Close(); });
+        footer->AddChild(cancel);
+
+        auto insert = MakePrimaryButton(L"插入", 96.0f);
+        insert->Connect(insert->Clicked,
+            [dialog, host, rowsBox, columnsBox, presetCombo]()
+            {
+                const int rows = static_cast<int>(std::lround(rowsBox->GetValue()));
+                const int columns = static_cast<int>(std::lround(columnsBox->GetValue()));
+                const int preset = presetCombo->GetSelectedIndex();
+                dialog->Close();
+                if (host.onInsert)
+                {
+                    host.onInsert(rows, columns, preset);
+                }
+            });
+        footer->AddChild(insert);
+        root->AddChild(footer);
+
+        RunDialog(dialog, owner);
+    }
+
+    void ShowInsertCodeBlockDialog(ZufyUI::Window& owner, CodeBlockInsertHost host)
+    {
+        auto dialog = CreateModalWindow(owner, 540, 300, L"插入代码块");
+        if (!dialog)
+        {
+            return;
+        }
+        auto root = dialog->GetRootColumnBox();
+
+        const std::vector<CodeLanguageOption>& options = codeLanguageOptions();
+        auto languageCombo = std::make_shared<ZufyUI::ComboBox>();
+        for (const CodeLanguageOption& option : options)
+        {
+            languageCombo->AddItem(option.label);
+        }
+        languageCombo->SetSelectedIndex(static_cast<int>(options.size()) > 2 ? 2 : 0);
+        languageCombo->SetHorizontalStretchWeight(1.0f);
+        StyleComboBox(languageCombo);
+        root->AddChild(MakeFormRow(L"代码语言", languageCombo, 100.0f));
+
+        auto indentCombo = std::make_shared<ZufyUI::ComboBox>();
+        indentCombo->AddItem(L"保持原样");
+        indentCombo->AddItem(L"2 空格");
+        indentCombo->AddItem(L"4 空格");
+        indentCombo->AddItem(L"Tab");
+        indentCombo->SetSelectedIndex(0);
+        indentCombo->SetHorizontalStretchWeight(1.0f);
+        StyleComboBox(indentCombo);
+        root->AddChild(MakeFormRow(L"缩进风格", indentCombo, 100.0f));
+
+        auto hint = MakeLabel(
+            L"有选区时包裹选中代码并按所选风格整理缩进；无选区时插入空代码块，"
+            L"光标停在代码行。", 11.0f, GetUiPalette().textSecondary);
+        hint->SetTextOverflow(ZufyUI::Label::TextOverflow::Wrap);
+        hint->SetHorizontalStretchWeight(1.0f);
+        root->AddChild(hint);
+
+        auto shortcutHint = MakeLabel(L"快捷键：Ctrl+Shift+C", 10.5f,
+            GetUiPalette().textSecondary, false, fonts::Role::LATIN);
+        root->AddChild(shortcutHint);
+
+        auto footer = std::make_shared<ZufyUI::RowBox>();
+        footer->SetHeight(36.0f);
+        footer->SetSpacing(10.0f);
+        footer->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+        auto footerStretch = MakeLabel(L"", 12.0f, GetUiPalette().text);
+        footerStretch->SetHeight(1.0f);
+        footerStretch->SetHorizontalStretchWeight(1.0f);
+        footer->AddChild(footerStretch);
+
+        auto cancel = MakeGhostButton(L"取消", 88.0f);
+        cancel->Connect(cancel->Clicked, [dialog]() { dialog->Close(); });
+        footer->AddChild(cancel);
+
+        auto insert = MakePrimaryButton(L"插入", 96.0f);
+        insert->Connect(insert->Clicked,
+            [dialog, host, options, languageCombo, indentCombo]()
+            {
+                const int languageIndex = std::clamp(languageCombo->GetSelectedIndex(), 0,
+                    static_cast<int>(options.size()) - 1);
+                const std::string fence = options[static_cast<std::size_t>(languageIndex)].fence;
+                CodeIndentStyle style = CodeIndentStyle::KEEP;
+                switch (indentCombo->GetSelectedIndex())
+                {
+                case 1:
+                    style = CodeIndentStyle::SPACES_2;
+                    break;
+                case 2:
+                    style = CodeIndentStyle::SPACES_4;
+                    break;
+                case 3:
+                    style = CodeIndentStyle::TAB;
+                    break;
+                default:
+                    style = CodeIndentStyle::KEEP;
+                    break;
+                }
+                dialog->Close();
+                if (host.onInsert)
+                {
+                    host.onInsert(fence, style);
+                }
+            });
+        footer->AddChild(insert);
+        root->AddChild(footer);
+
+        RunDialog(dialog, owner);
     }
 }

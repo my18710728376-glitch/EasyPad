@@ -33,6 +33,14 @@ namespace easypad
         bool link = false;
         bool strikethrough = false;
         bool marker = false;
+        // 代码块内的词法着色（仅代码块使用）。
+        bool codeKeyword = false;
+        bool codeString = false;
+        bool codeComment = false;
+        bool codeNumber = false;
+        bool codeProperty = false;
+        /** @brief 代码块左上角的语言标识行。 */
+        bool codeLabel = false;
 
         bool operator==(const PreviewInlineStyle& other) const = default;
     };
@@ -49,13 +57,34 @@ namespace easypad
     {
         PreviewLineStyle style = PreviewLineStyle::PARAGRAPH;
         int indent = 0;
+        /** @brief 所属整块区域的标识（代码块共用同一 id，用于绘制背景带）。 */
+        int blockId = -1;
         std::vector<PreviewRun> runs;
+    };
+
+    /** @brief 预览表格的矢量网格描述：由界面按行列几何绘制连续边框。 */
+    struct PreviewTableGrid
+    {
+        /** @brief 表格首行在 PreviewDocument::lines 中的索引。 */
+        int firstLine = 0;
+        int rowCount = 0;
+        int headerRows = 0;
+        int columnCount = 0;
+        /** @brief 行首前缀字符数（引用等），网格从其右侧开始。 */
+        int prefixChars = 0;
+        /** @brief 列边界的显示单元偏移（CJK 占 2 格），大小 = columnCount + 1。 */
+        std::vector<int> columnCells;
+        /** @brief 横线可见性，(rowCount + 1) * columnCount，按 row * columnCount + column 索引。 */
+        std::vector<unsigned char> horizontal;
+        /** @brief 竖线可见性，rowCount * (columnCount + 1)，按 row * (columnCount + 1) + boundary 索引。 */
+        std::vector<unsigned char> vertical;
     };
 
     /** @brief 完整的 Markdown 预览文档。 */
     struct PreviewDocument
     {
         std::vector<PreviewLine> lines;
+        std::vector<PreviewTableGrid> tables;
     };
 
     /**

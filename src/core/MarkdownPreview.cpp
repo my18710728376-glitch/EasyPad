@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 
 #include <md4c.h>
@@ -21,6 +23,474 @@ namespace easypad
             LINK,
             STRIKETHROUGH
         };
+
+        /** @brief 代码块的语法家族，用于选择注释/字符串规则与关键字表。 */
+        enum class CodeFamily
+        {
+            NONE,
+            C_LIKE,
+            CSHARP,
+            JAVA,
+            JAVASCRIPT,
+            GO,
+            RUST,
+            PYTHON,
+            SQL,
+            BASH,
+            JSON,
+            YAML,
+            HTML,
+            CSS
+        };
+
+        enum class CodeTokenKind
+        {
+            NORMAL,
+            KEYWORD,
+            STRING,
+            COMMENT,
+            NUMBER,
+            PROPERTY
+        };
+
+        struct CodeToken
+        {
+            std::wstring text;
+            CodeTokenKind kind = CodeTokenKind::NORMAL;
+        };
+
+        /** @brief 表格单元格：保留内联内容、对齐方式与合并跨度。 */
+        struct TableCell
+        {
+            std::vector<PreviewRun> runs;
+            MD_ALIGN align = MD_ALIGN_DEFAULT;
+            int hspan = 1;
+            int vspan = 1;
+        };
+
+        struct TableRow
+        {
+            std::vector<TableCell> cells;
+            bool header = false;
+        };
+
+        /** @brief 按终端显示宽度计算文本占位（CJK 与全角字符按 2 列计）。 */
+        std::size_t displayWidth(const std::wstring& text)
+        {
+            std::size_t width = 0;
+            for (wchar_t ch : text)
+            {
+                if (ch == L'\t')
+                {
+                    width += 4;
+                    continue;
+                }
+                const std::uint32_t code = static_cast<std::uint32_t>(ch);
+                const bool wide = (code >= 0x1100 && code <= 0x115F)
+                    || (code >= 0x2E80 && code <= 0xA4CF)
+                    || (code >= 0xAC00 && code <= 0xD7A3)
+                    || (code >= 0xF900 && code <= 0xFAFF)
+                    || (code >= 0xFE30 && code <= 0xFE4F)
+                    || (code >= 0xFF00 && code <= 0xFF60)
+                    || (code >= 0xFFE0 && code <= 0xFFE6);
+                width += wide ? 2 : 1;
+            }
+            return width;
+        }
+
+        std::string asciiLower(std::string value)
+        {
+            for (char& ch : value)
+            {
+                if (ch >= 'A' && ch <= 'Z')
+                {
+                    ch = static_cast<char>(ch - 'A' + 'a');
+                }
+            }
+            return value;
+        }
+
+        CodeFamily familyFromLanguage(const std::string& language)
+        {
+            std::string lang = asciiLower(language);
+            // 围栏信息串可能附带标题/属性（如 ```cpp title="x"），只取首个标识符
+            const std::size_t separator = lang.find_first_of(" \t{,");
+            if (separator != std::string::npos)
+            {
+                lang.resize(separator);
+            }
+            if (lang == "c" || lang == "cpp" || lang == "c++" || lang == "cc" || lang == "h"
+                || lang == "hpp" || lang == "objective-c" || lang == "objc")
+            {
+                return CodeFamily::C_LIKE;
+            }
+            if (lang == "csharp" || lang == "cs" || lang == "c#")
+            {
+                return CodeFamily::CSHARP;
+            }
+            if (lang == "java" || lang == "kotlin" || lang == "kt")
+            {
+                return CodeFamily::JAVA;
+            }
+            if (lang == "javascript" || lang == "js" || lang == "typescript" || lang == "ts"
+                || lang == "jsx" || lang == "tsx")
+            {
+                return CodeFamily::JAVASCRIPT;
+            }
+            if (lang == "go" || lang == "golang")
+            {
+                return CodeFamily::GO;
+            }
+            if (lang == "rust" || lang == "rs")
+            {
+                return CodeFamily::RUST;
+            }
+            if (lang == "python" || lang == "py")
+            {
+                return CodeFamily::PYTHON;
+            }
+            if (lang == "sql" || lang == "mysql" || lang == "postgresql" || lang == "sqlite")
+            {
+                return CodeFamily::SQL;
+            }
+            if (lang == "bash" || lang == "sh" || lang == "shell" || lang == "powershell"
+                || lang == "ps1")
+            {
+                return CodeFamily::BASH;
+            }
+            if (lang == "json" || lang == "json5")
+            {
+                return CodeFamily::JSON;
+            }
+            if (lang == "yaml" || lang == "yml")
+            {
+                return CodeFamily::YAML;
+            }
+            if (lang == "html" || lang == "xml" || lang == "svg" || lang == "vue")
+            {
+                return CodeFamily::HTML;
+            }
+            if (lang == "css" || lang == "scss" || lang == "less")
+            {
+                return CodeFamily::CSS;
+            }
+            return CodeFamily::NONE;
+        }
+
+        const std::unordered_set<std::wstring>& keywordSet(CodeFamily family)
+        {
+            static const std::unordered_set<std::wstring> cLike = {
+                L"alignas", L"alignof", L"auto", L"bool", L"break", L"case", L"catch", L"char",
+                L"class", L"const", L"constexpr", L"const_cast", L"continue", L"decltype",
+                L"default", L"delete", L"do", L"double", L"dynamic_cast", L"else", L"enum",
+                L"explicit", L"extern", L"false", L"float", L"for", L"friend", L"goto", L"if",
+                L"inline", L"int", L"long", L"mutable", L"namespace", L"new", L"noexcept",
+                L"nullptr", L"operator", L"override", L"private", L"protected", L"public",
+                L"register", L"reinterpret_cast", L"return", L"short", L"signed", L"sizeof",
+                L"static", L"static_assert", L"static_cast", L"struct", L"switch", L"template",
+                L"this", L"throw", L"true", L"try", L"typedef", L"typeid", L"typename", L"union",
+                L"unsigned", L"using", L"virtual", L"void", L"volatile", L"wchar_t", L"while"
+            };
+            static const std::unordered_set<std::wstring> csharp = {
+                L"abstract", L"as", L"async", L"await", L"base", L"bool", L"break", L"byte",
+                L"case", L"catch", L"char", L"class", L"const", L"continue", L"decimal",
+                L"default", L"delegate", L"do", L"double", L"else", L"enum", L"event",
+                L"explicit", L"extern", L"false", L"finally", L"fixed", L"float", L"for",
+                L"foreach", L"goto", L"if", L"implicit", L"in", L"int", L"interface", L"internal",
+                L"is", L"lock", L"long", L"namespace", L"new", L"null", L"object", L"operator",
+                L"out", L"override", L"params", L"private", L"protected", L"public", L"readonly",
+                L"ref", L"return", L"sbyte", L"sealed", L"short", L"sizeof", L"stackalloc",
+                L"static", L"string", L"struct", L"switch", L"this", L"throw", L"true", L"try",
+                L"typeof", L"uint", L"ulong", L"unchecked", L"unsafe", L"ushort", L"using",
+                L"var", L"virtual", L"void", L"volatile", L"while"
+            };
+            static const std::unordered_set<std::wstring> java = {
+                L"abstract", L"assert", L"boolean", L"break", L"byte", L"case", L"catch",
+                L"char", L"class", L"const", L"continue", L"default", L"do", L"double", L"else",
+                L"enum", L"extends", L"final", L"finally", L"float", L"for", L"goto", L"if",
+                L"implements", L"import", L"instanceof", L"int", L"interface", L"long", L"native",
+                L"new", L"null", L"package", L"private", L"protected", L"public", L"record",
+                L"return", L"short", L"static", L"strictfp", L"super", L"switch", L"synchronized",
+                L"this", L"throw", L"throws", L"transient", L"true", L"false", L"try", L"var",
+                L"void", L"volatile", L"while"
+            };
+            static const std::unordered_set<std::wstring> javascript = {
+                L"async", L"await", L"break", L"case", L"catch", L"class", L"const", L"continue",
+                L"debugger", L"declare", L"default", L"delete", L"do", L"else", L"enum",
+                L"export", L"extends", L"false", L"finally", L"for", L"function", L"if",
+                L"implements", L"import", L"in", L"instanceof", L"interface", L"let", L"new",
+                L"null", L"of", L"private", L"protected", L"public", L"readonly", L"return",
+                L"static", L"super", L"switch", L"this", L"throw", L"true", L"try", L"type",
+                L"typeof", L"undefined", L"var", L"void", L"while", L"with", L"yield"
+            };
+            static const std::unordered_set<std::wstring> go = {
+                L"break", L"case", L"chan", L"const", L"continue", L"default", L"defer", L"else",
+                L"fallthrough", L"false", L"for", L"func", L"go", L"goto", L"if", L"import",
+                L"interface", L"map", L"nil", L"package", L"range", L"return", L"select",
+                L"struct", L"switch", L"true", L"type", L"var"
+            };
+            static const std::unordered_set<std::wstring> rust = {
+                L"as", L"async", L"await", L"break", L"const", L"continue", L"crate", L"dyn",
+                L"else", L"enum", L"extern", L"false", L"fn", L"for", L"if", L"impl", L"in",
+                L"let", L"loop", L"match", L"mod", L"move", L"mut", L"pub", L"ref", L"return",
+                L"self", L"Self", L"static", L"struct", L"super", L"trait", L"true", L"type",
+                L"unsafe", L"use", L"where", L"while"
+            };
+            static const std::unordered_set<std::wstring> python = {
+                L"False", L"None", L"True", L"and", L"as", L"assert", L"async", L"await",
+                L"break", L"case", L"class", L"continue", L"def", L"del", L"elif", L"else",
+                L"except", L"finally", L"for", L"from", L"global", L"if", L"import", L"in",
+                L"is", L"lambda", L"match", L"nonlocal", L"not", L"or", L"pass", L"raise",
+                L"return", L"self", L"try", L"while", L"with", L"yield"
+            };
+            static const std::unordered_set<std::wstring> sql = {
+                L"all", L"alter", L"and", L"as", L"asc", L"by", L"case", L"create", L"delete",
+                L"desc", L"distinct", L"drop", L"else", L"end", L"from", L"group", L"having",
+                L"in", L"index", L"inner", L"insert", L"into", L"join", L"key", L"left", L"like",
+                L"limit", L"not", L"null", L"offset", L"on", L"or", L"order", L"outer",
+                L"primary", L"references", L"right", L"select", L"set", L"table", L"then",
+                L"union", L"unique", L"update", L"values", L"when", L"where"
+            };
+            static const std::unordered_set<std::wstring> bash = {
+                L"break", L"case", L"cd", L"continue", L"declare", L"do", L"done", L"echo",
+                L"elif", L"else", L"esac", L"exit", L"export", L"false", L"fi", L"for",
+                L"function", L"if", L"in", L"local", L"readonly", L"return", L"select",
+                L"then", L"true", L"until", L"while"
+            };
+            static const std::unordered_set<std::wstring> json = {
+                L"true", L"false", L"null"
+            };
+            static const std::unordered_set<std::wstring> yaml = {
+                L"true", L"false", L"null", L"yes", L"no", L"on", L"off", L"~"
+            };
+            static const std::unordered_set<std::wstring> empty;
+
+            switch (family)
+            {
+            case CodeFamily::C_LIKE:
+                return cLike;
+            case CodeFamily::CSHARP:
+                return csharp;
+            case CodeFamily::JAVA:
+                return java;
+            case CodeFamily::JAVASCRIPT:
+                return javascript;
+            case CodeFamily::GO:
+                return go;
+            case CodeFamily::RUST:
+                return rust;
+            case CodeFamily::PYTHON:
+                return python;
+            case CodeFamily::SQL:
+                return sql;
+            case CodeFamily::BASH:
+                return bash;
+            case CodeFamily::JSON:
+                return json;
+            case CodeFamily::YAML:
+                return yaml;
+            default:
+                return empty;
+            }
+        }
+
+        bool isIdentifierStart(wchar_t ch)
+        {
+            return (ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') || ch == L'_' || ch == L'$';
+        }
+
+        bool isIdentifierPart(wchar_t ch)
+        {
+            return isIdentifierStart(ch) || (ch >= L'0' && ch <= L'9');
+        }
+
+        bool supportsCComments(CodeFamily family)
+        {
+            return family == CodeFamily::C_LIKE || family == CodeFamily::CSHARP
+                || family == CodeFamily::JAVA || family == CodeFamily::JAVASCRIPT
+                || family == CodeFamily::GO || family == CodeFamily::RUST
+                || family == CodeFamily::CSS;
+        }
+
+        /** @brief 行级词法扫描：识别注释、字符串、数字与关键字。 */
+        std::vector<CodeToken> highlightCodeLine(const std::wstring& line, CodeFamily family,
+            bool& inBlockComment)
+        {
+            std::vector<CodeToken> tokens;
+            auto push = [&tokens](const std::wstring& text, CodeTokenKind kind)
+            {
+                if (text.empty())
+                {
+                    return;
+                }
+                if (!tokens.empty() && tokens.back().kind == kind)
+                {
+                    tokens.back().text += text;
+                }
+                else
+                {
+                    tokens.push_back({ text, kind });
+                }
+            };
+
+            const bool cComments = supportsCComments(family);
+            const bool hashComments = family == CodeFamily::PYTHON || family == CodeFamily::BASH
+                || family == CodeFamily::YAML;
+            const bool dashComments = family == CodeFamily::SQL;
+            const bool htmlComments = family == CodeFamily::HTML;
+            const bool jsonFamily = family == CodeFamily::JSON;
+
+            const std::unordered_set<std::wstring>& keywords = keywordSet(family);
+            std::size_t index = 0;
+            while (index < line.size())
+            {
+                if (inBlockComment)
+                {
+                    const std::wstring endToken = htmlComments ? L"-->" : L"*/";
+                    const std::size_t end = line.find(endToken, index);
+                    if (end == std::wstring::npos)
+                    {
+                        push(line.substr(index), CodeTokenKind::COMMENT);
+                        index = line.size();
+                    }
+                    else
+                    {
+                        push(line.substr(index, end + endToken.size() - index),
+                            CodeTokenKind::COMMENT);
+                        index = end + endToken.size();
+                        inBlockComment = false;
+                    }
+                    continue;
+                }
+
+                if ((cComments && line.compare(index, 2, L"/*") == 0)
+                    || (htmlComments && line.compare(index, 4, L"<!--") == 0))
+                {
+                    const std::wstring endToken = htmlComments ? L"-->" : L"*/";
+                    const std::size_t startTokenSize = htmlComments ? 4 : 2;
+                    const std::size_t end = line.find(endToken, index + startTokenSize);
+                    if (end == std::wstring::npos)
+                    {
+                        push(line.substr(index), CodeTokenKind::COMMENT);
+                        inBlockComment = true;
+                        index = line.size();
+                    }
+                    else
+                    {
+                        push(line.substr(index, end + endToken.size() - index),
+                            CodeTokenKind::COMMENT);
+                        index = end + endToken.size();
+                    }
+                    continue;
+                }
+
+                if ((cComments && line.compare(index, 2, L"//") == 0)
+                    || (dashComments && line.compare(index, 2, L"--") == 0)
+                    || (hashComments && line[index] == L'#'))
+                {
+                    push(line.substr(index), CodeTokenKind::COMMENT);
+                    break;
+                }
+
+                const wchar_t ch = line[index];
+                const bool quote = (!jsonFamily && (ch == L'"' || ch == L'\''
+                    || (ch == L'`' && family == CodeFamily::JAVASCRIPT)))
+                    || (jsonFamily && ch == L'"');
+                if (quote)
+                {
+                    std::size_t end = index + 1;
+                    while (end < line.size())
+                    {
+                        if (line[end] == L'\\' && end + 1 < line.size())
+                        {
+                            end += 2;
+                            continue;
+                        }
+                        if (line[end] == ch)
+                        {
+                            ++end;
+                            break;
+                        }
+                        ++end;
+                    }
+                    // JSON/YAML 中以冒号结尾的字符串是键名，用属性色区分
+                    CodeTokenKind stringKind = CodeTokenKind::STRING;
+                    if (jsonFamily || family == CodeFamily::YAML)
+                    {
+                        std::size_t probe = end;
+                        while (probe < line.size()
+                            && (line[probe] == L' ' || line[probe] == L'\t'))
+                        {
+                            ++probe;
+                        }
+                        if (probe < line.size() && line[probe] == L':')
+                        {
+                            stringKind = CodeTokenKind::PROPERTY;
+                        }
+                    }
+                    push(line.substr(index, end - index), stringKind);
+                    index = end;
+                    continue;
+                }
+
+                if (ch >= L'0' && ch <= L'9' && (index == 0 || !isIdentifierPart(line[index - 1])))
+                {
+                    std::size_t end = index + 1;
+                    while (end < line.size()
+                        && (isIdentifierPart(line[end]) || line[end] == L'.' || line[end] == L'\''))
+                    {
+                        ++end;
+                    }
+                    push(line.substr(index, end - index), CodeTokenKind::NUMBER);
+                    index = end;
+                    continue;
+                }
+
+                if (isIdentifierStart(ch))
+                {
+                    std::size_t end = index + 1;
+                    while (end < line.size() && isIdentifierPart(line[end]))
+                    {
+                        ++end;
+                    }
+                    const std::wstring word = line.substr(index, end - index);
+                    CodeTokenKind wordKind = keywords.find(word) != keywords.end()
+                        ? CodeTokenKind::KEYWORD
+                        : CodeTokenKind::NORMAL;
+                    // YAML/CSS 的 `键:` 与 HTML 的 `属性=` 视作属性名，使用独立配色
+                    if (wordKind == CodeTokenKind::NORMAL
+                        && (family == CodeFamily::YAML || family == CodeFamily::CSS
+                            || family == CodeFamily::HTML))
+                    {
+                        std::size_t probe = end;
+                        while (probe < line.size()
+                            && (line[probe] == L' ' || line[probe] == L'\t'))
+                        {
+                            ++probe;
+                        }
+                        if (probe < line.size())
+                        {
+                            const wchar_t next = line[probe];
+                            const bool pairColon = next == L':'
+                                && !(probe + 1 < line.size() && line[probe + 1] == L':');
+                            const bool pairAssign = next == L'=' && family == CodeFamily::HTML;
+                            if (pairColon || pairAssign)
+                            {
+                                wordKind = CodeTokenKind::PROPERTY;
+                            }
+                        }
+                    }
+                    push(word, wordKind);
+                    index = end;
+                    continue;
+                }
+
+                push(std::wstring(1, ch), CodeTokenKind::NORMAL);
+                ++index;
+            }
+            return tokens;
+        }
+
 
         struct ListContext
         {
@@ -206,11 +676,41 @@ namespace easypad
                     break;
                 }
                 case MD_BLOCK_CODE:
+                {
                     flushLine();
                     addBlankLine();
                     inCode_ = true;
                     continuationPrefix_.clear();
+                    codeLanguage_.clear();
+                    if (detail != nullptr)
+                    {
+                        const auto* codeDetail = static_cast<const MD_BLOCK_CODE_DETAIL*>(detail);
+                        if (codeDetail->lang.text != nullptr && codeDetail->lang.size > 0)
+                        {
+                            codeLanguage_.assign(codeDetail->lang.text, codeDetail->lang.size);
+                        }
+                    }
+                    codeFamily_ = familyFromLanguage(codeLanguage_);
+                    codeInBlockComment_ = false;
+                    currentBlockId_ = nextBlockId_++;
+                    // 代码块左上角的语言标识行，让读者一眼看出语言类型
+                    if (!codeLanguage_.empty())
+                    {
+                        std::wstring label = text::utf8ToWide(codeLanguage_);
+                        const std::size_t separator = label.find_first_of(L" \t{,");
+                        if (separator != std::wstring::npos)
+                        {
+                            label.resize(separator);
+                        }
+                        startLine(PreviewLineStyle::CODE, {});
+                        PreviewInlineStyle labelStyle;
+                        labelStyle.code = true;
+                        labelStyle.codeLabel = true;
+                        appendRun(label, labelStyle);
+                        flushLine();
+                    }
                     break;
+                }
                 case MD_BLOCK_HR:
                 {
                     startLine(PreviewLineStyle::HORIZONTAL_RULE, takePendingPrefix());
@@ -225,6 +725,8 @@ namespace easypad
                     flushLine();
                     addBlankLine();
                     inTable_ = true;
+                    tableRows_.clear();
+                    currentCells_.clear();
                     break;
                 case MD_BLOCK_THEAD:
                     tableHeader_ = true;
@@ -233,19 +735,18 @@ namespace easypad
                     tableHeader_ = false;
                     break;
                 case MD_BLOCK_TR:
-                    rowRuns_.clear();
-                    cellCount_ = 0;
+                    currentCells_.clear();
                     break;
                 case MD_BLOCK_TH:
                 case MD_BLOCK_TD:
                 {
-                    if (cellCount_ > 0)
+                    TableCell cell;
+                    if (detail != nullptr)
                     {
-                        PreviewInlineStyle style;
-                        style.marker = true;
-                        appendRowRun(L" \u2502 ", style);
+                        const auto* cellDetail = static_cast<const MD_BLOCK_TD_DETAIL*>(detail);
+                        cell.align = cellDetail->align;
                     }
-                    ++cellCount_;
+                    currentCells_.push_back(std::move(cell));
                     break;
                 }
                 case MD_BLOCK_DOC:
@@ -302,6 +803,7 @@ namespace easypad
                     break;
                 case MD_BLOCK_CODE:
                     flushLine();
+                    currentBlockId_ = -1;
                     inCode_ = false;
                     if (lists_.empty() && quoteDepth_ == 0)
                     {
@@ -309,7 +811,7 @@ namespace easypad
                     }
                     break;
                 case MD_BLOCK_TABLE:
-                    pushTableRow();
+                    renderTableGrid();
                     inTable_ = false;
                     if (quoteDepth_ == 0)
                     {
@@ -317,7 +819,15 @@ namespace easypad
                     }
                     break;
                 case MD_BLOCK_TR:
-                    pushTableRow();
+                    if (!currentCells_.empty())
+                    {
+                        for (TableCell& cell : currentCells_)
+                        {
+                            finalizeTableCell(cell);
+                        }
+                        tableRows_.push_back({ std::move(currentCells_), tableHeader_ });
+                        currentCells_.clear();
+                    }
                     break;
                 case MD_BLOCK_DOC:
                     flushLine();
@@ -570,6 +1080,7 @@ namespace easypad
                 flushLine();
                 current_ = PreviewLine{};
                 current_.style = style;
+                current_.blockId = currentBlockId_;
                 currentStyle_ = style;
                 hasCurrent_ = true;
 
@@ -655,22 +1166,6 @@ namespace easypad
                 }
             }
 
-            void appendRowRun(std::wstring text, const PreviewInlineStyle& style)
-            {
-                if (text.empty())
-                {
-                    return;
-                }
-                if (!rowRuns_.empty() && rowRuns_.back().style == style)
-                {
-                    rowRuns_.back().text += text;
-                }
-                else
-                {
-                    rowRuns_.push_back({ std::move(text), style });
-                }
-            }
-
             void ensureLine()
             {
                 if (hasCurrent_)
@@ -708,11 +1203,20 @@ namespace easypad
 
             void appendTableText(std::wstring text)
             {
-                if (!inTable_)
+                if (!inTable_ || currentCells_.empty() || text.empty())
                 {
                     return;
                 }
-                appendRowRun(std::move(text), inlineStyle());
+                std::vector<PreviewRun>& runs = currentCells_.back().runs;
+                const PreviewInlineStyle style = inlineStyle();
+                if (!runs.empty() && runs.back().style == style)
+                {
+                    runs.back().text += text;
+                }
+                else
+                {
+                    runs.push_back({ std::move(text), style });
+                }
             }
 
             void appendCodeBlock(const std::string& raw)
@@ -731,7 +1235,35 @@ namespace easypad
                     startLine(PreviewLineStyle::CODE, {});
                     PreviewInlineStyle codeStyle;
                     codeStyle.code = true;
-                    appendRun(L"  " + segment, codeStyle);
+                    appendRun(L"  ", codeStyle);
+                    for (const CodeToken& token : highlightCodeLine(segment, codeFamily_,
+                        codeInBlockComment_))
+                    {
+                        PreviewInlineStyle tokenStyle;
+                        tokenStyle.code = true;
+                        switch (token.kind)
+                        {
+                        case CodeTokenKind::KEYWORD:
+                            tokenStyle.codeKeyword = true;
+                            break;
+                        case CodeTokenKind::STRING:
+                            tokenStyle.codeString = true;
+                            break;
+                        case CodeTokenKind::COMMENT:
+                            tokenStyle.codeComment = true;
+                            break;
+                        case CodeTokenKind::NUMBER:
+                            tokenStyle.codeNumber = true;
+                            break;
+                        case CodeTokenKind::PROPERTY:
+                            tokenStyle.codeProperty = true;
+                            break;
+                        case CodeTokenKind::NORMAL:
+                        default:
+                            break;
+                        }
+                        appendRun(token.text, tokenStyle);
+                    }
                     flushLine();
                     hadAny = true;
 
@@ -753,26 +1285,349 @@ namespace easypad
                 }
             }
 
-            void pushTableRow()
+            /** @brief 把收集到的表格单元格按显示宽度渲染为带横纵分割线的网格。 */
+            /** @brief 剥离单元格末尾的隐形合并标记，换算跨行/跨列数。 */
+            void finalizeTableCell(TableCell& cell)
             {
-                if (rowRuns_.empty())
+                int horizontal = 0;
+                int vertical = 0;
+                bool stopped = false;
+                for (auto it = cell.runs.rbegin(); it != cell.runs.rend() && !stopped; ++it)
+                {
+                    for (auto ch = it->text.rbegin(); ch != it->text.rend(); ++ch)
+                    {
+                        if (*ch == L'\u2063')
+                        {
+                            ++horizontal;
+                        }
+                        else if (*ch == L'\u2062')
+                        {
+                            ++vertical;
+                        }
+                        else
+                        {
+                            stopped = true;
+                            break;
+                        }
+                    }
+                }
+
+                int remaining = horizontal + vertical;
+                for (auto it = cell.runs.rbegin(); it != cell.runs.rend() && remaining > 0; ++it)
+                {
+                    while (!it->text.empty() && remaining > 0)
+                    {
+                        const wchar_t ch = it->text.back();
+                        if (ch == L'\u2063' || ch == L'\u2062')
+                        {
+                            it->text.pop_back();
+                            --remaining;
+                        }
+                        else
+                        {
+                            break;
+                        }
+                    }
+                    if (!it->text.empty())
+                    {
+                        break;
+                    }
+                }
+                cell.hspan = 1 + horizontal;
+                cell.vspan = 1 + vertical;
+            }
+
+            /** @brief 把收集到的表格单元格渲染为文本行，并输出矢量网格描述。 */
+            void renderTableGrid()
+            {
+                if (tableRows_.empty())
                 {
                     return;
                 }
 
-                PreviewLine line;
-                line.style = tableHeader_ ? PreviewLineStyle::TABLE_HEADER : PreviewLineStyle::TABLE;
-                if (quoteDepth_ > 0)
+                const int rowCount = static_cast<int>(tableRows_.size());
+                int columns = 0;
+                for (const TableRow& row : tableRows_)
                 {
-                    line.runs.push_back({ quotePrefix(), markerStyle() });
+                    // 源表格每行列数即网格列数（合并单元格的占位单元格同样计入）
+                    columns = std::max(columns, static_cast<int>(row.cells.size()));
                 }
-                for (PreviewRun& run : rowRuns_)
+                if (columns == 0)
                 {
-                    line.runs.push_back(std::move(run));
+                    tableRows_.clear();
+                    return;
                 }
-                document_.lines.push_back(std::move(line));
-                rowRuns_.clear();
-                cellCount_ = 0;
+
+                struct Anchor
+                {
+                    int row = 0;
+                    int column = 0;
+                    int hspan = 1;
+                    int vspan = 1;
+                    const TableCell* cell = nullptr;
+                };
+
+                std::vector<Anchor> anchors;
+                std::vector<std::vector<int>> owner(static_cast<std::size_t>(rowCount),
+                    std::vector<int>(static_cast<std::size_t>(columns), -1));
+
+                for (int r = 0; r < rowCount; ++r)
+                {
+                    const TableRow& row = tableRows_[static_cast<std::size_t>(r)];
+                    std::size_t cellIndex = 0;
+                    int column = 0;
+                    while (column < columns)
+                    {
+                        if (owner[static_cast<std::size_t>(r)][static_cast<std::size_t>(column)] >= 0)
+                        {
+                            // 被上方纵向合并覆盖的占位单元格
+                            if (cellIndex < row.cells.size())
+                            {
+                                ++cellIndex;
+                            }
+                            ++column;
+                            continue;
+                        }
+
+                        Anchor anchor;
+                        anchor.row = r;
+                        anchor.column = column;
+                        if (cellIndex < row.cells.size())
+                        {
+                            anchor.cell = &row.cells[cellIndex];
+                            anchor.hspan = std::clamp(anchor.cell->hspan, 1, columns - column);
+                            anchor.vspan = std::clamp(anchor.cell->vspan, 1, rowCount - r);
+                            cellIndex += static_cast<std::size_t>(anchor.hspan);
+                        }
+
+                        const int id = static_cast<int>(anchors.size());
+                        anchors.push_back(anchor);
+                        for (int rr = r; rr < r + anchor.vspan; ++rr)
+                        {
+                            for (int cc = column; cc < column + anchor.hspan; ++cc)
+                            {
+                                owner[static_cast<std::size_t>(rr)][static_cast<std::size_t>(cc)] = id;
+                            }
+                        }
+                        column += anchor.hspan;
+                    }
+                }
+
+                std::vector<int> widths(static_cast<std::size_t>(columns), 3);
+                auto contentWidth = [](const TableCell* cell)
+                {
+                    int width = 0;
+                    if (cell != nullptr)
+                    {
+                        for (const PreviewRun& run : cell->runs)
+                        {
+                            width += static_cast<int>(displayWidth(run.text));
+                        }
+                    }
+                    return width;
+                };
+
+                for (const Anchor& anchor : anchors)
+                {
+                    if (anchor.hspan == 1)
+                    {
+                        widths[static_cast<std::size_t>(anchor.column)] = std::max(
+                            widths[static_cast<std::size_t>(anchor.column)],
+                            contentWidth(anchor.cell));
+                    }
+                }
+
+                auto spanWidth = [&widths](int column, int hspan)
+                {
+                    int total = hspan - 1;
+                    for (int k = column; k < column + hspan; ++k)
+                    {
+                        total += widths[static_cast<std::size_t>(k)] + 2;
+                    }
+                    return total;
+                };
+
+                for (int pass = 0; pass < 6; ++pass)
+                {
+                    bool changed = false;
+                    for (const Anchor& anchor : anchors)
+                    {
+                        if (anchor.hspan <= 1)
+                        {
+                            continue;
+                        }
+                        const int needed = contentWidth(anchor.cell);
+                        const int available = spanWidth(anchor.column, anchor.hspan) - 2;
+                        if (needed <= available)
+                        {
+                            continue;
+                        }
+                        const int deficit = needed - available;
+                        const int share = deficit / anchor.hspan;
+                        for (int k = 0; k < anchor.hspan; ++k)
+                        {
+                            widths[static_cast<std::size_t>(anchor.column + k)] += share;
+                        }
+                        widths[static_cast<std::size_t>(anchor.column + anchor.hspan - 1)] +=
+                            deficit - share * anchor.hspan;
+                        changed = true;
+                    }
+                    if (!changed)
+                    {
+                        break;
+                    }
+                }
+
+                // 列边界以显示单元描述（CJK 占 2 格）：单元格 = " " + 内容 + " "，宽度 widths[c] + 2。
+                const int prefixChars = quoteDepth_ > 0 ? static_cast<int>(quotePrefix().size()) : 0;
+                std::vector<int> columnCells(static_cast<std::size_t>(columns) + 1, 0);
+                for (int c = 0; c < columns; ++c)
+                {
+                    columnCells[static_cast<std::size_t>(c) + 1] = columnCells[static_cast<std::size_t>(c)]
+                        + widths[static_cast<std::size_t>(c)] + 2;
+                }
+
+                // 边框可见性：合并单元格内部不画线，其余位置保证线段连续贯通。
+                std::vector<unsigned char> horizontal(
+                    static_cast<std::size_t>(rowCount + 1) * static_cast<std::size_t>(columns), 1);
+                for (int r = 1; r < rowCount; ++r)
+                {
+                    for (int c = 0; c < columns; ++c)
+                    {
+                        horizontal[static_cast<std::size_t>(r) * columns + c] =
+                            owner[static_cast<std::size_t>(r - 1)][static_cast<std::size_t>(c)]
+                                != owner[static_cast<std::size_t>(r)][static_cast<std::size_t>(c)] ? 1 : 0;
+                    }
+                }
+                std::vector<unsigned char> vertical(static_cast<std::size_t>(rowCount)
+                    * static_cast<std::size_t>(columns + 1), 1);
+                for (int r = 0; r < rowCount; ++r)
+                {
+                    for (int j = 1; j < columns; ++j)
+                    {
+                        vertical[static_cast<std::size_t>(r) * (columns + 1) + j] =
+                            owner[static_cast<std::size_t>(r)][static_cast<std::size_t>(j - 1)]
+                                != owner[static_cast<std::size_t>(r)][static_cast<std::size_t>(j)] ? 1 : 0;
+                    }
+                }
+
+                const int firstLine = static_cast<int>(document_.lines.size());
+                int headerRows = 0;
+                while (headerRows < rowCount && tableRows_[static_cast<std::size_t>(headerRows)].header)
+                {
+                    ++headerRows;
+                }
+
+                auto appendRow = [&](int r)
+                {
+                    const TableRow& row = tableRows_[static_cast<std::size_t>(r)];
+                    PreviewLine line;
+                    line.style = row.header ? PreviewLineStyle::TABLE_HEADER : PreviewLineStyle::TABLE;
+                    if (quoteDepth_ > 0)
+                    {
+                        line.runs.push_back({ quotePrefix(), markerStyle() });
+                    }
+
+                    const PreviewInlineStyle padStyle;
+
+                    for (int column = 0; column < columns;)
+                    {
+                        const int id = owner[static_cast<std::size_t>(r)][static_cast<std::size_t>(column)];
+                        if (id < 0)
+                        {
+                            line.runs.push_back({ L" ", padStyle });
+                            line.runs.push_back({ spaces(static_cast<std::size_t>(
+                                widths[static_cast<std::size_t>(column)])), padStyle });
+                            line.runs.push_back({ L" ", padStyle });
+                            ++column;
+                            continue;
+                        }
+
+                        const Anchor& anchor = anchors[static_cast<std::size_t>(id)];
+                        const int hspan = anchor.hspan;
+                        const int interior = spanWidth(column, hspan) - 2;
+                        if (anchor.row != r)
+                        {
+                            // 纵向合并的延续行：内容区留白
+                            line.runs.push_back({ L" " + spaces(static_cast<std::size_t>(interior))
+                                + L" ", padStyle });
+                        }
+                        else
+                        {
+                            std::vector<PreviewRun> content;
+                            int used = 0;
+                            if (anchor.cell != nullptr)
+                            {
+                                for (const PreviewRun& run : anchor.cell->runs)
+                                {
+                                    if (run.text.empty())
+                                    {
+                                        continue;
+                                    }
+                                    used += static_cast<int>(displayWidth(run.text));
+                                    content.push_back(run);
+                                }
+                            }
+
+                            const int padding = std::max(0, interior - used);
+                            const MD_ALIGN align = anchor.cell != nullptr
+                                ? anchor.cell->align
+                                : MD_ALIGN_DEFAULT;
+                            int leftPad = 0;
+                            int rightPad = padding;
+                            if (align == MD_ALIGN_CENTER)
+                            {
+                                leftPad = padding / 2;
+                                rightPad = padding - leftPad;
+                            }
+                            else if (align == MD_ALIGN_RIGHT)
+                            {
+                                leftPad = padding;
+                                rightPad = 0;
+                            }
+
+                            line.runs.push_back({ L" ", padStyle });
+                            if (leftPad > 0)
+                            {
+                                line.runs.push_back({ spaces(static_cast<std::size_t>(leftPad)),
+                                    padStyle });
+                            }
+                            for (PreviewRun& run : content)
+                            {
+                                line.runs.push_back(std::move(run));
+                            }
+                            if (rightPad > 0)
+                            {
+                                line.runs.push_back({ spaces(static_cast<std::size_t>(rightPad)),
+                                    padStyle });
+                            }
+                            line.runs.push_back({ L" ", padStyle });
+                        }
+
+                        column += hspan;
+                    }
+
+                    document_.lines.push_back(std::move(line));
+                };
+
+                for (int r = 0; r < rowCount; ++r)
+                {
+                    appendRow(r);
+                }
+
+                PreviewTableGrid grid;
+                grid.firstLine = firstLine;
+                grid.rowCount = rowCount;
+                grid.headerRows = headerRows;
+                grid.columnCount = columns;
+                grid.prefixChars = prefixChars;
+                grid.columnCells = std::move(columnCells);
+                grid.horizontal = std::move(horizontal);
+                grid.vertical = std::move(vertical);
+                document_.tables.push_back(std::move(grid));
+
+                tableRows_.clear();
+                tableHeader_ = false;
             }
 
             PreviewDocument document_;
@@ -782,11 +1637,16 @@ namespace easypad
             bool inCode_ = false;
             bool inTable_ = false;
             bool tableHeader_ = false;
+            std::string codeLanguage_;
+            CodeFamily codeFamily_ = CodeFamily::NONE;
+            bool codeInBlockComment_ = false;
+            int nextBlockId_ = 1;
+            int currentBlockId_ = -1;
             int quoteDepth_ = 0;
-            int cellCount_ = 0;
             std::wstring pendingListPrefix_;
             std::wstring continuationPrefix_;
-            std::vector<PreviewRun> rowRuns_;
+            std::vector<TableCell> currentCells_;
+            std::vector<TableRow> tableRows_;
             std::vector<ListContext> lists_;
             std::vector<InlineKind> inlineStack_;
         };

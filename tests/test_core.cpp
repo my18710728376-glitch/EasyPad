@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "core/JsonService.h"
+#include "core/MarkdownInsertService.h"
 #include "core/MarkdownListService.h"
 #include "core/MarkdownPreview.h"
 #include "core/TextUtils.h"
@@ -300,4 +301,311 @@ TEST_CASE("Markdown 预览：表格与分隔线", "[markdown]")
     REQUIRE(hasLineWith(document, PreviewLineStyle::TABLE_HEADER, L"A"));
     REQUIRE(hasLineWith(document, PreviewLineStyle::TABLE, L"1"));
     REQUIRE(hasLineWith(document, PreviewLineStyle::HORIZONTAL_RULE, L"\u2500"));
+
+    // 表格边框改为矢量网格：文本行不再包含制表符/横线字符
+    bool hasBoxChar = false;
+    for (const PreviewLine& line : document.lines)
+    {
+        if (line.style != PreviewLineStyle::TABLE && line.style != PreviewLineStyle::TABLE_HEADER)
+        {
+            continue;
+        }
+        for (const PreviewRun& run : line.runs)
+        {
+            hasBoxChar = hasBoxChar || run.text.find(L'\u2502') != std::wstring::npos
+                || run.text.find(L'\u2500') != std::wstring::npos;
+        }
+    }
+    REQUIRE_FALSE(hasBoxChar);
+
+    REQUIRE(document.tables.size() == 1);
+    const PreviewTableGrid& grid = document.tables.front();
+    REQUIRE(grid.rowCount == 2);
+    REQUIRE(grid.headerRows == 1);
+    REQUIRE(grid.columnCount == 2);
+    REQUIRE(grid.columnCells.size() == 3);
+    REQUIRE(grid.horizontal.size() == 6);
+    REQUIRE(grid.vertical.size() == 6);
+    // 无合并：所有横线与竖线均连续可见
+    REQUIRE(std::count(grid.horizontal.begin(), grid.horizontal.end(), 1) == 6);
+    REQUIRE(std::count(grid.vertical.begin(), grid.vertical.end(), 1) == 6);
+}
+
+TEST_CASE("插入服务：生成与解析 Markdown 表格", "[insert]")
+{
+    using namespace easypad;
+
+    TableSpec spec;
+    spec.rows = 4;
+    spec.columns = 3;
+    spec.alignment = TableAlignment::CENTER;
+    const std::string table = buildMarkdownTable(spec);
+
+    REQUIRE(table.find("| 列 1 | 列 2 | 列 3 |") != std::string::npos);
+    REQUIRE(table.find(":--:") != std::string::npos);
+    REQUIRE(std::count(table.begin(), table.end(), '\n') == 4);
+
+    const std::string document =
+        "# 标题\n\n"
+        "| A | B |\n"
+        "| :--- | ---: |\n"
+        "| 1 | 2 |\n"
+        "| 3 | 4 |\n\n"
+        "结尾";
+
+    ParsedTable parsed;
+    REQUIRE(parseMarkdownTableAt(document, document.find("| 1"), parsed));
+    REQUIRE(parsed.rows.size() == 3);
+    REQUIRE(parsed.rows[0][0] == "A");
+    REQUIRE(parsed.rows[1][1] == "2");
+    REQUIRE(parsed.alignments.size() == 2);
+    REQUIRE(parsed.alignments[0] == TableAlignment::LEFT);
+    REQUIRE(parsed.alignments[1] == TableAlignment::RIGHT);
+    REQUIRE(parsed.caretRow == 1);
+    REQUIRE(parsed.caretColumn == 0);
+
+    std::vector<std::vector<std::string>> rows = parsed.rows;
+    rows.insert(rows.begin() + 2, { "5", "6" });
+    const std::string rebuilt = formatMarkdownTable(rows, parsed.alignments, parsed.eol);
+    ParsedTable reparsed;
+    REQUIRE(parseMarkdownTableAt(rebuilt, rebuilt.find("| 5"), reparsed));
+    REQUIRE(reparsed.rows.size() == 4);
+    REQUIRE(reparsed.rows[2][1] == "6");
+
+    ParsedTable none;
+    REQUIRE_FALSE(parseMarkdownTableAt("普通段落，没有表格。", 0, none));
+}
+
+TEST_CASE("插入服务：围栏代码块与缩进风格", "[insert]")
+{
+    using namespace easypad;
+
+    const std::string code = "int main() {\n    return 0;\n}";
+    REQUIRE(buildFencedCodeBlock("cpp", code, CodeIndentStyle::TAB)
+        == "```cpp\nint main() {\n\treturn 0;\n}\n```");
+    REQUIRE(buildFencedCodeBlock("json", "", CodeIndentStyle::KEEP) == "```json\n\n```");
+    REQUIRE(buildFencedCodeBlock("cpp", "a\n  b", CodeIndentStyle::SPACES_4)
+        == "```cpp\na\n    b\n```");
+    REQUIRE(buildFencedCodeBlock(" cpp ` ", "x", CodeIndentStyle::KEEP)
+        == "```cpp\nx\n```");
+    REQUIRE(buildFencedCodeBlock("markdown", "```\n嵌套围栏\n```", CodeIndentStyle::KEEP)
+        == "````markdown\n```\n嵌套围栏\n```\n````");
+}
+
+TEST_CASE("预览：代码块按语言着色", "[insert]")
+{
+    using namespace easypad;
+
+    const std::string markdown =
+        "```cpp\n"
+        "int value = 42; // note\n"
+        "```\n";
+    const PreviewDocument document = buildMarkdownPreview(markdown);
+
+    bool hasKeyword = false;
+    bool hasNumber = false;
+    bool hasComment = false;
+    bool hasLabel = false;
+    for (const PreviewLine& line : document.lines)
+    {
+        if (line.style != PreviewLineStyle::CODE)
+        {
+            continue;
+        }
+        for (const PreviewRun& run : line.runs)
+        {
+            if (run.text.find(L"int") != std::wstring::npos && run.style.codeKeyword)
+            {
+                hasKeyword = true;
+            }
+            if (run.text.find(L"42") != std::wstring::npos && run.style.codeNumber)
+            {
+                hasNumber = true;
+            }
+            if (run.text.find(L"note") != std::wstring::npos && run.style.codeComment)
+            {
+                hasComment = true;
+            }
+            if (run.text == L"cpp" && run.style.codeLabel)
+            {
+                hasLabel = true;
+            }
+        }
+    }
+    REQUIRE(hasKeyword);
+    REQUIRE(hasNumber);
+    REQUIRE(hasComment);
+    REQUIRE(hasLabel);
+}
+
+TEST_CASE("预览：代码块键名使用属性配色", "[insert]")
+{
+    using namespace easypad;
+
+    const std::string markdown =
+        "```yaml\n"
+        "name: easypad\n"
+        "version: 1\n"
+        "```\n";
+    const PreviewDocument document = buildMarkdownPreview(markdown);
+
+    bool hasProperty = false;
+    bool hasString = false;
+    for (const PreviewLine& line : document.lines)
+    {
+        if (line.style != PreviewLineStyle::CODE)
+        {
+            continue;
+        }
+        for (const PreviewRun& run : line.runs)
+        {
+            if (run.text.find(L"name") != std::wstring::npos && run.style.codeProperty)
+            {
+                hasProperty = true;
+            }
+            if (run.text.find(L"easypad") != std::wstring::npos && run.style.codeString)
+            {
+                hasString = true;
+            }
+        }
+    }
+    REQUIRE(hasProperty);
+    REQUIRE_FALSE(hasString);
+}
+
+TEST_CASE("表格网格：合并与拆分单元格", "[table]")
+{
+    using namespace easypad;
+
+    const std::string markdown =
+        "| A | B | C |\n"
+        "| --- | --- | --- |\n"
+        "| 1 | 2 | 3 |\n"
+        "| 4 | 5 | 6 |\n";
+
+    ParsedTable parsed;
+    REQUIRE(parseMarkdownTableAt(markdown, markdown.find('1'), parsed));
+    TableGrid grid = buildTableGrid(parsed);
+    REQUIRE(grid.columns == 3);
+    REQUIRE(grid.cells.size() == 3);
+
+    REQUIRE(mergeTableGridCells(grid, 0, 0, 0, 1));
+    const std::string serialized = serializeTableGrid(grid, "\n");
+    REQUIRE(serialized.find(horizontalSpanMarker()) != std::string::npos);
+
+    ParsedTable reparsed;
+    REQUIRE(parseMarkdownTableAt(serialized, 0, reparsed));
+    TableGrid roundTrip = buildTableGrid(reparsed);
+    REQUIRE(roundTrip.cells[0][0].text == "A");
+    REQUIRE(roundTrip.cells[0][0].hspan == 2);
+    REQUIRE(roundTrip.cells[0][1].covered);
+    REQUIRE(roundTrip.cells[0][2].text == "C");
+
+    REQUIRE(splitTableGridCell(roundTrip, 0, 1));
+    REQUIRE(roundTrip.cells[0][0].hspan == 1);
+    REQUIRE_FALSE(roundTrip.cells[0][1].covered);
+}
+
+TEST_CASE("表格网格：跨行合并与删除行列", "[table]")
+{
+    using namespace easypad;
+
+    const std::string markdown =
+        "| A | B |\n"
+        "| --- | --- |\n"
+        "| 1 | 2 |\n"
+        "| 3 | 4 |\n";
+
+    ParsedTable parsed;
+    REQUIRE(parseMarkdownTableAt(markdown, markdown.find('1'), parsed));
+    TableGrid grid = buildTableGrid(parsed);
+    REQUIRE(mergeTableGridCells(grid, 0, 0, 1, 0));
+
+    const std::string serialized = serializeTableGrid(grid, "\n");
+    REQUIRE(serialized.find(verticalSpanMarker()) != std::string::npos);
+
+    ParsedTable reparsed;
+    REQUIRE(parseMarkdownTableAt(serialized, 0, reparsed));
+    TableGrid roundTrip = buildTableGrid(reparsed);
+    REQUIRE(roundTrip.cells[0][0].vspan == 2);
+    REQUIRE(roundTrip.cells[1][0].covered);
+    REQUIRE(roundTrip.cells[1][1].text == "2");
+
+    REQUIRE(eraseTableGridRows(roundTrip, 1, 1));
+    REQUIRE(roundTrip.cells.size() == 2);
+    REQUIRE(roundTrip.cells[0][0].vspan == 1);
+
+    REQUIRE(eraseTableGridColumns(roundTrip, 1, 1));
+    REQUIRE(roundTrip.columns == 1);
+    REQUIRE(roundTrip.cells[0][0].text == "A");
+}
+
+TEST_CASE("表格：按文本选区定位行列矩形", "[table]")
+{
+    using namespace easypad;
+
+    const std::string document =
+        "前言\n\n"
+        "| A | B | C |\n"
+        "| --- | --- | --- |\n"
+        "| 1 | 2 | 3 |\n"
+        "| 4 | 5 | 6 |\n";
+
+    ParsedTable table;
+    REQUIRE(parseMarkdownTableForSelection(document, document.find('1'),
+        document.find('5') + 1, table));
+    REQUIRE(table.hasSelection);
+    REQUIRE(table.selectionFirstRow == 1);
+    REQUIRE(table.selectionLastRow == 2);
+    REQUIRE(table.selectionFirstColumn == 0);
+    REQUIRE(table.selectionLastColumn == 1);
+
+    ParsedTable caretOnly;
+    REQUIRE(parseMarkdownTableForSelection(document, document.find('2'),
+        document.find('2'), caretOnly));
+    REQUIRE_FALSE(caretOnly.hasSelection);
+    REQUIRE(caretOnly.caretRow == 1);
+    REQUIRE(caretOnly.caretColumn == 1);
+}
+
+TEST_CASE("预览：合并单元格不绘制内部竖线", "[markdown]")
+{
+    using namespace easypad;
+
+    const std::string markdown = "| A" + horizontalSpanMarker() + " |  |\n"
+        "| --- | --- |\n"
+        "| 1 | 2 |\n";
+    const PreviewDocument document = buildMarkdownPreview(markdown);
+
+    REQUIRE(document.tables.size() == 1);
+    const PreviewTableGrid& grid = document.tables.front();
+    REQUIRE(grid.rowCount == 2);
+    REQUIRE(grid.columnCount == 2);
+    REQUIRE(grid.vertical.size() == 6);
+    // 表头行横向合并：内部列边界不画竖线，左右外框保留
+    REQUIRE(grid.vertical[0 * 3 + 0] == 1);
+    REQUIRE(grid.vertical[0 * 3 + 1] == 0);
+    REQUIRE(grid.vertical[0 * 3 + 2] == 1);
+    // 数据行两列独立：内部竖线完整
+    REQUIRE(grid.vertical[1 * 3 + 1] == 1);
+}
+
+TEST_CASE("预览：纵向合并单元格不绘制内部横线", "[markdown]")
+{
+    using namespace easypad;
+
+    const std::string markdown = "| 姓名 | 科目 |\n"
+        "| --- | --- |\n"
+        "| 张三" + verticalSpanMarker() + " | 数学 |\n"
+        "|  | 物理 |\n";
+    const PreviewDocument document = buildMarkdownPreview(markdown);
+
+    REQUIRE(document.tables.size() == 1);
+    const PreviewTableGrid& grid = document.tables.front();
+    REQUIRE(grid.rowCount == 3);
+    REQUIRE(grid.columnCount == 2);
+    REQUIRE(grid.horizontal.size() == 8);
+    // 两条数据行之间的横线：合并列(0)不画，未合并列(1)保留
+    REQUIRE(grid.horizontal[2 * 2 + 0] == 0);
+    REQUIRE(grid.horizontal[2 * 2 + 1] == 1);
 }

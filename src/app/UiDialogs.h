@@ -7,6 +7,7 @@
 #include "ZufyUIWidgets.h"
 #include "ZufyUIWindowTool.h"
 #include "UiTheme.h"
+#include "core/MarkdownInsertService.h"
 
 namespace easypad
 {
@@ -91,6 +92,31 @@ namespace easypad
     /** @brief 格式化失败对话框，展示错误行列与详细信息。 */
     void ShowFormatErrorDialog(ZufyUI::Window& owner, int line, int column,
         const std::wstring& message, const std::wstring& languageName);
+
+    /** @brief 插入表格对话框的宿主回调。 */
+    struct TableInsertHost
+    {
+        int rows = 3;
+        int columns = 3;
+        /** @param preset 0 = 默认，1 = 居中，2 = 右对齐。 */
+        std::function<void(int rows, int columns, int preset)> onInsert;
+    };
+
+    /**
+     * @brief 可视化表格插入对话框：行数、列数、预设样式与实时预览。
+     */
+    void ShowInsertTableDialog(ZufyUI::Window& owner, TableInsertHost host);
+
+    /** @brief 插入代码块对话框的宿主回调。 */
+    struct CodeBlockInsertHost
+    {
+        std::function<void(const std::string& fence, CodeIndentStyle style)> onInsert;
+    };
+
+    /**
+     * @brief 代码块插入对话框：语言、缩进风格。
+     */
+    void ShowInsertCodeBlockDialog(ZufyUI::Window& owner, CodeBlockInsertHost host);
 
     /** @brief 退出确认对话框，选择是否保存未保存的修改。 */
     ExitChoice ShowExitDialog(ZufyUI::Window& owner);

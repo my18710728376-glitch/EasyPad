@@ -14,6 +14,7 @@
 #include "ThemeSystem.h"
 #include "UiTheme.h"
 #include "ViewModeToggle.h"
+#include "core/MarkdownInsertService.h"
 #include "core/TextTypes.h"
 
 namespace easypad
@@ -109,7 +110,36 @@ namespace easypad
         void UpdateViewModeToggle();
         void ToggleEditorPreview();
         void BuildPreview();
+        /** @brief 纯文本渲染视图被点击：切换到该处的源码编辑（同一区域，无分栏）。 */
+        void OnPreviewClicked(int previewPos);
+        /** @brief 按渲染行定位源码位置并进入纯文本编辑状态。 */
+        void BeginTxtSourceEditing(int previewLine);
         void ToggleWrap();
+
+        /** @brief 当前文档是否支持 Markdown 表格/代码块插入（Markdown 与纯文本）。 */
+        bool CanInsertMarkdownBlock() const;
+        void OpenInsertTableDialog();
+        void OpenInsertCodeBlockDialog();
+        void InsertMarkdownTable(int rows, int columns, int preset);
+        void InsertMarkdownCodeBlock(const std::string& fence, CodeIndentStyle style);
+
+        /** @brief 读取光标所在 Markdown 表格；失败时提示用户。 */
+        bool LoadTableAtCaret(ParsedTable& table);
+        /** @brief 读取表格并计算文本选区覆盖的行列矩形。 */
+        bool LoadTableAtSelection(ParsedTable& table);
+        void ApplyTableEdit(const ParsedTable& table,
+            std::vector<std::vector<std::string>> rows,
+            std::vector<TableAlignment> alignments);
+        void ApplyTableGrid(const ParsedTable& table, const TableGrid& grid);
+        void TableInsertRow(bool below);
+        void TableDeleteRow();
+        void TableInsertColumn(bool right);
+        void TableDeleteColumn();
+        void TableMergeCells();
+        void TableSplitCell();
+        void TableSetColumnAlignment(TableAlignment alignment);
+        void TableSetAllAlignment(TableAlignment alignment);
+        std::string CurrentEol() const;
 
         void ApplyThemeById(const std::string& id, bool save);
         void ApplyThemeConfig(const ThemeConfig& config);
@@ -183,6 +213,8 @@ namespace easypad
         std::shared_ptr<ZufyUI::Button> taskButton_;
         std::shared_ptr<ZufyUI::Button> quoteButton_;
         std::shared_ptr<ZufyUI::Button> codeButton_;
+        std::shared_ptr<ZufyUI::Button> insertTableButton_;
+        std::shared_ptr<ZufyUI::Button> insertCodeBlockButton_;
         std::shared_ptr<ZufyUI::Button> formatButton_;
         std::shared_ptr<ZufyUI::Button> validateButton_;
         std::shared_ptr<ZufyUI::Button> settingsButton_;
@@ -197,6 +229,12 @@ namespace easypad
         bool showProblems_ = false;
         bool allowClose_ = false;
         bool dropActive_ = false;
+        /** @brief 纯文本是否处于源码编辑态（否则为同区域的渲染视图）。 */
+        bool txtEditing_ = false;
+        /** @brief 纯文本渲染视图的逐行纯文本，用于点击定位源码。 */
+        std::vector<std::wstring> previewPlainLines_;
+        /** @brief 渲染行 → 源码行（纯文本，单调递增映射）。 */
+        std::vector<int> previewSourceLines_;
         ZufyUI::Connection drawOverlayConnection_;
         Microsoft::WRL::ComPtr<IDropTarget> editorDropTarget_;
         Microsoft::WRL::ComPtr<IDropTarget> editorHostDropTarget_;

@@ -7725,7 +7725,40 @@ namespace ZufyUI {
         std::wstring text;
         FontSpec font;                                     // 空 familyName 用基字体
         Color color = Color::FromArgb(255, 30, 30, 30);
+        Color background = Color::FromArgb(0, 0, 0, 0);    // 非透明时绘制该 Run 的背景色块
         bool underline = false;
+    };
+
+    /** @brief 富文本行级背景带（用于代码块等整块底色）。行号区间为闭区间。 */
+    struct RichLineBand {
+        int firstLine = 0;
+        int lastLine = 0;
+        Color fill = Color::FromArgb(0, 0, 0, 0);
+        Color border = Color::FromArgb(0, 0, 0, 0);
+        float borderWidth = 1.0f;
+        float radius = 6.0f;
+        float padTop = 0.0f;
+        float padBottom = 0.0f;
+        float insetLeft = 4.0f;
+        float insetRight = 4.0f;
+    };
+
+    /**
+     * @brief 富文本表格网格：用矢量线绘制连续贯通的单元格边框。
+     * @details 每行占一个视觉行；列边界以字符位置描述，绘制时按实际排版换算像素，
+     *          横线与竖线在交点精确接合。合并单元格内部对应的线段会被跳过。
+     */
+    struct RichTableGrid {
+        int firstLine = 0;                        // 表格首行（行索引）
+        int rowCount = 0;                         // 行数
+        int headerRows = 0;                       // 表头行数
+        int prefixChars = 0;                      // 行首前缀字符数（引用等），网格从其右侧开始
+        std::vector<int> columnCells;             // 列边界的显示单元偏移，大小 = 列数 + 1
+        std::vector<unsigned char> horizontal;    // (rowCount + 1) * 列数
+        std::vector<unsigned char> vertical;      // rowCount * (列数 + 1)
+        Color lineColor = Color::FromArgb(255, 220, 220, 220);
+        Color headerFill = Color::FromArgb(0, 0, 0, 0);
+        float lineWidth = 1.0f;
     };
 
     class TextEdit : public UIElement {
@@ -7754,6 +7787,7 @@ namespace ZufyUI {
         ZSignal<const std::wstring&> TextChanged;
         ZSignal<int, int> CursorPositionChanged;   // (line, column)
         ZSignal<> SelectionChanged;
+        ZSignal<int> Clicked;                      // 鼠标按下（携带字符位置，用于只读预览的点击定位）
 
         TextEdit() {
             width_ = DefaultWidth; height_ = DefaultHeight;
@@ -7796,6 +7830,8 @@ namespace ZufyUI {
         // ---------- 只读富文本 ----------
         void SetRichText(const std::vector<std::vector<TextRun>>& lines) {
             rich_ = lines;
+            bands_.clear();
+            grids_.clear();
             std::wstring t;
             for (size_t i = 0; i < rich_.size(); ++i) { for (auto& r : rich_[i]) t += r.text; if (i + 1 < rich_.size()) t += L'\n'; }
             text_ = t;
@@ -7804,7 +7840,19 @@ namespace ZufyUI {
             RebuildLines(); InvalidateMetrics(); InvalidateLayout();
             ClearUndoHistory(); NotifyCursor(); RequestRepaint();
         }
-        void ClearRichText() { if (!rich_.empty()) { rich_.clear(); RebuildLines(); InvalidateMetrics(); RequestRepaint(); } }
+        void SetRichLineBands(std::vector<RichLineBand> bands) {
+            bands_ = std::move(bands);
+            RequestRepaint();
+        }
+        void SetRichTableGrids(std::vector<RichTableGrid> grids) {
+            grids_ = std::move(grids);
+            // 表格行强制不换行，影响布局 → 行缓存必须重建
+            for (auto& e : lineCache_) { e.layout.Reset(); e.height = 0; e.width = 0; }
+            metricsDirty_ = true;
+            InvalidateLayout();
+            RequestRepaint();
+        }
+        void ClearRichText() { if (!rich_.empty()) { rich_.clear(); bands_.clear(); grids_.clear(); RebuildLines(); InvalidateMetrics(); RequestRepaint(); } }
         bool IsRich() const { return !rich_.empty(); }
 
         // ---------- 光标 / 选择（字符索引）----------
@@ -8029,6 +8077,111 @@ namespace ZufyUI {
             float originX = box.left + gutter + 4.0f - scrollX_;
             float originY = box.top + 2.0f - scrollY_;
 
+            // 富文本行级背景带（代码块整块底色等），先于文字绘制
+            if (!bands_.empty()) {
+                const int lineCount = LineCount();
+                for (const RichLineBand& band : bands_) {
+                    if (lineCount <= 0 || band.lastLine < 0 || band.firstLine >= lineCount) continue;
+                    const int first = max(0, band.firstLine);
+                    const int last = min(lineCount - 1, band.lastLine);
+                    const float top = originY + lineY_[first] - band.padTop;
+                    const float bottom = originY + lineY_[last + 1] + band.padBottom;
+                    const D2D1_RECT_F r = D2D1::RectF(box.left + gutter + band.insetLeft, top,
+                        box.left + ViewW() - band.insetRight, bottom);
+                    const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(r, band.radius, band.radius);
+                    if (band.fill.a > 0) {
+                        ID2D1SolidColorBrush* br = BrushFor(rt, Argba(band.fill));
+                        if (br) rt->FillRoundedRectangle(rr, br);
+                    }
+                    if (band.border.a > 0) {
+                        ID2D1SolidColorBrush* br = BrushFor(rt, Argba(band.border));
+                        if (br) rt->DrawRoundedRectangle(rr, br, band.borderWidth);
+                    }
+                }
+            }
+
+            // 富文本表格网格：表头底色 + 连续贯通的单元格边框
+            if (!grids_.empty() && LineCount() > 0) {
+                for (const RichTableGrid& g : grids_) {
+                    if (g.rowCount <= 0 || (int)g.columnCells.size() < 2) continue;
+                    const int first = g.firstLine;
+                    const int last = g.firstLine + g.rowCount - 1;
+                    if (first < 0 || last >= LineCount()) continue;
+                    const int columns = (int)g.columnCells.size() - 1;
+                    if ((int)g.horizontal.size() < (g.rowCount + 1) * columns) continue;
+                    if ((int)g.vertical.size() < g.rowCount * (columns + 1)) continue;
+
+                    // 表格使用等宽字体：按空格单元宽度换算列边界，保证各行列严格对齐
+                    FontSpec cellFont = baseFont_;
+                    if ((int)rich_.size() > first && !rich_[first].empty()) {
+                        cellFont = rich_[first][0].font;
+                        if (cellFont.familyName.empty()) cellFont = baseFont_;
+                    }
+                    float cellW = 0.0f;
+                    if (IDWriteFactory* dw = FontManager::Instance().GetFactory()) {
+                        if (IDWriteTextFormat* fmt = FontManager::Instance().GetFormat(cellFont)) {
+                            static const wchar_t kSpaces[] = L"                ";
+                            ComPtr<IDWriteTextLayout> measure;
+                            if (SUCCEEDED(dw->CreateTextLayout(kSpaces, 16, fmt, 1.0e6f, 1.0e6f, &measure)) && measure) {
+                                DWRITE_TEXT_METRICS m{};
+                                measure->GetMetrics(&m);
+                                if (m.width > 0.0f) cellW = m.width / 16.0f;
+                            }
+                        }
+                    }
+                    if (cellW <= 0.0f) cellW = SpaceW();
+
+                    // 引用等行首前缀之后的网格起点
+                    float startX = originX;
+                    if (g.prefixChars > 0) {
+                        if (IDWriteTextLayout* lay = BuildLine(first)) {
+                            const int len = LineLen(first);
+                            const int idx = Clamp(g.prefixChars, 0, len);
+                            float px = 0.0f, py = 0.0f; DWRITE_HIT_TEST_METRICS hm{};
+                            const bool ok = idx < len
+                                ? SUCCEEDED(lay->HitTestTextPosition((UINT32)idx, false, &px, &py, &hm))
+                                : (len > 0 && SUCCEEDED(lay->HitTestTextPosition((UINT32)(len - 1), true, &px, &py, &hm)));
+                            if (ok) startX = originX + px;
+                        }
+                    }
+                    auto cellX = [&](int cell) { return startX + cellW * (float)cell; };
+
+                    // 表头底色（铺满整行，包括单元格内边距）
+                    if (g.headerFill.a > 0 && g.headerRows > 0) {
+                        const int rows = min(g.headerRows, g.rowCount);
+                        const float x0 = cellX(g.columnCells.front());
+                        const float x1 = cellX(g.columnCells.back());
+                        const float y0 = originY + lineY_[first];
+                        const float y1 = originY + lineY_[first + rows];
+                        ID2D1SolidColorBrush* br = BrushFor(rt, Argba(g.headerFill));
+                        if (br && x1 > x0 && y1 > y0) rt->FillRectangle(D2D1::RectF(x0, y0, x1, y1), br);
+                    }
+                    if (g.lineColor.a <= 0) continue;
+                    ID2D1SolidColorBrush* br = BrushFor(rt, Argba(g.lineColor));
+                    if (!br) continue;
+                    // 横线：逐列分段绘制，相邻段共用端点 → 整行连续
+                    for (int r = 0; r <= g.rowCount; ++r) {
+                        const float y = floorf(originY + lineY_[first + r]) + 0.5f;
+                        for (int c = 0; c < columns; ++c) {
+                            if (!g.horizontal[(size_t)r * columns + c]) continue;
+                            const float x0 = floorf(cellX(g.columnCells[(size_t)c])) + 0.5f;
+                            const float x1 = floorf(cellX(g.columnCells[(size_t)c + 1])) + 0.5f;
+                            if (x1 > x0) rt->DrawLine(D2D1::Point2F(x0, y), D2D1::Point2F(x1, y), br, g.lineWidth);
+                        }
+                    }
+                    // 竖线：逐行分段绘制，上下行首尾相接 → 整列贯通
+                    for (int r = 0; r < g.rowCount; ++r) {
+                        const float y0 = originY + lineY_[first + r];
+                        const float y1 = originY + lineY_[first + r + 1];
+                        for (int j = 0; j <= columns; ++j) {
+                            if (!g.vertical[(size_t)r * (columns + 1) + j]) continue;
+                            const float x = floorf(cellX(g.columnCells[(size_t)j])) + 0.5f;
+                            rt->DrawLine(D2D1::Point2F(x, y0), D2D1::Point2F(x, y1), br, g.lineWidth);
+                        }
+                    }
+                }
+            }
+
             // 当前行高亮（默认关；按需 SetShowCurrentLine(true)）
             if (showCurrentLine_ && focused_) {
                 int cl = LineOfPos(cursorPos_);
@@ -8076,17 +8229,30 @@ namespace ZufyUI {
                 if (ly > box.top + ViewH() + 2) break;
                 IDWriteTextLayout* lay = BuildLine(l); if (!lay) continue;
                 LineEntry& e = lineCache_[l];
-                if (rich_.empty() || e.runColors.size() <= 1) {
+                if (rich_.empty() || (e.runColors.size() <= 1 && !e.hasRunBg)) {
                     // 单色：整行一次画
                     if (textBrush_) rt->DrawTextLayout(D2D1::Point2F(originX, ly), lay, textBrush_.Get());
                 } else {
                     // 富文本多 Run：逐个 Run 用其颜色/字体画（避开 drawing effect）
                     const auto& runs = rich_[l];
                     int off = 0;
+                    std::vector<DWRITE_HIT_TEST_METRICS> bgm(64);
                     for (size_t k = 0; k < runs.size(); ++k) {
                         const std::wstring& rt_text = runs[k].text;
                         if (rt_text.empty()) continue;
                         float rx = 0, ry = 0; DWRITE_HIT_TEST_METRICS hm{}; lay->HitTestTextPosition((UINT32)off, false, &rx, &ry, &hm);
+                        // Run 背景色块（用于表头底色等，按实际排版矩形填充）
+                        if (runs[k].background.a > 0) {
+                            ID2D1SolidColorBrush* bg = BrushFor(rt, Argba(runs[k].background));
+                            UINT32 cnt = 0;
+                            if (bg && SUCCEEDED(lay->HitTestTextRange((UINT32)off, (UINT32)rt_text.size(),
+                                originX, ly, bgm.data(), (UINT32)bgm.size(), &cnt))) {
+                                for (UINT32 i = 0; i < cnt && i < bgm.size(); ++i) {
+                                    rt->FillRectangle(D2D1::RectF(bgm[i].left, bgm[i].top,
+                                        bgm[i].left + bgm[i].width, bgm[i].top + bgm[i].height), bg);
+                                }
+                            }
+                        }
                         FontSpec fs = runs[k].font; if (fs.familyName.empty()) fs = baseFont_;
                         IDWriteTextFormat* rf = FontManager::Instance().GetFormat(fs);
                         ID2D1SolidColorBrush* br = BrushFor(rt, Argba(runs[k].color));
@@ -8193,6 +8359,7 @@ namespace ZufyUI {
             }
             dragging_ = true; dragX_ = x; dragY_ = y;
             ResetBlink(); SelectionChanged(); NotifyCursor(); RequestRepaint();
+            Clicked(pos);
         }
         void OnMouseMove(float x, float y) override {
             if (GetWindow()) SetCursor(LoadCursor(nullptr, IDC_IBEAM));   // 只读也显示文本光标
@@ -8396,7 +8563,7 @@ namespace ZufyUI {
         std::wstring TabString() const { return insertSpaces_ ? std::wstring(tabSize_, L' ') : std::wstring(1, L'\t'); }
 
         // ---- 度量 / 布局 ----
-        struct LineEntry { ComPtr<IDWriteTextLayout> layout; float height = 0, width = 0, rowH = 0; std::vector<int> runOff; std::vector<uint32_t> runColors; };
+        struct LineEntry { ComPtr<IDWriteTextLayout> layout; float height = 0, width = 0, rowH = 0; bool hasRunBg = false; std::vector<int> runOff; std::vector<uint32_t> runColors; };
         float EmptyH() {
             if (emptyH_ > 0) return emptyH_;
             IDWriteFactory* f = FontManager::Instance().GetFactory();
@@ -8441,6 +8608,13 @@ namespace ZufyUI {
             if (spaceW_ <= 0) spaceW_ = baseFont_.size * 0.5f;
             return spaceW_;
         }
+        /** @brief 该行是否属于表格网格：网格必须保持单视觉行，否则行列几何会错位。 */
+        bool IsGridLine(int l) const {
+            for (const RichTableGrid& g : grids_) {
+                if (l >= g.firstLine && l < g.firstLine + g.rowCount) return true;
+            }
+            return false;
+        }
         IDWriteTextLayout* BuildLine(int l) {
             LineEntry& e = lineCache_[l];
             if (e.layout) return e.layout.Get();
@@ -8448,7 +8622,8 @@ namespace ZufyUI {
             IDWriteTextFormat* fmt = FontManager::Instance().GetFormat(baseFont_);
             if (!f || !fmt) return nullptr;
             std::wstring t = LineText(l);
-            float maxW = (wrapMode_ == WrapMode::WidgetWidth) ? max(8.0f, wrapWidth_) : 1.0e6f;
+            const bool noWrapLine = (wrapMode_ != WrapMode::WidgetWidth) || IsGridLine(l);
+            float maxW = noWrapLine ? 1.0e6f : max(8.0f, wrapWidth_);
             ComPtr<IDWriteTextLayout> lay;
             if (FAILED(f->CreateTextLayout(t.c_str(), (UINT32)t.size(), fmt, maxW, 1.0e6f, &lay)) || !lay) return nullptr;
             // 关键：FontManager 的 format 是 PARAGRAPH_ALIGNMENT_CENTER（为单行控件垂直居中而设）。
@@ -8457,14 +8632,14 @@ namespace ZufyUI {
             lay->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             lay->SetIncrementalTabStop(max(4.0f, tabSize_ * SpaceW()));   // 制表位 = tabSize 个空格宽（默认 DWrite 制表位偏宽）
             lay->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, LineH(), LineH() * 0.8f);   // 统一行高（否则含中日韩的那行会更高）
-            lay->SetWordWrapping((wrapMode_ == WrapMode::WidgetWidth) ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
+            lay->SetWordWrapping(noWrapLine ? DWRITE_WORD_WRAPPING_NO_WRAP : DWRITE_WORD_WRAPPING_WRAP);
             DWRITE_TRIMMING tr = { DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0 };
             lay->SetTrimming(&tr, nullptr);
             std::vector<TextRun> runs;
             if ((int)rich_.size() > l && !rich_[l].empty()) runs = rich_[l];
             else { TextRun r; r.text = t; r.font = baseFont_; r.color = textColor_; runs.push_back(r); }
             float lh = LineH();
-            int off = 0; e.runOff.clear(); e.runColors.clear(); e.runOff.push_back(0);
+            int off = 0; e.runOff.clear(); e.runColors.clear(); e.hasRunBg = false; e.runOff.push_back(0);
             for (auto& r : runs) {
                 DWRITE_TEXT_RANGE range{ (UINT32)off, (UINT32)r.text.size() };
                 FontSpec fs = r.font; if (fs.familyName.empty()) fs = baseFont_;
@@ -8472,6 +8647,7 @@ namespace ZufyUI {
                 lay->SetFontWeight(fs.weight, range);
                 lay->SetFontStyle(fs.style, range);
                 lay->SetUnderline(r.underline, range);
+                if (r.background.a > 0) e.hasRunBg = true;
                 if (!fs.familyName.empty() && fs.familyName != baseFont_.familyName) lay->SetFontFamilyName(fs.familyName.c_str(), range);
                 e.runColors.push_back(Argba(r.color));
                 lh = max(lh, FontLineH(fs));   // 行高按该行最大字号取
@@ -8679,6 +8855,8 @@ namespace ZufyUI {
         std::wstring text_, placeholder_;
         std::vector<int> lineOffsets_;
         std::vector<std::vector<TextRun>> rich_;
+        std::vector<RichLineBand> bands_;
+        std::vector<RichTableGrid> grids_;
         std::vector<LineEntry> lineCache_;
         std::vector<float> lineY_, lineH_;
         float contentH_ = 0, contentW_ = 0, wrapWidth_ = 0, emptyH_ = 0, spaceW_ = 0;

@@ -53,18 +53,19 @@ namespace easypad
     ViewModeToggle::ViewModeToggle()
         : CaptionButton(CaptionButton::Kind::Pin)
     {
-        SetButtonWidth(96.0f);
-        SetAccessibleName(L"编辑预览切换");
+        SetButtonWidth(168.0f);
+        SetAccessibleName(L"编辑分屏预览切换");
         RefreshToolTip();
     }
 
-    void ViewModeToggle::SetPreviewMode(bool preview)
+    void ViewModeToggle::SetMode(int mode)
     {
-        if (preview_ == preview)
+        mode = std::clamp(mode, 0, 2);
+        if (mode_ == mode)
         {
             return;
         }
-        preview_ = preview;
+        mode_ = mode;
         RefreshToolTip();
         RequestRepaint();
     }
@@ -92,15 +93,40 @@ namespace easypad
         {
             SetToolTip(L"当前文档不支持预览");
         }
-        else if (preview_)
+        else if (mode_ == 2)
         {
-            SetToolTip(L"预览状态，点击切换到编辑状态");
+            SetToolTip(L"当前为预览视图；点击“编辑”仅显示编辑区，点击“分屏”恢复左右分栏");
+        }
+        else if (mode_ == 1)
+        {
+            SetToolTip(L"当前为分屏视图：左侧编辑、右侧预览；也可切换为单栏编辑或单栏预览");
         }
         else
         {
-            SetToolTip(L"编辑状态，点击切换到预览状态");
+            SetToolTip(L"当前为编辑视图；点击“分屏”显示左右分栏，点击“预览”仅显示预览区");
         }
         SetAccessibleDescription(GetToolTip());
+    }
+
+    int ViewModeToggle::SegmentFromX(float x) const
+    {
+        const ZufyUI::Rect rect = GetArrangedRect();
+        if (rect.width <= 4.0f)
+        {
+            return mode_;
+        }
+        const float pillWidth = std::min(168.0f, rect.width - 4.0f);
+        const float pillLeft = rect.x + (rect.width - pillWidth) * 0.5f;
+        const float innerPadding = 2.0f;
+        const float segmentWidth = (pillWidth - innerPadding * 2.0f) / 3.0f;
+        for (int i = 0; i < 3; ++i)
+        {
+            if (x < pillLeft + innerPadding + segmentWidth * static_cast<float>(i + 1))
+            {
+                return i;
+            }
+        }
+        return 2;
     }
 
     void ViewModeToggle::UpdateAnimation(float deltaTime)
@@ -108,7 +134,7 @@ namespace easypad
         bool changed = false;
         changed |= Approach(hoverProgress_, (hovered_ && available_) ? 1.0f : 0.0f, 20.0f, deltaTime);
         changed |= Approach(pressProgress_, (pressed_ && available_) ? 1.0f : 0.0f, 28.0f, deltaTime);
-        changed |= Approach(thumbProgress_, preview_ ? 1.0f : 0.0f, 15.0f, deltaTime);
+        changed |= Approach(thumbProgress_, static_cast<float>(mode_) * 0.5f, 15.0f, deltaTime);
         if (changed)
         {
             RequestRepaint();
@@ -119,7 +145,7 @@ namespace easypad
     {
         const float hoverTarget = (hovered_ && available_) ? 1.0f : 0.0f;
         const float pressTarget = (pressed_ && available_) ? 1.0f : 0.0f;
-        const float thumbTarget = preview_ ? 1.0f : 0.0f;
+        const float thumbTarget = static_cast<float>(mode_) * 0.5f;
         return std::fabs(hoverProgress_ - hoverTarget) > 0.001f
             || std::fabs(pressProgress_ - pressTarget) > 0.001f
             || std::fabs(thumbProgress_ - thumbTarget) > 0.001f;
@@ -145,7 +171,7 @@ namespace easypad
         const ZufyUI::Color hoverSurface = theme.Get(ZufyUI::ThemeRole::ControlHover);
         const ZufyUI::Color textOnAccent = ZufyUI::Color::FromArgb(255, 255, 255, 255);
 
-        const float pillWidth = std::min(108.0f, rect.width - 4.0f);
+        const float pillWidth = std::min(168.0f, rect.width - 4.0f);
         const float pillHeight = 28.0f;
         const float pillLeft = rect.x + (rect.width - pillWidth) * 0.5f;
         const float pillTop = rect.y + (rect.height - pillHeight) * 0.5f;
@@ -163,11 +189,12 @@ namespace easypad
         FillRoundedRect(renderTarget, pill, pillHeight * 0.5f, background, backgroundBrush_);
 
         const float innerPadding = 2.0f;
-        const float segmentWidth = (pillWidth - innerPadding * 2.0f) * 0.5f;
+        const float segmentWidth = (pillWidth - innerPadding * 2.0f) / 3.0f;
+        const float thumbOffset = segmentWidth * thumbProgress_ * 2.0f;
         const D2D1_RECT_F thumb = D2D1::RectF(
-            pillLeft + innerPadding + segmentWidth * thumbProgress_,
+            pillLeft + innerPadding + thumbOffset,
             pillTop + innerPadding,
-            pillLeft + innerPadding + segmentWidth * (thumbProgress_ + 1.0f),
+            pillLeft + innerPadding + thumbOffset + segmentWidth,
             pillTop + pillHeight - innerPadding);
 
         ZufyUI::Color thumbColor = accent;
@@ -191,43 +218,39 @@ namespace easypad
             return;
         }
 
-        ZufyUI::Color editColor = ZufyUI::Color::Lerp(secondary, textOnAccent, 1.0f - thumbProgress_);
-        ZufyUI::Color previewColor = ZufyUI::Color::Lerp(secondary, textOnAccent, thumbProgress_);
+        auto segmentColor = [this, secondary, textOnAccent](int index)
+        {
+            const float distance = std::fabs(thumbProgress_ * 2.0f - static_cast<float>(index));
+            const float weight = std::clamp(1.0f - distance, 0.0f, 1.0f);
+            return ZufyUI::Color::Lerp(secondary, textOnAccent, weight);
+        };
+        const wchar_t* labels[3] = { L"编辑", L"分屏", L"预览" };
+        ZufyUI::Color colors[3] = { segmentColor(0), segmentColor(1), segmentColor(2) };
         if (!available_)
         {
-            editColor.a = 0.42f;
-            previewColor.a = 0.42f;
+            for (ZufyUI::Color& color : colors)
+            {
+                color.a = 0.42f;
+            }
         }
-
-        auto editLayout = ZufyUI::FontManager::Instance().GetStyledLayout(
-            L"编辑", format, segmentWidth, pillHeight, true, 1, 1, 0.0f, 0);
-        auto previewLayout = ZufyUI::FontManager::Instance().GetStyledLayout(
-            L"预览", format, segmentWidth, pillHeight, true, 1, 1, 0.0f, 0);
 
         if (!textBrush_)
         {
-            renderTarget->CreateSolidColorBrush(editColor.ToD2D(), textBrush_.GetAddressOf());
+            renderTarget->CreateSolidColorBrush(colors[0].ToD2D(), textBrush_.GetAddressOf());
         }
-        else
+        for (int i = 0; i < 3; ++i)
         {
-            textBrush_->SetColor(editColor.ToD2D());
-        }
-        if (textBrush_ && editLayout)
-        {
+            auto layout = ZufyUI::FontManager::Instance().GetStyledLayout(
+                labels[i], format, segmentWidth, pillHeight, true, 1, 1, 0.0f, 0);
+            if (!textBrush_ || !layout)
+            {
+                continue;
+            }
+            textBrush_->SetColor(colors[i].ToD2D());
             renderTarget->DrawTextLayout(
-                D2D1::Point2F(pillLeft + innerPadding, pillTop + kTextOffsetY),
-                editLayout.Get(), textBrush_.Get());
-        }
-
-        if (textBrush_)
-        {
-            textBrush_->SetColor(previewColor.ToD2D());
-        }
-        if (textBrush_ && previewLayout)
-        {
-            renderTarget->DrawTextLayout(
-                D2D1::Point2F(pillLeft + innerPadding + segmentWidth, pillTop + kTextOffsetY),
-                previewLayout.Get(), textBrush_.Get());
+                D2D1::Point2F(pillLeft + innerPadding + segmentWidth * static_cast<float>(i),
+                    pillTop + kTextOffsetY),
+                layout.Get(), textBrush_.Get());
         }
     }
 
@@ -258,13 +281,14 @@ namespace easypad
         RequestRepaint();
     }
 
-    void ViewModeToggle::OnMouseDown(float, float)
+    void ViewModeToggle::OnMouseDown(float x, float)
     {
         if (!available_)
         {
             return;
         }
         pressed_ = true;
+        pressMode_ = SegmentFromX(x);
         RequestRepaint();
     }
 
@@ -278,6 +302,7 @@ namespace easypad
         RequestRepaint();
         if (available_)
         {
+            ModeSelected.Fire(pressMode_);
             Clicked.Fire();
         }
     }
