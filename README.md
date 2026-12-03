@@ -4,7 +4,7 @@
 
 界面使用 Direct2D / DirectComposition 绘制，编辑核心由 Scintilla 5 + Lexilla 提供；核心业务逻辑与 UI 解耦为独立的 `easypad_core` 静态库，可单独构建和测试。
 
-当前版本：**1.0.1**
+当前版本：**1.0.2**
 
 ---
 
@@ -110,12 +110,16 @@ cd EasyPad
 
 # 构建 Debug 版本
 .\tools\build.ps1 -Configuration Debug
+
+# 构建并打包 Release 到 build\release（exe + README + CHANGELOG + LICENSE）
+.\tools\build.ps1 -Release
 ```
 
 构建脚本会自动完成 CMake 配置、Ninja 构建与 CTest 测试。输出路径：
 
 ```text
 build/msvc/src/app/EasyPad.exe
+build/release/                 # 仅传入 -Release 时生成，包含 EasyPad.exe、README.md、CHANGELOG.md、LICENSE
 ```
 
 项目不提供安装程序，构建产物即为可直接运行的绿色版可执行文件；使用静态 CRT，无需额外安装 VC++ 运行库。
@@ -588,6 +592,7 @@ const std::size_t words = easypad::text::countWords(text);
 | `-Configuration <Debug/Release>` | 构建配置，默认 `Release` |
 | `-Clean` | 删除 `build/msvc` 后重新配置 |
 | `-SkipTests` | 跳过测试构建与执行 |
+| `-Release` | 以 Release 配置构建成功后打包到 `build/release`（exe + README + CHANGELOG + LICENSE） |
 
 ### 5.4 配置文件说明
 

@@ -1,12 +1,18 @@
 param(
     [string]$Configuration = "Release",
     [switch]$Clean,
-    [switch]$SkipTests
+    [switch]$SkipTests,
+    [switch]$Release
 )
+
+if ($Release -and $Configuration -ne "Release") {
+    throw "-Release requires -Configuration Release (got '$Configuration')."
+}
 
 $ErrorActionPreference = "Continue"
 $root = Split-Path -Parent $PSScriptRoot
 $buildDir = Join-Path $root "build\msvc"
+$releaseDir = Join-Path $root "build\release"
 
 $cmake = (Get-Command cmake -ErrorAction SilentlyContinue).Source
 if (-not $cmake) {
@@ -121,3 +127,47 @@ if (-not $SkipTests) {
 
 $exe = Join-Path $buildDir "src\app\EasyPad.exe"
 Write-Host "Done: $exe" -ForegroundColor Green
+
+# -Release：构建成功后把 exe 与项目文档打包到 build\release
+if ($Release) {
+    $releaseFiles = @(
+        @{ Source = $exe;                       Name = "EasyPad.exe" },
+        @{ Source = (Join-Path $root "README.md");    Name = "README.md" },
+        @{ Source = (Join-Path $root "CHANGELOG.md"); Name = "CHANGELOG.md" },
+        @{ Source = (Join-Path $root "LICENSE");      Name = "LICENSE" }
+    )
+
+    # 复制前先校验全部源文件，避免生成不完整的 release 目录
+    foreach ($item in $releaseFiles) {
+        if (-not (Test-Path -LiteralPath $item.Source -PathType Leaf)) {
+            throw "Release source missing: $($item.Source)"
+        }
+    }
+
+    New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
+    foreach ($item in $releaseFiles) {
+        $target = Join-Path $releaseDir $item.Name
+        $sourceHash = (Get-FileHash -LiteralPath $item.Source -Algorithm SHA256).Hash
+        # 内容相同则跳过复制：release 目录中的 exe 可能正被运行，避免无谓占用冲突
+        if (Test-Path -LiteralPath $target -PathType Leaf) {
+            $targetHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
+            if ($sourceHash -eq $targetHash) { continue }
+        }
+        Copy-Item -LiteralPath $item.Source -Destination $target -Force -ErrorAction Stop
+    }
+
+    # 复制后按哈希核对目标文件，确保 release 目录内容完整且与源文件一致
+    foreach ($item in $releaseFiles) {
+        $target = Join-Path $releaseDir $item.Name
+        if (-not (Test-Path -LiteralPath $target -PathType Leaf)) {
+            throw "Release file missing after copy: $target"
+        }
+        $sourceHash = (Get-FileHash -LiteralPath $item.Source -Algorithm SHA256).Hash
+        $targetHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
+        if ($sourceHash -ne $targetHash) {
+            throw "Release file content mismatch: $target"
+        }
+    }
+
+    Write-Host "Packaged release: $releaseDir" -ForegroundColor Green
+}
