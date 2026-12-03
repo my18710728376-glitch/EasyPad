@@ -7754,6 +7754,7 @@ namespace ZufyUI {
         int headerRows = 0;                       // 表头行数
         int prefixChars = 0;                      // 行首前缀字符数（引用等），网格从其右侧开始
         std::vector<int> columnCells;             // 列边界的显示单元偏移，大小 = 列数 + 1
+        std::vector<int> rowCellChars;            // 逐行列边界的字符索引，rowCount * (列数 + 1)
         std::vector<unsigned char> horizontal;    // (rowCount + 1) * 列数
         std::vector<unsigned char> vertical;      // rowCount * (列数 + 1)
         Color lineColor = Color::FromArgb(255, 220, 220, 220);
@@ -8111,7 +8112,8 @@ namespace ZufyUI {
                     if ((int)g.horizontal.size() < (g.rowCount + 1) * columns) continue;
                     if ((int)g.vertical.size() < g.rowCount * (columns + 1)) continue;
 
-                    // 表格使用等宽字体：按空格单元宽度换算列边界，保证各行列严格对齐
+                    // 列边界以空格宽度为单位换算成像素，保证各行列严格对齐。
+                    // GetMetrics().width 会剔除尾随空白，纯空格串量不出宽度，因此改用命中测试取单格前进宽度。
                     FontSpec cellFont = baseFont_;
                     if ((int)rich_.size() > first && !rich_[first].empty()) {
                         cellFont = rich_[first][0].font;
@@ -8120,37 +8122,31 @@ namespace ZufyUI {
                     float cellW = 0.0f;
                     if (IDWriteFactory* dw = FontManager::Instance().GetFactory()) {
                         if (IDWriteTextFormat* fmt = FontManager::Instance().GetFormat(cellFont)) {
-                            static const wchar_t kSpaces[] = L"                ";
+                            static const wchar_t kSpaces[] = L"    ";
                             ComPtr<IDWriteTextLayout> measure;
-                            if (SUCCEEDED(dw->CreateTextLayout(kSpaces, 16, fmt, 1.0e6f, 1.0e6f, &measure)) && measure) {
-                                DWRITE_TEXT_METRICS m{};
-                                measure->GetMetrics(&m);
-                                if (m.width > 0.0f) cellW = m.width / 16.0f;
+                            if (SUCCEEDED(dw->CreateTextLayout(kSpaces, 4, fmt, 1.0e6f, 1.0e6f, &measure)) && measure) {
+                                float sx = 0.0f, sy = 0.0f; DWRITE_HIT_TEST_METRICS shm{};
+                                if (SUCCEEDED(measure->HitTestTextPosition(1, false, &sx, &sy, &shm)) && sx > 0.0f) {
+                                    cellW = sx;
+                                }
                             }
                         }
                     }
                     if (cellW <= 0.0f) cellW = SpaceW();
 
-                    // 引用等行首前缀之后的网格起点
-                    float startX = originX;
-                    if (g.prefixChars > 0) {
-                        if (IDWriteTextLayout* lay = BuildLine(first)) {
-                            const int len = LineLen(first);
-                            const int idx = Clamp(g.prefixChars, 0, len);
-                            float px = 0.0f, py = 0.0f; DWRITE_HIT_TEST_METRICS hm{};
-                            const bool ok = idx < len
-                                ? SUCCEEDED(lay->HitTestTextPosition((UINT32)idx, false, &px, &py, &hm))
-                                : (len > 0 && SUCCEEDED(lay->HitTestTextPosition((UINT32)(len - 1), true, &px, &py, &hm)));
-                            if (ok) startX = originX + px;
-                        }
-                    }
-                    auto cellX = [&](int cell) { return startX + cellW * (float)cell; };
+                    // 列边界统一按整表的格坐标换算（columnCells 是全局列边界，单位=半角格），
+                    // 与每行文字长度无关。逐行用 HitTest 会因 CJK 字宽与空格宽度不完全成整数比，
+                    // 让同一列在不同行的位置出现几个像素的漂移，导致竖线/表头与数据行错开。
+                    auto boundaryX = [&](int /*line*/, int cell) -> float {
+                        const int cellIndex = g.columnCells[(size_t)Clamp(cell, 0, columns)];
+                        return originX + cellW * (float)(g.prefixChars + cellIndex);
+                    };
 
                     // 表头底色（铺满整行，包括单元格内边距）
                     if (g.headerFill.a > 0 && g.headerRows > 0) {
                         const int rows = min(g.headerRows, g.rowCount);
-                        const float x0 = cellX(g.columnCells.front());
-                        const float x1 = cellX(g.columnCells.back());
+                        const float x0 = boundaryX(first, 0);
+                        const float x1 = boundaryX(first, columns);
                         const float y0 = originY + lineY_[first];
                         const float y1 = originY + lineY_[first + rows];
                         ID2D1SolidColorBrush* br = BrushFor(rt, Argba(g.headerFill));
@@ -8159,23 +8155,24 @@ namespace ZufyUI {
                     if (g.lineColor.a <= 0) continue;
                     ID2D1SolidColorBrush* br = BrushFor(rt, Argba(g.lineColor));
                     if (!br) continue;
-                    // 横线：逐列分段绘制，相邻段共用端点 → 整行连续
+                    // 横线：以相邻行的字符边界定位，逐列分段绘制 → 整行连续
                     for (int r = 0; r <= g.rowCount; ++r) {
+                        const int refLine = r < g.rowCount ? first + r : last;
                         const float y = floorf(originY + lineY_[first + r]) + 0.5f;
                         for (int c = 0; c < columns; ++c) {
                             if (!g.horizontal[(size_t)r * columns + c]) continue;
-                            const float x0 = floorf(cellX(g.columnCells[(size_t)c])) + 0.5f;
-                            const float x1 = floorf(cellX(g.columnCells[(size_t)c + 1])) + 0.5f;
+                            const float x0 = floorf(boundaryX(refLine, c)) + 0.5f;
+                            const float x1 = floorf(boundaryX(refLine, c + 1)) + 0.5f;
                             if (x1 > x0) rt->DrawLine(D2D1::Point2F(x0, y), D2D1::Point2F(x1, y), br, g.lineWidth);
                         }
                     }
-                    // 竖线：逐行分段绘制，上下行首尾相接 → 整列贯通
+                    // 竖线：逐行分段绘制，每段与所在行的字符边界对齐 → 整列贯通
                     for (int r = 0; r < g.rowCount; ++r) {
                         const float y0 = originY + lineY_[first + r];
                         const float y1 = originY + lineY_[first + r + 1];
                         for (int j = 0; j <= columns; ++j) {
                             if (!g.vertical[(size_t)r * (columns + 1) + j]) continue;
-                            const float x = floorf(cellX(g.columnCells[(size_t)j])) + 0.5f;
+                            const float x = floorf(boundaryX(first + r, j)) + 0.5f;
                             rt->DrawLine(D2D1::Point2F(x, y0), D2D1::Point2F(x, y1), br, g.lineWidth);
                         }
                     }

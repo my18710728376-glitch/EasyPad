@@ -74,7 +74,16 @@ namespace easypad
             bool header = false;
         };
 
-        /** @brief 按终端显示宽度计算文本占位（CJK 与全角字符按 2 列计）。 */
+        /** @brief 表格排版精度：1 格 = 1 个半角字符宽，内部以 1/5 格为单位。 */
+        constexpr int kTableCellUnits = 5;
+        /** @brief 单元格左右各 2 格内边距，换算成内部单位。 */
+        constexpr int kTableCellPad = 2 * kTableCellUnits;
+
+        /**
+         * @brief 表格文本占用的排版宽度（单位 1/5 格；CJK/全角约 1.8 格，其余 1 格）。
+         * @details 等宽字体下 1 格就是 1 个半角字符宽，用 1/5 格描述 CJK 才不会让
+         *          中文行的格宽与英文行相差半个字符，从而保证各行网格线基本重合。
+         */
         std::size_t displayWidth(const std::wstring& text)
         {
             std::size_t width = 0;
@@ -82,7 +91,7 @@ namespace easypad
             {
                 if (ch == L'\t')
                 {
-                    width += 4;
+                    width += 4 * kTableCellUnits;
                     continue;
                 }
                 const std::uint32_t code = static_cast<std::uint32_t>(ch);
@@ -93,7 +102,9 @@ namespace easypad
                     || (code >= 0xFE30 && code <= 0xFE4F)
                     || (code >= 0xFF00 && code <= 0xFF60)
                     || (code >= 0xFFE0 && code <= 0xFFE6);
-                width += wide ? 2 : 1;
+                // 中文/全角按 2 格计算：与等宽字体中实际占位一致，
+                // 否则每行中文数量不同会累积零点几格的误差，导致列边界逐行错开。
+                width += wide ? 2 * kTableCellUnits : kTableCellUnits;
             }
             return width;
         }
@@ -1413,7 +1424,8 @@ namespace easypad
                     }
                 }
 
-                std::vector<int> widths(static_cast<std::size_t>(columns), 3);
+                // 列宽以 1/5 格为单位，最小 3 格，保证空格子也有可见宽度
+                std::vector<int> widths(static_cast<std::size_t>(columns), 3 * kTableCellUnits);
                 auto contentWidth = [](const TableCell* cell)
                 {
                     int width = 0;
@@ -1421,6 +1433,7 @@ namespace easypad
                     {
                         for (const PreviewRun& run : cell->runs)
                         {
+                            // displayWidth 已以 1/kTableCellUnits 格为单位返回
                             width += static_cast<int>(displayWidth(run.text));
                         }
                     }
@@ -1437,12 +1450,14 @@ namespace easypad
                     }
                 }
 
+                // 合并单元格横跨的列宽之和：相邻列之间无分隔字符，直接累加即可
                 auto spanWidth = [&widths](int column, int hspan)
                 {
-                    int total = hspan - 1;
+                    int total = 0;
                     for (int k = column; k < column + hspan; ++k)
                     {
-                        total += widths[static_cast<std::size_t>(k)] + 2;
+                        // 每个单元格左右各保留 2 格内边距
+                        total += widths[static_cast<std::size_t>(k)] + 2 * kTableCellPad;
                     }
                     return total;
                 };
@@ -1457,7 +1472,9 @@ namespace easypad
                             continue;
                         }
                         const int needed = contentWidth(anchor.cell);
-                        const int available = spanWidth(anchor.column, anchor.hspan) - 2;
+                        // 可用内容宽度 = 合并单元格宽度扣除左右各 2 格的内边距
+                        const int available = spanWidth(anchor.column, anchor.hspan)
+                            - 2 * kTableCellPad;
                         if (needed <= available)
                         {
                             continue;
@@ -1478,13 +1495,23 @@ namespace easypad
                     }
                 }
 
-                // 列边界以显示单元描述（CJK 占 2 格）：单元格 = " " + 内容 + " "，宽度 widths[c] + 2。
+                // 归一化列宽：把每列补成整格（kTableCellUnits 的倍数）后再补内边距，
+                // 保证同一列在任意行都占用完全相同的格数，避免小数残差逐列累积导致错位。
+                for (int c = 0; c < columns; ++c)
+                {
+                    const int cellUnits = widths[static_cast<std::size_t>(c)] + 2 * kTableCellPad;
+                    const int rounded = ((cellUnits + kTableCellUnits - 1) / kTableCellUnits)
+                        * kTableCellUnits;
+                    widths[static_cast<std::size_t>(c)] = rounded - 2 * kTableCellPad;
+                }
+
+                // 列边界（等宽单元的兜底估算）：单元格 = "  " + 内容 + "  "
                 const int prefixChars = quoteDepth_ > 0 ? static_cast<int>(quotePrefix().size()) : 0;
                 std::vector<int> columnCells(static_cast<std::size_t>(columns) + 1, 0);
                 for (int c = 0; c < columns; ++c)
                 {
                     columnCells[static_cast<std::size_t>(c) + 1] = columnCells[static_cast<std::size_t>(c)]
-                        + widths[static_cast<std::size_t>(c)] + 2;
+                        + (widths[static_cast<std::size_t>(c)] + 2 * kTableCellPad) / kTableCellUnits;
                 }
 
                 // 边框可见性：合并单元格内部不画线，其余位置保证线段连续贯通。
@@ -1518,6 +1545,12 @@ namespace easypad
                     ++headerRows;
                 }
 
+                // 逐行记录每列边界的字符索引：各行按格数用空格补齐，字符数却各不相同，
+                // 界面必须按本行的索引定位线条，单元格内容才不会串到相邻列。
+                std::vector<int> rowCellChars;
+                rowCellChars.reserve(static_cast<std::size_t>(rowCount)
+                    * static_cast<std::size_t>(columns + 1));
+
                 auto appendRow = [&](int r)
                 {
                     const TableRow& row = tableRows_[static_cast<std::size_t>(r)];
@@ -1529,82 +1562,100 @@ namespace easypad
                     }
 
                     const PreviewInlineStyle padStyle;
+                    int charCursor = 0;
+                    rowCellChars.push_back(charCursor);
 
                     for (int column = 0; column < columns;)
                     {
                         const int id = owner[static_cast<std::size_t>(r)][static_cast<std::size_t>(column)];
+                        int hspan = 1;
                         if (id < 0)
                         {
-                            line.runs.push_back({ L" ", padStyle });
-                            line.runs.push_back({ spaces(static_cast<std::size_t>(
-                                widths[static_cast<std::size_t>(column)])), padStyle });
-                            line.runs.push_back({ L" ", padStyle });
+                            // 被纵向合并覆盖的占位单元格：只补空格
+                            const int emptyCells = widths[static_cast<std::size_t>(column)]
+                                / kTableCellUnits;
+                            line.runs.push_back({ spaces(2), padStyle });
+                            line.runs.push_back({ spaces(static_cast<std::size_t>(emptyCells)),
+                                padStyle });
+                            line.runs.push_back({ spaces(2), padStyle });
+                            charCursor += emptyCells + 4;
                             ++column;
-                            continue;
-                        }
-
-                        const Anchor& anchor = anchors[static_cast<std::size_t>(id)];
-                        const int hspan = anchor.hspan;
-                        const int interior = spanWidth(column, hspan) - 2;
-                        if (anchor.row != r)
-                        {
-                            // 纵向合并的延续行：内容区留白
-                            line.runs.push_back({ L" " + spaces(static_cast<std::size_t>(interior))
-                                + L" ", padStyle });
                         }
                         else
                         {
-                            std::vector<PreviewRun> content;
-                            int used = 0;
-                            if (anchor.cell != nullptr)
+                            const Anchor& anchor = anchors[static_cast<std::size_t>(id)];
+                            hspan = anchor.hspan;
+                            const int interior = spanWidth(column, hspan) - 2 * kTableCellPad;
+                            if (anchor.row != r)
                             {
-                                for (const PreviewRun& run : anchor.cell->runs)
+                                // 纵向合并的延续行：内容区留白
+                                const int blank = (interior + 2 * kTableCellPad) / kTableCellUnits;
+                                line.runs.push_back({ spaces(static_cast<std::size_t>(blank)),
+                                    padStyle });
+                                charCursor += blank;
+                            }
+                            else
+                            {
+                                std::vector<PreviewRun> content;
+                                int used = 0;
+                                int contentChars = 0;
+                                if (anchor.cell != nullptr)
                                 {
-                                    if (run.text.empty())
+                                    for (const PreviewRun& run : anchor.cell->runs)
                                     {
-                                        continue;
+                                        if (run.text.empty())
+                                        {
+                                            continue;
+                                        }
+                                        used += static_cast<int>(displayWidth(run.text));
+                                        contentChars += static_cast<int>(run.text.size());
+                                        content.push_back(run);
                                     }
-                                    used += static_cast<int>(displayWidth(run.text));
-                                    content.push_back(run);
                                 }
-                            }
 
-                            const int padding = std::max(0, interior - used);
-                            const MD_ALIGN align = anchor.cell != nullptr
-                                ? anchor.cell->align
-                                : MD_ALIGN_DEFAULT;
-                            int leftPad = 0;
-                            int rightPad = padding;
-                            if (align == MD_ALIGN_CENTER)
-                            {
-                                leftPad = padding / 2;
-                                rightPad = padding - leftPad;
-                            }
-                            else if (align == MD_ALIGN_RIGHT)
-                            {
-                                leftPad = padding;
-                                rightPad = 0;
-                            }
+                                // 默认左对齐（与标准 Markdown 一致）：同一列各行文字起点严格一致
+                                const int padCells = std::max(0, interior - used) / kTableCellUnits;
+                                const MD_ALIGN align = anchor.cell != nullptr
+                                    ? anchor.cell->align
+                                    : MD_ALIGN_DEFAULT;
+                                int leftPad = 0;
+                                int rightPad = padCells;
+                                if (align == MD_ALIGN_CENTER)
+                                {
+                                    leftPad = padCells / 2;
+                                    rightPad = padCells - leftPad;
+                                }
+                                else if (align == MD_ALIGN_RIGHT)
+                                {
+                                    leftPad = padCells;
+                                    rightPad = 0;
+                                }
 
-                            line.runs.push_back({ L" ", padStyle });
-                            if (leftPad > 0)
-                            {
-                                line.runs.push_back({ spaces(static_cast<std::size_t>(leftPad)),
-                                    padStyle });
+                                line.runs.push_back({ spaces(2), padStyle });
+                                if (leftPad > 0)
+                                {
+                                    line.runs.push_back({ spaces(static_cast<std::size_t>(leftPad)),
+                                        padStyle });
+                                }
+                                for (PreviewRun& run : content)
+                                {
+                                    line.runs.push_back(std::move(run));
+                                }
+                                if (rightPad > 0)
+                                {
+                                    line.runs.push_back({ spaces(static_cast<std::size_t>(rightPad)),
+                                        padStyle });
+                                }
+                                line.runs.push_back({ spaces(2), padStyle });
+                                charCursor += 2 + leftPad + contentChars + rightPad + 2;
                             }
-                            for (PreviewRun& run : content)
-                            {
-                                line.runs.push_back(std::move(run));
-                            }
-                            if (rightPad > 0)
-                            {
-                                line.runs.push_back({ spaces(static_cast<std::size_t>(rightPad)),
-                                    padStyle });
-                            }
-                            line.runs.push_back({ L" ", padStyle });
+                            column += hspan;
                         }
 
-                        column += hspan;
+                        for (int k = 0; k < hspan; ++k)
+                        {
+                            rowCellChars.push_back(charCursor);
+                        }
                     }
 
                     document_.lines.push_back(std::move(line));
@@ -1622,6 +1673,7 @@ namespace easypad
                 grid.columnCount = columns;
                 grid.prefixChars = prefixChars;
                 grid.columnCells = std::move(columnCells);
+                grid.rowCellChars = std::move(rowCellChars);
                 grid.horizontal = std::move(horizontal);
                 grid.vertical = std::move(vertical);
                 document_.tables.push_back(std::move(grid));

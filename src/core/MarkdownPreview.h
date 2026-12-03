@@ -74,6 +74,12 @@ namespace easypad
         int prefixChars = 0;
         /** @brief 列边界的显示单元偏移（CJK 占 2 格），大小 = columnCount + 1。 */
         std::vector<int> columnCells;
+        /**
+         * @brief 每行每列的起始字符索引，大小 = rowCount * (columnCount + 1)。
+         * @details 各行按自身内容补齐空格，列边界的字符位置逐行不同；界面据此把线条
+         *          画在真实排版位置上，保证单元格内容不会被相邻列吞并。
+         */
+        std::vector<int> rowCellChars;
         /** @brief 横线可见性，(rowCount + 1) * columnCount，按 row * columnCount + column 索引。 */
         std::vector<unsigned char> horizontal;
         /** @brief 竖线可见性，rowCount * (columnCount + 1)，按 row * (columnCount + 1) + boundary 索引。 */

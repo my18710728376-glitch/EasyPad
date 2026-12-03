@@ -1927,6 +1927,14 @@ namespace ZufyUI {
             if (asyncCellFlow_) asyncCellFlow_.Cancel();
             InvalidateCellPool();
             hiddenRows_.clear();
+            for (auto it = cellSel_.begin(); it != cellSel_.end();)
+            {
+                if (CellKeyRow(*it) >= rows) it = cellSel_.erase(it); else ++it;
+            }
+            for (auto it = checkedRows_.begin(); it != checkedRows_.end();)
+            {
+                if (*it >= rows) it = checkedRows_.erase(it); else ++it;
+            }
             if (selectedRow_ >= rows) selectedRow_ = -1;
             if (hoveredRow_ >= rows) hoveredRow_ = -1;
             disabledRows_.clear();
@@ -1956,6 +1964,12 @@ namespace ZufyUI {
             cellTips_.clear();
             hiddenColumns_.clear();
             columnAlign_.clear();
+            columnComparators_.clear();
+            if (sortColumn_ >= cols) sortColumn_ = -1;
+            for (auto it = cellSel_.begin(); it != cellSel_.end();)
+            {
+                if (CellKeyCol(*it) >= cols) it = cellSel_.erase(it); else ++it;
+            }
             UpdateScrollInfo();
             UpdateIndicatorTarget();
             InvalidateLayout();
@@ -2042,6 +2056,70 @@ namespace ZufyUI {
         }
 
         // ---------- 行列数量与增删 ----------
+        // 行的按项元数据（行高、禁用、颜色、提示、虚拟文本、异步缓存、选区）与列的按项元数据
+        // （隐藏、对齐、比较器、排序指示、颜色、提示、虚拟文本、异步缓存、选区）都以源行号/列号为键。
+        // 动态增删行/列时必须同步重映射，否则这些数据会“串”到相邻行列，表现为内容/样式错列。
+        template <typename T>
+        static void RemapCellKeys(std::unordered_map<long long, T>& map, bool byColumn, int at, bool removing)
+        {
+            std::unordered_map<long long, T> remapped;
+            remapped.reserve(map.size());
+            for (auto& kv : map)
+            {
+                int row = CellKeyRow(kv.first);
+                int col = CellKeyCol(kv.first);
+                int& target = byColumn ? col : row;
+                if (removing && target == at) continue;
+                if (target >= at) target += removing ? -1 : 1;
+                remapped.emplace(CellKey(row, col), std::move(kv.second));
+            }
+            map = std::move(remapped);
+        }
+
+        template <typename T>
+        static void RemapIndexMap(std::unordered_map<int, T>& map, int at, bool removing)
+        {
+            std::unordered_map<int, T> remapped;
+            remapped.reserve(map.size());
+            for (auto& kv : map)
+            {
+                int index = kv.first;
+                if (removing && index == at) continue;
+                if (index >= at) index += removing ? -1 : 1;
+                remapped.emplace(index, std::move(kv.second));
+            }
+            map = std::move(remapped);
+        }
+
+        static void RemapIndexSet(std::unordered_set<int>& set, int at, bool removing)
+        {
+            std::unordered_set<int> remapped;
+            remapped.reserve(set.size());
+            for (int index : set)
+            {
+                if (removing && index == at) continue;
+                if (index >= at) index += removing ? -1 : 1;
+                remapped.insert(index);
+            }
+            set = std::move(remapped);
+        }
+
+        static void RemapCellSet(std::unordered_set<long long>& set, bool byColumn, int at, bool removing)
+        {
+            std::unordered_set<long long> remapped;
+            remapped.reserve(set.size());
+            for (long long key : set)
+            {
+                int row = CellKeyRow(key);
+                int col = CellKeyCol(key);
+                int& target = byColumn ? col : row;
+                if (removing && target == at) continue;
+                if (target >= at) target += removing ? -1 : 1;
+                remapped.insert(CellKey(row, col));
+            }
+            set = std::move(remapped);
+        }
+
         int GetRowCount() const { return rowCount_; }
         int GetColumnCount() const { return colCount_; }
         void AppendRow() { InsertRow(rowCount_); }
@@ -2054,6 +2132,18 @@ namespace ZufyUI {
             if (index < 0 || index > rowCount_) index = rowCount_;
             cellText_.insert(cellText_.begin() + index, std::vector<std::wstring>((size_t)colCount_));
             RemapRichRowInsert(index);
+            RemapIndexMap(rowHeights_, index, false);
+            RemapIndexSet(disabledRows_, index, false);
+            RemapIndexSet(hiddenRows_, index, false);
+            RemapCellKeys(cellTextColors_, false, index, false);
+            RemapCellKeys(cellTips_, false, index, false);
+            RemapCellKeys(virtualCellText_, false, index, false);
+            RemapCellKeys(asyncCellCache_, false, index, false);
+            RemapCellSet(cellSel_, false, index, false);
+            if (hoveredRow_ >= index) hoveredRow_++;
+            if (lastClickRow_ >= index) lastClickRow_++;
+            if (lastContextRow_ >= index) lastContextRow_++;
+            InvalidateCellPool();
             rowCount_++;
             viewDirty_ = true;
             OnRowInserted(index);
@@ -2070,6 +2160,18 @@ namespace ZufyUI {
             if (index < 0 || index >= rowCount_) return;
             cellText_.erase(cellText_.begin() + index);
             RemapRichRowRemove(index);
+            RemapIndexMap(rowHeights_, index, true);
+            RemapIndexSet(disabledRows_, index, true);
+            RemapIndexSet(hiddenRows_, index, true);
+            RemapCellKeys(cellTextColors_, false, index, true);
+            RemapCellKeys(cellTips_, false, index, true);
+            RemapCellKeys(virtualCellText_, false, index, true);
+            RemapCellKeys(asyncCellCache_, false, index, true);
+            RemapCellSet(cellSel_, false, index, true);
+            if (hoveredRow_ == index) hoveredRow_ = -1; else if (hoveredRow_ > index) hoveredRow_--;
+            if (lastClickRow_ == index) lastClickRow_ = -1; else if (lastClickRow_ > index) lastClickRow_--;
+            if (lastContextRow_ == index) lastContextRow_ = -1; else if (lastContextRow_ > index) lastContextRow_--;
+            InvalidateCellPool();
             rowCount_--;
             viewDirty_ = true;
             OnRowRemoved(index);
@@ -2090,6 +2192,20 @@ namespace ZufyUI {
             columnWidths_.insert(columnWidths_.begin() + index, DefaultMinColumnWidth);
             for (auto& row : cellText_) row.insert(row.begin() + index, std::wstring());
             RemapRichColInsert(index);
+            RemapIndexSet(hiddenColumns_, index, false);
+            RemapIndexMap(columnAlign_, index, false);
+            RemapIndexMap(columnComparators_, index, false);
+            RemapCellKeys(cellTextColors_, true, index, false);
+            RemapCellKeys(cellTips_, true, index, false);
+            RemapCellKeys(virtualCellText_, true, index, false);
+            RemapCellKeys(asyncCellCache_, true, index, false);
+            RemapCellSet(cellSel_, true, index, false);
+            if (sortColumn_ >= index) sortColumn_++;
+            if (hoveredCol_ >= index) hoveredCol_++;
+            if (lastClickCol_ >= index) lastClickCol_++;
+            if (lastContextCol_ >= index) lastContextCol_++;
+            if (resizeColumnIndex_ >= index) resizeColumnIndex_++;
+            InvalidateCellPool();
             colCount_++;
             OnColumnInserted(index);
             if (selectedCol_ >= index) selectedCol_++;
@@ -2102,6 +2218,21 @@ namespace ZufyUI {
             if (index < (int)columnWidths_.size()) columnWidths_.erase(columnWidths_.begin() + index);
             for (auto& row : cellText_) if (index < (int)row.size()) row.erase(row.begin() + index);
             RemapRichColRemove(index);
+            RemapIndexSet(hiddenColumns_, index, true);
+            RemapIndexMap(columnAlign_, index, true);
+            RemapIndexMap(columnComparators_, index, true);
+            RemapCellKeys(cellTextColors_, true, index, true);
+            RemapCellKeys(cellTips_, true, index, true);
+            RemapCellKeys(virtualCellText_, true, index, true);
+            RemapCellKeys(asyncCellCache_, true, index, true);
+            RemapCellSet(cellSel_, true, index, true);
+            if (sortColumn_ == index) sortColumn_ = -1; else if (sortColumn_ > index) sortColumn_--;
+            if (hoveredCol_ == index) hoveredCol_ = -1; else if (hoveredCol_ > index) hoveredCol_--;
+            if (lastClickCol_ == index) lastClickCol_ = -1; else if (lastClickCol_ > index) lastClickCol_--;
+            if (lastContextCol_ == index) lastContextCol_ = -1; else if (lastContextCol_ > index) lastContextCol_--;
+            if (resizeColumnIndex_ == index) { resizeColumnIndex_ = -1; isResizingColumn_ = false; }
+            else if (resizeColumnIndex_ > index) resizeColumnIndex_--;
+            InvalidateCellPool();
             colCount_--;
             OnColumnRemoved(index);
             if (selectedCol_ == index) selectedCol_ = -1;

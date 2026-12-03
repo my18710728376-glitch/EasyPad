@@ -38,6 +38,76 @@ namespace easypad
         /** @brief 模态对话框关闭后把焦点交还编辑器。 */
         constexpr UINT kFocusEditorMessage = WM_APP + 101;
 
+        /** @brief 工具栏“插入表格”按钮使用的轻量表格图形（无文字）。 */
+        class TableInsertIcon : public ZufyUI::UIElement
+        {
+        public:
+            TableInsertIcon()
+            {
+                SetWidth(16.0f);
+                SetHeight(16.0f);
+            }
+
+            ZufyUI::Size MeasureOverride(const ZufyUI::Size&) override
+            {
+                return ZufyUI::Size(GetWidth() > 0.0f ? GetWidth() : 16.0f,
+                    GetHeight() > 0.0f ? GetHeight() : 16.0f);
+            }
+
+            void ArrangeOverride(const ZufyUI::Rect& finalRect) override
+            {
+                const float width = std::min(GetWidth() > 0.0f ? GetWidth() : 16.0f,
+                    finalRect.width);
+                const float height = std::min(GetHeight() > 0.0f ? GetHeight() : 16.0f,
+                    finalRect.height);
+                UIElement::ArrangeOverride(ZufyUI::Rect(
+                    finalRect.x + (finalRect.width - width) * 0.5f,
+                    finalRect.y + (finalRect.height - height) * 0.5f,
+                    width, height));
+            }
+
+            void Draw(ID2D1RenderTarget* renderTarget) override
+            {
+                if (!IsVisible() || renderTarget == nullptr)
+                {
+                    return;
+                }
+                const ZufyUI::Rect rect = GetArrangedRect();
+                if (rect.width <= 0.0f || rect.height <= 0.0f)
+                {
+                    return;
+                }
+
+                ZufyUI::Color color = ZufyUI::ThemeManager::AppTheme()
+                    .Get(ZufyUI::ThemeRole::TextSecondary);
+                if (!IsEffectivelyEnabled())
+                {
+                    color.a *= 0.4f;
+                }
+
+                Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
+                if (FAILED(renderTarget->CreateSolidColorBrush(color.ToD2D(), brush.GetAddressOf()))
+                    || !brush)
+                {
+                    return;
+                }
+
+                const float left = rect.x + 2.0f;
+                const float top = rect.y + 3.0f;
+                const float right = rect.x + rect.width - 2.0f;
+                const float bottom = rect.y + rect.height - 3.0f;
+                const float headerY = top + (bottom - top) * 0.36f;
+                const float columnX = left + (right - left) * 0.52f;
+
+                renderTarget->DrawRectangle(D2D1::RectF(left, top, right, bottom),
+                    brush.Get(), 1.0f);
+                renderTarget->DrawLine(D2D1::Point2F(left, headerY),
+                    D2D1::Point2F(right, headerY), brush.Get(), 1.0f);
+                renderTarget->DrawLine(D2D1::Point2F(columnX, top),
+                    D2D1::Point2F(columnX, bottom), brush.Get(), 1.0f);
+            }
+        };
+
         ZufyUI::FontSpec MakeFont(float size, bool bold = false, bool italic = false,
             fonts::Role role = fonts::Role::UI)
         {
@@ -977,42 +1047,6 @@ namespace easypad
 
         auto settingsMenu = std::make_shared<ZufyUI::Menu>();
         settingsMenu->AddItem(L"主题预览中心…", [this]() { OpenThemeCenter(); });
-        auto themeMenu = std::make_shared<ZufyUI::Menu>();
-        themeMenu_ = themeMenu;
-        {
-            const std::vector<ThemeConfig>& themes = themeSystem_.Themes();
-            for (int i = 0; i < static_cast<int>(themes.size()); ++i)
-            {
-                const std::string id = themes[i].id;
-                themeMenu->AddCheckItemImpl(Utf8ToWide(themes[i].name),
-                    themes[i].id == themeSystem_.ActiveId(),
-                    [this, id](bool on)
-                    {
-                        if (on)
-                        {
-                            ApplyThemeById(id, true);
-                        }
-                    },
-                    i, true);
-            }
-        }
-        ZufyUI::Menu* themeMenuRaw = themeMenu.get();
-        themeMenu->onOpening = [this, themeMenuRaw](ZufyUI::Menu&)
-        {
-            if (themeMenuRaw == nullptr)
-            {
-                return;
-            }
-            const int activeIndex = themeSystem_.IndexOf(themeSystem_.ActiveId());
-            for (const std::shared_ptr<ZufyUI::MenuItem>& item : themeMenuRaw->items)
-            {
-                if (item && item->radio)
-                {
-                    item->checked = item->id == activeIndex;
-                }
-            }
-        };
-        settingsMenu->AddSubmenu(L"主题", themeMenu);
         menuBar_->AddMenu(L"设置(S)", settingsMenu);
 
         auto helpMenu = std::make_shared<ZufyUI::Menu>();
@@ -1145,8 +1179,9 @@ namespace easypad
         codeButton_ = makeIconButton(iconCode, L"行内代码", L"行内代码（Ctrl+`）",
             [this]() { if (editor_) editor_->ToggleInlineWrap("`", "`"); });
 
-        insertTableButton_ = makeTextIconButton(L"表", L"插入表格", L"插入 Markdown 表格（Ctrl+T）",
-            [this]() { OpenInsertTableDialog(); });
+        insertTableButton_ = makeIconButton(ZufyUI::Icon::None, L"插入表格",
+            L"插入 Markdown 表格（Ctrl+T）", [this]() { OpenInsertTableDialog(); });
+        insertTableButton_->SetContent(std::make_shared<TableInsertIcon>());
         insertCodeBlockButton_ = makeTextIconButton(L"{}", L"插入代码块",
             L"插入 Markdown 代码块（Ctrl+Shift+C）",
             [this]() { OpenInsertCodeBlockDialog(); });
@@ -1241,6 +1276,7 @@ namespace easypad
         previewEdit_->SetFillWidth(true);
         previewEdit_->SetFillHeight(true);
         previewEdit_->SetVerticalStretchWeight(1.0f);
+        previewEdit_->Connect(previewEdit_->Clicked, [this](int pos) { OnPreviewClicked(pos); });
         previewCard_->SetContent(previewEdit_);
         workspace_->AddChild(previewCard_);
 
@@ -2186,10 +2222,16 @@ namespace easypad
 
         const bool wasDirty = document->dirty;
         document->dirty = true;
+        if (SupportsMarkdownEditing(document->language))
+        {
+            previewNeedsRefresh_ = true;
+        }
         if (editor_)
         {
             document->caret = editor_->GetCursorPosition();
-            editor_->ArmContentTimer(90);
+            // 纯文本在编辑态下稍长防抖，输入停顿后回到结构化渲染；Markdown 维持 90ms。
+            editor_->ArmContentTimer(
+                document->language == TextLanguage::PLAIN_TEXT && txtEditing_ ? 500 : 90);
         }
         if (!wasDirty)
         {
@@ -2209,6 +2251,29 @@ namespace easypad
         document->text = editor_->GetText();
         document->caret = editor_->GetCursorPosition();
         UpdateStatus();
+
+        // 纯文本点按编辑后：输入停顿即回到同一区域的结构化渲染（无分栏）。
+        if (document->language == TextLanguage::PLAIN_TEXT && txtEditing_)
+        {
+            txtEditing_ = false;
+            previewNeedsRefresh_ = true;
+            ApplyViewMode();
+            return;
+        }
+
+        // 分屏 / 仅预览模式下，左侧内容稳定后自动重建右侧，无需手动触发。
+        if (previewCard_ && previewCard_->IsVisible() && previewNeedsRefresh_)
+        {
+            try
+            {
+                BuildPreview(false);
+            }
+            catch (...)
+            {
+                // 解析或排版异常时保留上一次成功的预览，标记保持为真以便下次输入重试。
+                OutputDebugStringW(L"EasyPad: preview refresh failed, keeping last good frame.\n");
+            }
+        }
     }
 
     void App::OnValidationTimer()
@@ -2355,29 +2420,38 @@ namespace easypad
     {
         const TextDocument* document = ActiveDocument();
         const bool isMarkdown = document != nullptr && document->language == TextLanguage::MARKDOWN;
+        const bool isPlainText = document != nullptr && document->language == TextLanguage::PLAIN_TEXT;
         const int mode = isMarkdown ? document->viewMode : 0;
 
         // 0 = 仅编辑；1 = 左编辑 / 右预览；2 = 仅预览
+        // 纯文本：单栏显示渲染结果（表格/代码块），点按后在同一区域切换为源码编辑。
+        const bool showEditor = isPlainText ? txtEditing_ : (mode != 2);
+        const bool showPreview = isPlainText ? !txtEditing_ : (isMarkdown && mode != 0);
+
         if (editorPane_)
         {
-            editorPane_->SetVisible(mode != 2);
+            editorPane_->SetVisible(showEditor);
         }
         if (editor_ && editor_->GetView())
         {
-            editor_->GetView()->SetVisible(mode != 2);
+            editor_->GetView()->SetVisible(showEditor);
         }
         if (previewCard_)
         {
-            previewCard_->SetVisible(isMarkdown && mode != 0);
+            previewCard_->SetVisible(showPreview);
         }
 
-        if (isMarkdown && mode != 0)
+        if (showPreview && previewCard_ && previewCard_->IsVisible())
         {
-            if (previewEdit_)
+            if (previewEdit_ && !isPlainText)
             {
                 previewEdit_->SetScrollOffsetY(0.0f);
             }
             BuildPreview();
+            if (isPlainText && previewEdit_ && previewEdit_->GetWindow())
+            {
+                previewEdit_->GetWindow()->FocusElement(previewEdit_.get());
+            }
         }
 
         UpdateViewModeToggle();
@@ -2779,7 +2853,7 @@ namespace easypad
         }
     }
 
-    void App::BuildPreview()
+    void App::BuildPreview(bool syncFromEditor)
     {
         if (!previewEdit_ || !previewCard_ || !previewCard_->IsVisible())
         {
@@ -2791,7 +2865,7 @@ namespace easypad
         {
             return;
         }
-        if (editor_)
+        if (editor_ && syncFromEditor)
         {
             document->text = editor_->GetText();
         }
@@ -2807,6 +2881,9 @@ namespace easypad
 
         const ZufyUI::FontSpec bodyFont = MakeFont(14.5f, false, false, fonts::Role::UI);
         const ZufyUI::FontSpec monoFont = MakeFont(13.0f, false, false, fonts::Role::CODE);
+        // 表格用等宽字体：单元格按等宽单元补齐空格，列宽与字符位置一一对应，
+        // 换成比例字体后同一字符数的行宽会不同，网格线与文字就无法对齐。
+        const ZufyUI::FontSpec tableFont = MakeFont(14.0f, false, false, fonts::Role::CODE);
 
         // 纯文本同样识别并渲染表格与代码块，无需预览/编辑切换即可直接查看结构化效果。
         // 预览中的表格表头与代码块使用中性浅灰（而非主题强调蓝灰），与常见 Markdown 预览保持一致。
@@ -2875,10 +2952,11 @@ namespace easypad
                 lineColor = codeColor;
                 break;
             case PreviewLineStyle::TABLE:
-                lineFont = MakeFont(12.5f, false, false, fonts::Role::CODE);
+                lineFont = tableFont;
                 break;
             case PreviewLineStyle::TABLE_HEADER:
-                lineFont = MakeFont(12.5f, true, false, fonts::Role::CODE);
+                lineFont = tableFont;
+                lineBold = true;
                 break;
             case PreviewLineStyle::HORIZONTAL_RULE:
                 lineColor = secondaryColor;
@@ -2923,7 +3001,10 @@ namespace easypad
                 }
                 if (run.style.code)
                 {
-                    font = monoFont;
+                    // 表格行内代码保持表格字体，否则字号不同会破坏等宽对齐
+                    const bool tableLine = line.style == PreviewLineStyle::TABLE
+                        || line.style == PreviewLineStyle::TABLE_HEADER;
+                    font = tableLine ? lineFont : monoFont;
                     color = codeColor;
                 }
                 if (run.style.codeComment)
@@ -3160,6 +3241,7 @@ namespace easypad
             grid.headerRows = table.headerRows;
             grid.prefixChars = table.prefixChars;
             grid.columnCells = table.columnCells;
+            grid.rowCellChars = table.rowCellChars;
             grid.horizontal = table.horizontal;
             grid.vertical = table.vertical;
             grid.lineColor = previewLine;
@@ -3170,6 +3252,7 @@ namespace easypad
         previewEdit_->SetRichTableGrids(std::move(grids));
 
         previewEdit_->SetScrollOffsetY(previousOffset);
+        previewNeedsRefresh_ = false;
     }
 
     void App::ToggleWrap()
@@ -3731,14 +3814,6 @@ namespace easypad
     void App::ShowShortcuts()
     {
         ShowShortcutsDialog(window_);
-    }
-
-    void App::ShowSettingsMenu()
-    {
-        if (themeMenu_)
-        {
-            themeMenu_->ShowAtCursor();
-        }
     }
 
     void App::ShowFindReplace()

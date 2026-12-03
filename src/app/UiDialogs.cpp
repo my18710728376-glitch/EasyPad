@@ -9,6 +9,7 @@
 #include <memory>
 #include <utility>
 #include <vector>
+#include <windows.h>
 
 #undef min
 #undef max
@@ -17,6 +18,61 @@ namespace easypad
 {
     namespace
     {
+        thread_local std::vector<HWND> g_modalDialogStack;
+        HHOOK g_modalMouseHook = nullptr;
+
+        LRESULT CALLBACK ModalMouseProc(int code, WPARAM wParam, LPARAM lParam)
+        {
+            if (code >= 0 && wParam == WM_LBUTTONDOWN && !g_modalDialogStack.empty())
+            {
+                const auto* mouse = reinterpret_cast<const MSLLHOOKSTRUCT*>(lParam);
+                const HWND top = g_modalDialogStack.back();
+                if (mouse != nullptr && IsWindow(top))
+                {
+                    RECT rect{};
+                    if (GetWindowRect(top, &rect) && !PtInRect(&rect, mouse->pt))
+                    {
+                        PostMessageW(top, WM_CLOSE, 0, 0);
+                    }
+                }
+            }
+            return CallNextHookEx(g_modalMouseHook, code, wParam, lParam);
+        }
+
+        class ModalOutsideClickGuard
+        {
+        public:
+            explicit ModalOutsideClickGuard(HWND hwnd) : hwnd_(hwnd)
+            {
+                g_modalDialogStack.push_back(hwnd_);
+                if (g_modalMouseHook == nullptr)
+                {
+                    g_modalMouseHook = SetWindowsHookExW(WH_MOUSE_LL, ModalMouseProc,
+                        GetModuleHandleW(nullptr), 0);
+                }
+            }
+
+            ~ModalOutsideClickGuard()
+            {
+                auto it = std::find(g_modalDialogStack.begin(), g_modalDialogStack.end(), hwnd_);
+                if (it != g_modalDialogStack.end())
+                {
+                    g_modalDialogStack.erase(it);
+                }
+                if (g_modalDialogStack.empty() && g_modalMouseHook != nullptr)
+                {
+                    UnhookWindowsHookEx(g_modalMouseHook);
+                    g_modalMouseHook = nullptr;
+                }
+            }
+
+            ModalOutsideClickGuard(const ModalOutsideClickGuard&) = delete;
+            ModalOutsideClickGuard& operator=(const ModalOutsideClickGuard&) = delete;
+
+        private:
+            HWND hwnd_ = nullptr;
+        };
+
         ZufyUI::Color Hex(int rrggbb, float alpha = 1.0f)
         {
             return ZufyUI::Color::FromArgb(
@@ -189,7 +245,9 @@ namespace easypad
                 root->SetMargin(ZufyUI::Thickness(26, 18, 26, 18));
                 root->SetSpacing(14.0f);
             }
+            dialog->SetCloseOnEscape(true);
             dialog->Show();
+            ModalOutsideClickGuard outsideClickGuard(dialog->GetHwnd());
             dialog->RunModal(&owner);
         }
 
@@ -300,7 +358,7 @@ namespace easypad
         nameRow->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
         nameRow->AddChild(MakeLabel(L"EasyPad", 26.0f, GetUiPalette().text, true,
             fonts::Role::LATIN));
-        auto version = MakeLabel(L"v1.0.0", 10.5f, GetUiPalette().accent, true,
+        auto version = MakeLabel(L"v1.0.1", 10.5f, GetUiPalette().accent, true,
             fonts::Role::LATIN);
         version->SetBackgroundColor(GetUiPalette().surfaceAlt);
         version->SetBackgroundCornerRadius(8.0f);
@@ -357,9 +415,13 @@ namespace easypad
         footer->AddChild(copyright);
         auto licenseButton = MakeGhostButton(L"开源许可", 96.0f);
         licenseButton->SetHeight(34.0f);
-        licenseButton->Connect(licenseButton->Clicked, [&owner, licenses]()
+        ZufyUI::Window* aboutDialog = dialog.get();
+        licenseButton->Connect(licenseButton->Clicked, [aboutDialog, licenses]()
         {
-            ShowThemeLicensesDialog(owner, licenses);
+            if (aboutDialog != nullptr)
+            {
+                ShowThemeLicensesDialog(*aboutDialog, licenses);
+            }
         });
         footer->AddChild(licenseButton);
         auto ok = MakePrimaryButton(L"确定", 92.0f);
@@ -940,36 +1002,11 @@ namespace easypad
         }
         root->AddChild(grid);
 
-        // ---- 上下切换 + 导入导出 ----
+        // ---- 导入导出 ----
         auto actions = std::make_shared<ZufyUI::RowBox>();
         actions->SetHeight(32.0f);
         actions->SetSpacing(8.0f);
         actions->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
-
-        auto up = MakeGhostButton(L"\u2191", 40.0f);
-        up->SetHeight(30.0f);
-        auto down = MakeGhostButton(L"\u2193", 40.0f);
-        down->SetHeight(30.0f);
-        auto selectRelative = [&host, &cards, statusLabel](int delta)
-        {
-            const int count = static_cast<int>(host.items.size());
-            host.selected = (host.selected + delta + count) % count;
-            for (int i = 0; i < count && i < static_cast<int>(cards.size()); ++i)
-            {
-                cards[i]->SetBorderColor(i == host.selected
-                    ? host.items[i].palette.accent : host.items[i].palette.border);
-            }
-            if (host.onPreview)
-            {
-                host.onPreview(host.selected);
-            }
-            statusLabel->SetText(L"当前主题：" + host.items[host.selected].name);
-        };
-        up->Connect(up->Clicked, [selectRelative]() { selectRelative(-1); });
-        down->Connect(down->Clicked, [selectRelative]() { selectRelative(1); });
-        actions->AddChild(up);
-        actions->AddChild(down);
-        actions->AddChild(MakeLabel(L"预览", 10.5f, GetUiPalette().textSecondary));
 
         auto actionsStretch = std::make_shared<ZufyUI::Label>(L"");
         actionsStretch->SetHeight(1.0f);
@@ -1086,7 +1123,9 @@ namespace easypad
         footer->SetJustify(ZufyUI::Justify::End);
         footer->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
         auto close = MakePrimaryButton(L"关闭", 96.0f);
-        close->Connect(close->Clicked, [dialog]() { dialog->Close(); });
+        ZufyUI::Window* licenseDialog = dialog.get();
+        close->Connect(close->Clicked, [licenseDialog]()
+            { if (licenseDialog != nullptr) licenseDialog->Close(); });
         footer->AddChild(close);
         root->AddChild(footer);
 

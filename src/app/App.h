@@ -109,7 +109,8 @@ namespace easypad
         void ApplyViewMode();
         void UpdateViewModeToggle();
         void ToggleEditorPreview();
-        void BuildPreview();
+        /** @brief 重建右侧预览；syncFromEditor=false 时复用已同步的文档文本。 */
+        void BuildPreview(bool syncFromEditor = true);
         /** @brief 纯文本渲染视图被点击：切换到该处的源码编辑（同一区域，无分栏）。 */
         void OnPreviewClicked(int previewPos);
         /** @brief 按渲染行定位源码位置并进入纯文本编辑状态。 */
@@ -160,8 +161,8 @@ namespace easypad
 
         void ShowAbout();
         void ShowShortcuts();
-        void ShowSettingsMenu();
         void ShowFindReplace();
+
         ZufyUI::FastButton ShowMessage(const std::wstring& title, const std::wstring& content,
             ZufyUI::MessageBox::Icon icon = ZufyUI::MessageBox::Icon::None,
             ZufyUI::FastButton buttons = ZufyUI::FastButton::OK);
@@ -218,7 +219,6 @@ namespace easypad
         std::shared_ptr<ZufyUI::Button> formatButton_;
         std::shared_ptr<ZufyUI::Button> validateButton_;
         std::shared_ptr<ZufyUI::Button> settingsButton_;
-        std::shared_ptr<ZufyUI::Menu> themeMenu_;
 
         std::vector<TextDocument> documents_;
         int activeIndex_ = -1;
@@ -231,6 +231,8 @@ namespace easypad
         bool dropActive_ = false;
         /** @brief 纯文本是否处于源码编辑态（否则为同区域的渲染视图）。 */
         bool txtEditing_ = false;
+        /** @brief 左侧内容已变更、右侧预览需要在下一次内容定时器中重建。 */
+        bool previewNeedsRefresh_ = true;
         /** @brief 纯文本渲染视图的逐行纯文本，用于点击定位源码。 */
         std::vector<std::wstring> previewPlainLines_;
         /** @brief 渲染行 → 源码行（纯文本，单调递增映射）。 */
