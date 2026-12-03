@@ -2222,16 +2222,15 @@ namespace easypad
 
         const bool wasDirty = document->dirty;
         document->dirty = true;
-        if (SupportsMarkdownEditing(document->language))
+        // 仅 Markdown 需要重建预览；纯文本直接显示原始内容，不触发任何预览刷新。
+        if (document->language == TextLanguage::MARKDOWN)
         {
             previewNeedsRefresh_ = true;
         }
         if (editor_)
         {
             document->caret = editor_->GetCursorPosition();
-            // 纯文本在编辑态下稍长防抖，输入停顿后回到结构化渲染；Markdown 维持 90ms。
-            editor_->ArmContentTimer(
-                document->language == TextLanguage::PLAIN_TEXT && txtEditing_ ? 500 : 90);
+            editor_->ArmContentTimer(90);
         }
         if (!wasDirty)
         {
@@ -2251,15 +2250,6 @@ namespace easypad
         document->text = editor_->GetText();
         document->caret = editor_->GetCursorPosition();
         UpdateStatus();
-
-        // 纯文本点按编辑后：输入停顿即回到同一区域的结构化渲染（无分栏）。
-        if (document->language == TextLanguage::PLAIN_TEXT && txtEditing_)
-        {
-            txtEditing_ = false;
-            previewNeedsRefresh_ = true;
-            ApplyViewMode();
-            return;
-        }
 
         // 分屏 / 仅预览模式下，左侧内容稳定后自动重建右侧，无需手动触发。
         if (previewCard_ && previewCard_->IsVisible() && previewNeedsRefresh_)
@@ -2420,13 +2410,12 @@ namespace easypad
     {
         const TextDocument* document = ActiveDocument();
         const bool isMarkdown = document != nullptr && document->language == TextLanguage::MARKDOWN;
-        const bool isPlainText = document != nullptr && document->language == TextLanguage::PLAIN_TEXT;
         const int mode = isMarkdown ? document->viewMode : 0;
 
         // 0 = 仅编辑；1 = 左编辑 / 右预览；2 = 仅预览
-        // 纯文本：单栏显示渲染结果（表格/代码块），点按后在同一区域切换为源码编辑。
-        const bool showEditor = isPlainText ? txtEditing_ : (mode != 2);
-        const bool showPreview = isPlainText ? !txtEditing_ : (isMarkdown && mode != 0);
+        // 纯文本始终显示编辑器中的原始内容，不启用预览，也不存在预览刷新。
+        const bool showEditor = !isMarkdown || mode != 2;
+        const bool showPreview = isMarkdown && mode != 0;
 
         if (editorPane_)
         {
@@ -2443,15 +2432,11 @@ namespace easypad
 
         if (showPreview && previewCard_ && previewCard_->IsVisible())
         {
-            if (previewEdit_ && !isPlainText)
+            if (previewEdit_)
             {
                 previewEdit_->SetScrollOffsetY(0.0f);
             }
             BuildPreview();
-            if (isPlainText && previewEdit_ && previewEdit_->GetWindow())
-            {
-                previewEdit_->GetWindow()->FocusElement(previewEdit_.get());
-            }
         }
 
         UpdateViewModeToggle();
@@ -2861,7 +2846,8 @@ namespace easypad
         }
 
         TextDocument* document = ActiveDocument();
-        if (document == nullptr || !SupportsMarkdownEditing(document->language))
+        // 预览仅服务 Markdown；纯文本直接展示原始内容，不参与预览刷新机制。
+        if (document == nullptr || document->language != TextLanguage::MARKDOWN)
         {
             return;
         }
