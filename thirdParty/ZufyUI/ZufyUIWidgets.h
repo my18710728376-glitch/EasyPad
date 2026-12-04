@@ -1637,7 +1637,7 @@ namespace ZufyUI {
             }
 
             // 4. 绘制文本（包括组合文本）或占位符
-            if (text_.empty() && !hasComposition_ && !placeholder_.empty() && !focused_) {
+            if (text_.empty() && !hasComposition_ && !placeholder_.empty()) {
                 // 占位符
                 if (!placeholderBrush_) rt->CreateSolidColorBrush(placeholderColor_, placeholderBrush_.GetAddressOf());
                 else placeholderBrush_->SetColor(placeholderColor_);

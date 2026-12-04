@@ -953,6 +953,7 @@ namespace easypad
 
         BuildWorkspace();
         BuildProblemsPanel();
+        BuildSearchResultsPanel();
         BuildStatusBar();
 
         ApplyWindowIcon();
@@ -1506,6 +1507,376 @@ namespace easypad
         root_->AddChild(problemsCard_);
     }
 
+    void App::BuildSearchResultsPanel()
+    {
+        const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
+
+        searchResultsCard_ = std::make_shared<ZufyUI::Card>();
+        searchResultsCard_->SetHeight(190.0f);
+        searchResultsCard_->SetMargin(ZufyUI::Thickness(12, 0, 12, 8));
+        searchResultsCard_->SetPadding(8.0f);
+        searchResultsCard_->SetCornerRadius(8.0f);
+        searchResultsCard_->SetShadow(false);
+        searchResultsCard_->SetBackgroundColor(theme.Get(ZufyUI::ThemeRole::SurfaceRaised));
+        searchResultsCard_->SetBorderColor(theme.Get(ZufyUI::ThemeRole::Border));
+        searchResultsCard_->SetVisible(false);
+
+        auto column = std::make_shared<ZufyUI::ColumnBox>();
+        column->SetSpacing(4.0f);
+
+        auto headerRow = std::make_shared<ZufyUI::RowBox>();
+        headerRow->SetHeight(26.0f);
+        headerRow->SetSpacing(12.0f);
+        headerRow->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+        auto title = std::make_shared<ZufyUI::Label>(L"查找结果");
+        title->SetFont(MakeFont(12.0f, true));
+        title->SetTextColor(theme.Get(ZufyUI::ThemeRole::Text));
+        headerRow->AddChild(title);
+        searchResultsStats_ = std::make_shared<ZufyUI::Label>(
+            L"已查找文件：0 个，匹配到关键字：0 处");
+        searchResultsStats_->SetFont(MakeFont(11.5f));
+        searchResultsStats_->SetTextColor(theme.Get(ZufyUI::ThemeRole::TextSecondary));
+        searchResultsStats_->SetFillWidth(true);
+        headerRow->AddChild(searchResultsStats_);
+        auto closeButton = std::make_shared<ZufyUI::Button>(L"\u00D7");
+        closeButton->SetWidth(26.0f);
+        closeButton->SetHeight(24.0f);
+        closeButton->SetPadding(0.0f);
+        closeButton->SetCornerRadius(5.0f);
+        closeButton->SetFont(MakeFont(12.0f));
+        closeButton->SetToolTip(L"关闭查找结果面板");
+        closeButton->Connect(closeButton->Clicked, [this]() { SetSearchResultsVisible(false); });
+        headerRow->AddChild(closeButton);
+        column->AddChild(headerRow);
+
+        searchResultsList_ = std::make_shared<ZufyUI::ListView>();
+        searchResultsList_->SetFillWidth(true);
+        searchResultsList_->SetFillHeight(true);
+        searchResultsList_->SetVerticalStretchWeight(1.0f);
+        searchResultsList_->SetItemHeight(24.0f);
+        searchResultsList_->SetSelectionMode(ZufyUI::ListView::SelectionMode::Single);
+        searchResultsList_->SetBackgroundColor(theme.Get(ZufyUI::ThemeRole::Surface));
+        searchResultsList_->SetBorderColor(theme.Get(ZufyUI::ThemeRole::Border));
+        searchResultsList_->Connect(searchResultsList_->ItemClicked,
+            [this](int index) { OnSearchResultClicked(index); });
+        column->AddChild(searchResultsList_);
+
+        searchResultsCard_->SetContent(column);
+        root_->AddChild(searchResultsCard_);
+    }
+
+    void App::SetSearchResultsVisible(bool visible)
+    {
+        showSearchResults_ = visible;
+        if (searchResultsCard_)
+        {
+            searchResultsCard_->SetVisible(visible);
+        }
+    }
+
+    void App::ShowGlobalSearchResults(const std::wstring& query,
+        const SearchOptions& options)
+    {
+        globalSearchQuery_ = query;
+        globalSearchOptions_ = options;
+        searchResultsRefreshPending_ = false;
+        RefreshGlobalSearchResults();
+        SetSearchResultsVisible(true);
+    }
+
+    void App::RefreshGlobalSearchResults()
+    {
+        if (!searchResultsList_ || globalSearchQuery_.empty())
+        {
+            return;
+        }
+
+        // 活动文档内容可能尚未写回 document->text，先同步一次，保证统计实时。
+        if (TextDocument* active = ActiveDocument(); active != nullptr && editor_)
+        {
+            active->text = editor_->GetText();
+        }
+
+        const std::string needle = ExpandSearchQuery(text::wideToUtf8(globalSearchQuery_),
+            globalSearchOptions_.newlineMode);
+        auto lineSnippet = [](const std::string& text, std::size_t offset) -> std::wstring
+        {
+            std::size_t lineStart = offset == 0 ? 0 : offset - 1;
+            const std::size_t found = text.rfind('\n', lineStart);
+            lineStart = found == std::string::npos ? 0 : found + 1;
+            std::size_t lineEnd = text.find('\n', offset);
+            if (lineEnd == std::string::npos)
+            {
+                lineEnd = text.size();
+            }
+            std::string line = text.substr(lineStart, lineEnd - lineStart);
+            if (!line.empty() && line.back() == '\r')
+            {
+                line.pop_back();
+            }
+            std::wstring wide = text::utf8ToWide(line);
+            std::replace(wide.begin(), wide.end(), L'\t', L' ');
+            const std::size_t first = wide.find_first_not_of(L' ');
+            if (first != std::wstring::npos)
+            {
+                wide = wide.substr(first);
+            }
+            if (wide.size() > 160)
+            {
+                wide.resize(160);
+                wide += L"\u2026";
+            }
+            return wide;
+        };
+
+        globalSearchHits_.clear();
+        for (int i = 0; i < static_cast<int>(documents_.size()); ++i)
+        {
+            const TextDocument& document = documents_[i];
+            if (document.text.empty())
+            {
+                continue;
+            }
+            const auto matches = text::findAllMatches(document.text, needle,
+                globalSearchOptions_.matchCase, globalSearchOptions_.wholeWord);
+            for (const auto& match : matches)
+            {
+                const TextPosition position = text::positionAt(document.text, match.first);
+                GlobalSearchHit hit;
+                hit.path = document.path;
+                hit.name = document.name;
+                hit.line = position.line;
+                hit.column = position.column;
+                hit.snippet = lineSnippet(document.text, match.first);
+                globalSearchHits_.push_back(std::move(hit));
+            }
+        }
+
+        // 按文件分组：文件名行可折叠，展开后逐行列出命中行号与上下文。
+        struct SearchGroup
+        {
+            std::wstring key;
+            std::wstring name;
+            std::vector<int> hits;
+        };
+        std::vector<SearchGroup> groups;
+        std::map<std::wstring, int> groupIndex;
+        for (int i = 0; i < static_cast<int>(globalSearchHits_.size()); ++i)
+        {
+            const GlobalSearchHit& hit = globalSearchHits_[i];
+            const std::wstring key = hit.path.empty() ? (L"untitled:" + hit.name) : hit.path;
+            auto found = groupIndex.find(key);
+            if (found == groupIndex.end())
+            {
+                groupIndex[key] = static_cast<int>(groups.size());
+                SearchGroup group;
+                group.key = key;
+                group.name = hit.name;
+                groups.push_back(std::move(group));
+                found = groupIndex.find(key);
+            }
+            groups[found->second].hits.push_back(i);
+        }
+
+        const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
+        const ZufyUI::Color textColor = theme.Get(ZufyUI::ThemeRole::Text);
+        const ZufyUI::Color secondary = theme.Get(ZufyUI::ThemeRole::TextSecondary);
+        const ZufyUI::Color hitColor = ZufyUI::Color::FromArgb(255, 224, 108, 47);
+        const ZufyUI::FontSpec headerFont = MakeFont(12.0f);
+        const ZufyUI::FontSpec headerSecondaryFont = MakeFont(11.5f);
+        const ZufyUI::FontSpec lineFont = MakeFont(11.0f, false, false, fonts::Role::CODE);
+        const ZufyUI::FontSpec hitFont = MakeFont(11.0f, true, false, fonts::Role::CODE);
+
+        const auto appendRuns = [](std::vector<ZufyUI::LabelRun>& runs,
+            const std::wstring& snippet, const std::wstring& query, bool matchCase,
+            const ZufyUI::FontSpec& normalFont, const ZufyUI::FontSpec& highlightFont,
+            ZufyUI::Color normalColor, ZufyUI::Color highlightColor)
+        {
+            const auto lowerAscii = [matchCase](std::wstring value)
+            {
+                if (matchCase)
+                {
+                    return value;
+                }
+                for (wchar_t& ch : value)
+                {
+                    if (ch >= L'A' && ch <= L'Z')
+                    {
+                        ch = static_cast<wchar_t>(ch - L'A' + L'a');
+                    }
+                }
+                return value;
+            };
+            const std::wstring haystack = lowerAscii(snippet);
+            const std::wstring needle = lowerAscii(query);
+            std::size_t cursor = 0;
+            while (!needle.empty() && cursor < snippet.size())
+            {
+                const std::size_t found = haystack.find(needle, cursor);
+                if (found == std::wstring::npos)
+                {
+                    break;
+                }
+                if (found > cursor)
+                {
+                    ZufyUI::LabelRun plainRun;
+                    plainRun.text = snippet.substr(cursor, found - cursor);
+                    plainRun.font = normalFont;
+                    plainRun.color = normalColor;
+                    runs.push_back(std::move(plainRun));
+                }
+                ZufyUI::LabelRun highlightRun;
+                highlightRun.text = snippet.substr(found, needle.size());
+                highlightRun.font = highlightFont;
+                highlightRun.color = highlightColor;
+                runs.push_back(std::move(highlightRun));
+                cursor = found + needle.size();
+            }
+            if (cursor < snippet.size())
+            {
+                ZufyUI::LabelRun restRun;
+                restRun.text = snippet.substr(cursor);
+                restRun.font = normalFont;
+                restRun.color = normalColor;
+                runs.push_back(std::move(restRun));
+            }
+            // 普通空格在相邻富文本段边界可能被排版丢弃：改为不换行空格，
+            // 并把段尾空白移到下一段开头，确保「alpha beta」保持原样。
+            for (ZufyUI::LabelRun& run : runs)
+            {
+                std::replace(run.text.begin(), run.text.end(), L' ', L'\u00A0');
+            }
+            for (std::size_t i = 0; i + 1 < runs.size(); ++i)
+            {
+                std::wstring& current = runs[i].text;
+                std::size_t end = current.size();
+                while (end > 0 && current[end - 1] == L'\u00A0')
+                {
+                    --end;
+                }
+                if (end < current.size())
+                {
+                    runs[i + 1].text.insert(0, current.substr(end));
+                    current.erase(end);
+                }
+            }
+        };
+
+        searchResultsList_->Clear();
+        searchResultRowHits_.clear();
+        searchResultRowKeys_.clear();
+        for (const SearchGroup& group : groups)
+        {
+            auto expandedIt = searchGroupExpanded_.find(group.key);
+            const bool expanded = expandedIt == searchGroupExpanded_.end()
+                ? true
+                : expandedIt->second;
+
+            ZufyUI::LabelRun chevronRun;
+            chevronRun.text = expanded ? L"\u25BE  " : L"\u25B8  ";
+            chevronRun.font = MakeFont(13.0f);
+            chevronRun.color = secondary;
+            ZufyUI::LabelRun nameRun;
+            nameRun.text = group.name;
+            nameRun.font = headerFont;
+            nameRun.color = textColor;
+            ZufyUI::LabelRun countRun;
+            countRun.text = L"（匹配 " + std::to_wstring(group.hits.size()) + L" 次）";
+            countRun.font = headerSecondaryFont;
+            countRun.color = secondary;
+            auto header = std::make_shared<ZufyUI::Label>();
+            header->SetRichText({ chevronRun, nameRun, countRun });
+            searchResultsList_->AddItemWidget(header);
+            searchResultRowHits_.push_back(-1);
+            searchResultRowKeys_.push_back(group.key);
+
+            if (!expanded)
+            {
+                continue;
+            }
+            for (const int hitIndex : group.hits)
+            {
+                const GlobalSearchHit& hit = globalSearchHits_[hitIndex];
+                std::vector<ZufyUI::LabelRun> runs;
+                ZufyUI::LabelRun lineRun;
+                lineRun.text = L"     行 " + std::to_wstring(hit.line) + L"： ";
+                lineRun.font = lineFont;
+                lineRun.color = secondary;
+                runs.push_back(std::move(lineRun));
+                appendRuns(runs, hit.snippet, globalSearchQuery_,
+                    globalSearchOptions_.matchCase, lineFont, hitFont, textColor, hitColor);
+                auto row = std::make_shared<ZufyUI::Label>();
+                row->SetRichText(runs);
+                searchResultsList_->AddItemWidget(row);
+                searchResultRowHits_.push_back(hitIndex);
+                searchResultRowKeys_.push_back(L"");
+            }
+        }
+        if (globalSearchHits_.empty())
+        {
+            searchResultsList_->AddItem(L"未找到匹配");
+            searchResultsList_->SetItemDisabled(0, true);
+            searchResultRowHits_.push_back(-1);
+            searchResultRowKeys_.push_back(L"");
+        }
+        searchResultsList_->ScrollToItem(0);
+        searchResultsStats_->SetText(L"已查找文件："
+            + std::to_wstring(documents_.size()) + L" 个，匹配到关键字："
+            + std::to_wstring(globalSearchHits_.size()) + L" 处");
+    }
+
+    void App::OnSearchResultClicked(int index)
+    {
+        if (index < 0 || index >= static_cast<int>(searchResultRowHits_.size()))
+        {
+            return;
+        }
+
+        // 文件标题行：切换该文件的折叠状态并重建列表，只影响当前分组。
+        if (searchResultRowHits_[index] < 0)
+        {
+            const std::wstring key = searchResultRowKeys_[index];
+            if (key.empty())
+            {
+                return;
+            }
+            auto found = searchGroupExpanded_.find(key);
+            const bool expanded = found == searchGroupExpanded_.end() ? true : found->second;
+            searchGroupExpanded_[key] = !expanded;
+            RefreshGlobalSearchResults();
+            return;
+        }
+
+        const GlobalSearchHit& hit = globalSearchHits_[searchResultRowHits_[index]];
+        int target = -1;
+        for (int i = 0; i < static_cast<int>(documents_.size()); ++i)
+        {
+            const TextDocument& document = documents_[i];
+            const bool sameFile = !hit.path.empty() && document.path == hit.path;
+            const bool sameUntitled = hit.path.empty() && document.path.empty()
+                && document.name == hit.name;
+            if (sameFile || sameUntitled)
+            {
+                target = i;
+                break;
+            }
+        }
+        if (target < 0 || !editor_)
+        {
+            return;
+        }
+        ActivateDocument(target, true);
+        TextDocument* document = ActiveDocument();
+        if (document == nullptr)
+        {
+            return;
+        }
+        const std::size_t offset = text::offsetAt(document->text,
+            TextPosition{ hit.line, hit.column });
+        editor_->SetCursorPosition(offset);
+        editor_->FocusEditor();
+    }
+
     void App::BuildStatusBar()
     {
         const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
@@ -2033,6 +2404,10 @@ namespace easypad
         {
             activeIndex_ = -1;
             NewDocument(TextLanguage::PLAIN_TEXT);
+            if (showSearchResults_ && !globalSearchQuery_.empty())
+            {
+                RefreshGlobalSearchResults();
+            }
             return;
         }
 
@@ -2052,6 +2427,10 @@ namespace easypad
             UpdateWindowTitle();
         }
 
+        if (showSearchResults_ && !globalSearchQuery_.empty())
+        {
+            RefreshGlobalSearchResults();
+        }
         SaveSession();
     }
 
@@ -2556,6 +2935,11 @@ namespace easypad
         {
             RefreshTabStrip();
         }
+        // 查找结果面板可见时，内容稳定后自动重算统计与列表。
+        if (showSearchResults_ && !globalSearchQuery_.empty())
+        {
+            searchResultsRefreshPending_ = true;
+        }
         UpdateWindowTitle();
     }
 
@@ -2570,6 +2954,12 @@ namespace easypad
         document->text = editor_->GetText();
         document->caret = editor_->GetCursorPosition();
         UpdateStatus();
+
+        if (searchResultsRefreshPending_ && showSearchResults_)
+        {
+            searchResultsRefreshPending_ = false;
+            RefreshGlobalSearchResults();
+        }
 
         // 崩溃容错：编辑过程中最多每 2 秒静默持久化一次会话。
         const auto now = std::chrono::steady_clock::now();
@@ -2889,6 +3279,10 @@ namespace easypad
         ApplyChromeColors();
         RefreshTabStrip();
         UpdateProblemsPanel();
+        if (showSearchResults_ && !globalSearchQuery_.empty())
+        {
+            RefreshGlobalSearchResults();
+        }
         if (previewCard_ && previewCard_->IsVisible())
         {
             BuildPreview();
@@ -3073,6 +3467,20 @@ namespace easypad
         {
             problemsList_->SetBackgroundColor(surface);
             problemsList_->SetBorderColor(border);
+        }
+        if (searchResultsCard_)
+        {
+            searchResultsCard_->SetBackgroundColor(surface);
+            searchResultsCard_->SetBorderColor(border);
+        }
+        if (searchResultsStats_)
+        {
+            searchResultsStats_->SetTextColor(secondary);
+        }
+        if (searchResultsList_)
+        {
+            searchResultsList_->SetBackgroundColor(surface);
+            searchResultsList_->SetBorderColor(border);
         }
         if (statusCard_)
         {
@@ -4158,6 +4566,41 @@ namespace easypad
             lastSearchOptions_ = options;
             return CountSearchMatches(query, options);
         };
+        host.findAll = [this](const std::wstring& query, const SearchOptions& options)
+        {
+            lastFindQuery_ = query;
+            lastSearchOptions_ = options;
+            if (options.global)
+            {
+                return CountSearchMatches(query, options);
+            }
+            if (!editor_)
+            {
+                return 0;
+            }
+            const std::string needle = ExpandSearchQuery(text::wideToUtf8(query),
+                options.newlineMode);
+            return editor_->HighlightMatches(needle, ToEditorSearchOptions(options));
+        };
+        host.showGlobalResults = [this](const std::wstring& query,
+            const SearchOptions& options)
+        {
+            lastFindQuery_ = query;
+            lastSearchOptions_ = options;
+            ShowGlobalSearchResults(query, options);
+            return static_cast<int>(globalSearchHits_.size());
+        };
+        host.refreshGlobalResults = [this](const std::wstring& query,
+            const SearchOptions& options)
+        {
+            if (!showSearchResults_ || query.empty())
+            {
+                return;
+            }
+            globalSearchQuery_ = query;
+            globalSearchOptions_ = options;
+            RefreshGlobalSearchResults();
+        };
         host.findNext = [this](const std::wstring& query, const SearchOptions& options)
         {
             lastFindQuery_ = query;
@@ -4193,6 +4636,10 @@ namespace easypad
                     if (showProblems_)
                     {
                         UpdateProblemsPanel();
+                    }
+                    if (showSearchResults_ && !globalSearchQuery_.empty())
+                    {
+                        RefreshGlobalSearchResults();
                     }
                 }
             }
@@ -4265,6 +4712,10 @@ namespace easypad
             if (showProblems_)
             {
                 UpdateProblemsPanel();
+            }
+            if (showSearchResults_ && !globalSearchQuery_.empty())
+            {
+                RefreshGlobalSearchResults();
             }
             return total;
         };

@@ -73,6 +73,12 @@ namespace easypad
         std::wstring initialReplacement;
         SearchOptions initialOptions;
         std::function<int(const std::wstring& query, const SearchOptions& options)> countAll;
+        /** @brief 全局查找：把结果写入主界面底部结果面板，返回命中数量。 */
+        std::function<int(const std::wstring& query, const SearchOptions& options)> showGlobalResults;
+        /** @brief 关键字变化时静默刷新已显示的全局结果面板（面板隐藏时忽略）。 */
+        std::function<void(const std::wstring& query, const SearchOptions& options)> refreshGlobalResults;
+        /** @brief 高亮当前文件全部匹配（全局范围仅统计），返回命中数量。 */
+        std::function<int(const std::wstring& query, const SearchOptions& options)> findAll;
         std::function<SearchHit(const std::wstring& query, const SearchOptions& options)> findNext;
         std::function<int(const std::wstring& query, const std::wstring& replacement,
             const SearchOptions& options)> replaceCurrent;

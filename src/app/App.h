@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -67,6 +68,7 @@ namespace easypad
         void BuildTabStrip();
         void BuildWorkspace();
         void BuildProblemsPanel();
+        void BuildSearchResultsPanel();
         void BuildStatusBar();
 
         void AddWelcomeDocument();
@@ -95,6 +97,21 @@ namespace easypad
         void UpdateProblemsPanel();
         void SetProblemsVisible(bool visible);
         void ToggleProblems();
+
+        /** @brief 一条全局查找命中（用于底部结果面板）。 */
+        struct GlobalSearchHit
+        {
+            std::wstring path;      /**< 文档完整路径（未命名文档为空）。 */
+            std::wstring name;      /**< 标签显示名。 */
+            int line = 1;
+            int column = 1;
+            std::wstring snippet;   /**< 命中行上下文。 */
+        };
+
+        void SetSearchResultsVisible(bool visible);
+        void ShowGlobalSearchResults(const std::wstring& query, const SearchOptions& options);
+        void RefreshGlobalSearchResults();
+        void OnSearchResultClicked(int index);
 
         void OnTextModified();
         void OnContentTimer();
@@ -205,6 +222,20 @@ namespace easypad
         std::shared_ptr<ZufyUI::Card> problemsCard_;
         std::shared_ptr<ZufyUI::ListView> problemsList_;
         std::shared_ptr<ZufyUI::Label> problemsTitle_;
+        std::shared_ptr<ZufyUI::Card> searchResultsCard_;
+        std::shared_ptr<ZufyUI::Label> searchResultsStats_;
+        std::shared_ptr<ZufyUI::ListView> searchResultsList_;
+        std::vector<GlobalSearchHit> globalSearchHits_;
+        /** @brief 文件分组的折叠状态（键为路径；未命名文档使用名称）。 */
+        std::map<std::wstring, bool> searchGroupExpanded_;
+        /** @brief 结果列表每一行对应的命中下标（文件标题行为 -1）。 */
+        std::vector<int> searchResultRowHits_;
+        /** @brief 结果列表每一行对应的文件分组键（命中行为空）。 */
+        std::vector<std::wstring> searchResultRowKeys_;
+        std::wstring globalSearchQuery_;
+        SearchOptions globalSearchOptions_;
+        bool showSearchResults_ = false;
+        bool searchResultsRefreshPending_ = false;
         std::shared_ptr<ZufyUI::Card> statusCard_;
         std::shared_ptr<ZufyUI::Label> statusLanguageLabel_;
         std::shared_ptr<ZufyUI::Label> statusEncodingLabel_;
