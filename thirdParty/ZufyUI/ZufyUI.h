@@ -5781,6 +5781,45 @@ namespace detail { inline bool DebugEnabled(); }                          // 前
             bool ownerWasEnabled = ownerHwnd && IsWindowEnabled(ownerHwnd) != FALSE;
             if (ownerWasEnabled) EnableWindow(ownerHwnd, FALSE);
 
+            // 模态期间还要禁用 owner 名下其它可见的顶层 owned 窗口（如原生 HWND 编辑器宿主浮窗）。
+            // 它们不是 owner 的子窗口，EnableWindow(owner) 不会连带禁用；若保持可交互，
+            // 点击它们会把浮窗抬到模态对话框之上，对话框被遮住而 owner 仍处于禁用状态 → 界面看似卡死。
+            struct OwnedWindowSnapshot
+            {
+                HWND hwnd;
+                bool wasEnabled;
+            };
+            std::vector<OwnedWindowSnapshot> disabledOwnedWindows;
+            if (ownerHwnd)
+            {
+                struct EnumContext
+                {
+                    HWND ownerHwnd;
+                    HWND modalHwnd;
+                    std::vector<OwnedWindowSnapshot>* disabled;
+                };
+                EnumContext context{ ownerHwnd, hwnd_, &disabledOwnedWindows };
+                EnumWindows([](HWND window, LPARAM param) -> BOOL
+                {
+                    auto* ctx = reinterpret_cast<EnumContext*>(param);
+                    if (!IsWindow(window) || window == ctx->modalHwnd || window == ctx->ownerHwnd)
+                    {
+                        return TRUE;
+                    }
+                    if (GetWindow(window, GW_OWNER) != ctx->ownerHwnd)
+                    {
+                        return TRUE;
+                    }
+                    if (!IsWindowVisible(window) || !IsWindowEnabled(window))
+                    {
+                        return TRUE;
+                    }
+                    EnableWindow(window, FALSE);
+                    ctx->disabled->push_back({ window, true });
+                    return TRUE;
+                }, reinterpret_cast<LPARAM>(&context));
+            }
+
             SetActiveWindow(hwnd_);
             SetForegroundWindow(hwnd_);
 
@@ -5794,6 +5833,13 @@ namespace detail { inline bool DebugEnabled(); }                          // 前
                 DispatchMessage(&msg);
             }
 
+            for (const OwnedWindowSnapshot& snapshot : disabledOwnedWindows)
+            {
+                if (snapshot.wasEnabled && IsWindow(snapshot.hwnd))
+                {
+                    EnableWindow(snapshot.hwnd, TRUE);
+                }
+            }
             if (ownerHwnd && ownerWasEnabled && IsWindow(ownerHwnd)) {
                 EnableWindow(ownerHwnd, TRUE);
                 SetForegroundWindow(ownerHwnd);
