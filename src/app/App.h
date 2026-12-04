@@ -216,6 +216,7 @@ namespace easypad
         std::shared_ptr<ZufyUI::Label> statusSyncDot_;
 
         std::shared_ptr<ZufyUI::Button> newTextButton_;
+        std::shared_ptr<ZufyUI::Button> newMarkdownButton_;
         std::shared_ptr<ZufyUI::Button> openButton_;
         std::shared_ptr<ZufyUI::Button> saveButton_;
         std::shared_ptr<ZufyUI::Button> undoButton_;
@@ -234,6 +235,11 @@ namespace easypad
         std::shared_ptr<ZufyUI::Button> formatButton_;
         std::shared_ptr<ZufyUI::Button> validateButton_;
         std::shared_ptr<ZufyUI::Button> settingsButton_;
+
+        /** @brief 工具栏分组分隔线，按当前文档格式同步显隐，避免残留空白。 */
+        std::shared_ptr<ZufyUI::Label> toolbarDividerAfterFile_;
+        std::shared_ptr<ZufyUI::Label> toolbarDividerAfterHistory_;
+        std::shared_ptr<ZufyUI::Label> toolbarDividerAfterFormat_;
 
         std::vector<TextDocument> documents_;
         int activeIndex_ = -1;
@@ -254,6 +260,8 @@ namespace easypad
         bool previewNeedsRefresh_ = true;
         /** @brief 上次写入会话文件的时间，用于节流自动持久化。 */
         std::chrono::steady_clock::time_point lastSessionSave_{};
+        /** @brief 新建 Markdown 按钮上次触发时间，用于点击防抖。 */
+        std::chrono::steady_clock::time_point lastNewMarkdownClick_{};
         /** @brief 纯文本渲染视图的逐行纯文本，用于点击定位源码。 */
         std::vector<std::wstring> previewPlainLines_;
         /** @brief 渲染行 → 源码行（纯文本，单调递增映射）。 */

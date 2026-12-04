@@ -109,6 +109,98 @@ namespace easypad
             }
         };
 
+        /** @brief 新建 Markdown 按钮图标：带折角的文档轮廓 + 字母 M，与空白页图标区分。 */
+        class MarkdownFileIcon : public ZufyUI::UIElement
+        {
+        public:
+            MarkdownFileIcon()
+            {
+                SetWidth(16.0f);
+                SetHeight(16.0f);
+            }
+
+            ZufyUI::Size MeasureOverride(const ZufyUI::Size&) override
+            {
+                return ZufyUI::Size(GetWidth() > 0.0f ? GetWidth() : 16.0f,
+                    GetHeight() > 0.0f ? GetHeight() : 16.0f);
+            }
+
+            void ArrangeOverride(const ZufyUI::Rect& finalRect) override
+            {
+                const float width = std::min(GetWidth() > 0.0f ? GetWidth() : 16.0f,
+                    finalRect.width);
+                const float height = std::min(GetHeight() > 0.0f ? GetHeight() : 16.0f,
+                    finalRect.height);
+                UIElement::ArrangeOverride(ZufyUI::Rect(
+                    finalRect.x + (finalRect.width - width) * 0.5f,
+                    finalRect.y + (finalRect.height - height) * 0.5f,
+                    width, height));
+            }
+
+            void Draw(ID2D1RenderTarget* renderTarget) override
+            {
+                if (!IsVisible() || renderTarget == nullptr)
+                {
+                    return;
+                }
+                const ZufyUI::Rect rect = GetArrangedRect();
+                if (rect.width <= 0.0f || rect.height <= 0.0f)
+                {
+                    return;
+                }
+
+                ZufyUI::Color color = ZufyUI::ThemeManager::AppTheme()
+                    .Get(ZufyUI::ThemeRole::TextSecondary);
+                if (!IsEffectivelyEnabled())
+                {
+                    color.a *= 0.4f;
+                }
+
+                Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
+                if (FAILED(renderTarget->CreateSolidColorBrush(color.ToD2D(), brush.GetAddressOf()))
+                    || !brush)
+                {
+                    return;
+                }
+
+                // 文档轮廓：右上角折角，与「新建文本」的空白页图标明显区分。
+                const float left = rect.x + 3.0f;
+                const float top = rect.y + 2.0f;
+                const float right = rect.x + rect.width - 3.0f;
+                const float bottom = rect.y + rect.height - 2.0f;
+                const float fold = 3.5f;
+                renderTarget->DrawLine(D2D1::Point2F(left, top),
+                    D2D1::Point2F(right - fold, top), brush.Get(), 1.0f);
+                renderTarget->DrawLine(D2D1::Point2F(right - fold, top),
+                    D2D1::Point2F(right, top + fold), brush.Get(), 1.0f);
+                renderTarget->DrawLine(D2D1::Point2F(right, top + fold),
+                    D2D1::Point2F(right, bottom), brush.Get(), 1.0f);
+                renderTarget->DrawLine(D2D1::Point2F(right, bottom),
+                    D2D1::Point2F(left, bottom), brush.Get(), 1.0f);
+                renderTarget->DrawLine(D2D1::Point2F(left, bottom),
+                    D2D1::Point2F(left, top), brush.Get(), 1.0f);
+                renderTarget->DrawLine(D2D1::Point2F(right - fold, top),
+                    D2D1::Point2F(right - fold, top + fold), brush.Get(), 1.0f);
+                renderTarget->DrawLine(D2D1::Point2F(right - fold, top + fold),
+                    D2D1::Point2F(right, top + fold), brush.Get(), 1.0f);
+
+                // 文档内部绘制字母 M，作为 Markdown 的识别标记。
+                const float mLeft = left + 2.0f;
+                const float mRight = right - 2.0f;
+                const float mTop = top + 5.0f;
+                const float mBottom = bottom - 3.0f;
+                const float mMiddle = (mLeft + mRight) * 0.5f;
+                renderTarget->DrawLine(D2D1::Point2F(mLeft, mBottom),
+                    D2D1::Point2F(mLeft, mTop), brush.Get(), 1.2f);
+                renderTarget->DrawLine(D2D1::Point2F(mLeft, mTop),
+                    D2D1::Point2F(mMiddle, mBottom - 2.0f), brush.Get(), 1.2f);
+                renderTarget->DrawLine(D2D1::Point2F(mMiddle, mBottom - 2.0f),
+                    D2D1::Point2F(mRight, mTop), brush.Get(), 1.2f);
+                renderTarget->DrawLine(D2D1::Point2F(mRight, mTop),
+                    D2D1::Point2F(mRight, mBottom), brush.Get(), 1.2f);
+            }
+        };
+
         ZufyUI::FontSpec MakeFont(float size, bool bold = false, bool italic = false,
             fonts::Role role = fonts::Role::UI)
         {
@@ -1152,6 +1244,7 @@ namespace easypad
             divider->SetBackgroundColor(theme.Get(ZufyUI::ThemeRole::Divider));
             divider->SetBackgroundCornerRadius(0.5f);
             toolbar_->AddChild(divider);
+            return divider;
         };
 
         auto makeIconButton = [this, transparent, theme](ZufyUI::Icon icon,
@@ -1206,17 +1299,32 @@ namespace easypad
 
         newTextButton_ = makeIconButton(ZufyUI::Icon::File, L"新建文本",
             L"新建普通文本（Ctrl+N）", [this]() { NewDocument(TextLanguage::PLAIN_TEXT); });
+        // 紧邻「新建文本」：自定义折角文档 + M 图标，避免与空白页入口混淆。
+        newMarkdownButton_ = makeIconButton(ZufyUI::Icon::None,
+            L"新建 Markdown 文档", L"新建 Markdown 文档",
+            [this]()
+            {
+                // 防抖：300ms 内的重复点击只生效一次，避免连点创建多个文档。
+                const auto now = std::chrono::steady_clock::now();
+                if (now - lastNewMarkdownClick_ < std::chrono::milliseconds(300))
+                {
+                    return;
+                }
+                lastNewMarkdownClick_ = now;
+                NewDocument(TextLanguage::MARKDOWN);
+            });
+        newMarkdownButton_->SetContent(std::make_shared<MarkdownFileIcon>());
         openButton_ = makeIconButton(ZufyUI::Icon::Open, L"打开",
             L"打开文本文件（Ctrl+O）", [this]() { OpenFilesDialog(); });
         saveButton_ = makeIconButton(ZufyUI::Icon::Save, L"保存",
             L"保存当前文档（Ctrl+S）", [this]() { SaveActiveDocument(false); });
 
-        addDivider();
+        toolbarDividerAfterFile_ = addDivider();
         undoButton_ = makeIconButton(ZufyUI::Icon::Undo, L"撤销",
             L"撤销（Ctrl+Z）", [this]() { if (editor_) editor_->Undo(); });
         redoButton_ = makeIconButton(ZufyUI::Icon::Redo, L"重做",
             L"重做（Ctrl+Y）", [this]() { if (editor_) editor_->Redo(); });
-        addDivider();
+        toolbarDividerAfterHistory_ = addDivider();
 
         headingButton_ = makeTextIconButton(L"H", L"标题", L"切换标题级别（# / ## / ###）",
             [this]() { if (editor_) editor_->ToggleHeading(); });
@@ -1249,7 +1357,7 @@ namespace easypad
         insertCodeBlockButton_ = makeTextIconButton(L"{}", L"插入代码块",
             L"插入 Markdown 代码块（Ctrl+Shift+C）",
             [this]() { OpenInsertCodeBlockDialog(); });
-        addDivider();
+        toolbarDividerAfterFormat_ = addDivider();
 
         formatButton_ = makeTextIconButton(L"格式化", L"格式化", L"格式化 JSON / YAML（Ctrl+Shift+F）",
             [this]() { FormatActiveDocument(); });
@@ -2215,20 +2323,42 @@ namespace easypad
         const bool isMarkdownLike = document != nullptr
             && (document->language == TextLanguage::MARKDOWN
                 || document->language == TextLanguage::PLAIN_TEXT);
+        const bool isPlainText = document != nullptr
+            && document->language == TextLanguage::PLAIN_TEXT;
         const bool isData = document != nullptr
             && (document->language == TextLanguage::JSON || document->language == TextLanguage::YAML);
 
-        const std::shared_ptr<ZufyUI::Button> markdownButtons[] = {
+        // 仅 Markdown 语义的排版按钮：TXT 下直接隐藏，其他格式保持原状。
+        const std::shared_ptr<ZufyUI::Button> markdownOnlyButtons[] = {
             headingButton_, boldButton_, italicButton_, linkButton_,
-            orderedButton_, bulletButton_, taskButton_, quoteButton_, codeButton_,
-            insertTableButton_, insertCodeBlockButton_
+            taskButton_, quoteButton_, codeButton_, insertCodeBlockButton_
         };
-        for (const std::shared_ptr<ZufyUI::Button>& button : markdownButtons)
+        for (const std::shared_ptr<ZufyUI::Button>& button : markdownOnlyButtons)
         {
             if (button)
             {
+                button->SetVisible(!isPlainText);
                 button->SetEnabled(isMarkdownLike);
             }
+        }
+
+        // TXT 保留的列表与表格按钮：保持可见并按格式启停。
+        const std::shared_ptr<ZufyUI::Button> listButtons[] = {
+            orderedButton_, bulletButton_, insertTableButton_
+        };
+        for (const std::shared_ptr<ZufyUI::Button>& button : listButtons)
+        {
+            if (button)
+            {
+                button->SetVisible(true);
+                button->SetEnabled(isMarkdownLike);
+            }
+        }
+
+        if (settingsButton_)
+        {
+            // TXT 精简工具栏不提供主题入口，避免出现无效按钮。
+            settingsButton_->SetVisible(!isPlainText);
         }
 
         if (formatButton_)
@@ -2238,6 +2368,11 @@ namespace easypad
         if (validateButton_)
         {
             validateButton_->SetVisible(isData);
+        }
+        if (toolbarDividerAfterFormat_)
+        {
+            // 格式化 / 校验整组隐藏时同步隐藏分隔线，避免残留占位。
+            toolbarDividerAfterFormat_->SetVisible(isData);
         }
     }
 
