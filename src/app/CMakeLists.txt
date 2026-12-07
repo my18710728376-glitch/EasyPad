@@ -26,6 +26,7 @@ add_executable(EasyPad WIN32
     ThemeSystem.cpp
     UiTheme.cpp
     UiDialogs.cpp
+    DiffWindow.cpp
     ViewModeToggle.cpp
     app.rc
     ${SCINTILLA_SOURCES}

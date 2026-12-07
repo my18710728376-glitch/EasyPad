@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "core/DiffService.h"
 #include "core/JsonService.h"
 #include "core/MarkdownInsertService.h"
 #include "core/MarkdownListService.h"
@@ -775,4 +776,155 @@ TEST_CASE("文本搜索：全字匹配与替换", "[text][search]")
     REQUIRE(text::findAllMatches("{\"key\": \"value\"}", "key", false, true).size() == 1);
     REQUIRE(text::findAllMatches("key: value\nkeyword: x\n", "key", false, true).size() == 1);
     REQUIRE(text::findAllMatches("# key\nkey word", "key", false, true).size() == 2);
+}
+
+TEST_CASE("文档对比：相同内容与空行拆分", "[diff]")
+{
+    using namespace easypad;
+
+    const DiffResult same = computeDiff("alpha\nbeta\n", "alpha\nbeta\n");
+    REQUIRE(same.identical);
+    REQUIRE(same.hunks.empty());
+    REQUIRE(same.leftLineCount == 2);
+    REQUIRE(same.rightLineCount == 2);
+
+    REQUIRE(splitLines("").empty());
+    REQUIRE(splitLines("a\r\nb\r\n") == std::vector<std::string>{ "a", "b" });
+    REQUIRE(splitLines("a\n\nb") == std::vector<std::string>{ "a", "", "b" });
+}
+
+TEST_CASE("文档对比：新增与删除行", "[diff]")
+{
+    using namespace easypad;
+
+    const DiffResult added = computeDiff("a\nb\n", "a\nx\nb\n");
+    REQUIRE_FALSE(added.identical);
+    REQUIRE(added.addedHunks == 1);
+    REQUIRE(added.hunks.size() == 1);
+    const DiffHunk& addedHunk = added.hunks[0];
+    REQUIRE(addedHunk.kind == DiffChangeKind::ADDED);
+    REQUIRE(addedHunk.leftStartLine == 1);
+    REQUIRE(addedHunk.leftLineCount == 0);
+    REQUIRE(addedHunk.rightStartLine == 1);
+    REQUIRE(addedHunk.rightLineCount == 1);
+    REQUIRE(addedHunk.lines.size() == 1);
+    REQUIRE(addedHunk.lines[0].leftLine == -1);
+    REQUIRE(addedHunk.lines[0].rightLine == 1);
+    REQUIRE(addedHunk.lines[0].kind == DiffChangeKind::ADDED);
+
+    const DiffResult removed = computeDiff("a\nx\nb\n", "a\nb\n");
+    REQUIRE_FALSE(removed.identical);
+    REQUIRE(removed.removedHunks == 1);
+    REQUIRE(removed.hunks.size() == 1);
+    REQUIRE(removed.hunks[0].kind == DiffChangeKind::REMOVED);
+    REQUIRE(removed.hunks[0].leftLineCount == 1);
+    REQUIRE(removed.hunks[0].rightLineCount == 0);
+    REQUIRE(removed.hunks[0].lines[0].leftLine == 1);
+    REQUIRE(removed.hunks[0].lines[0].rightLine == -1);
+}
+
+TEST_CASE("文档对比：行内字符级差异", "[diff]")
+{
+    using namespace easypad;
+
+    const std::string left = "hello world";
+    const std::string right = "hello brave world";
+    const DiffResult modified = computeDiff(left, right);
+    REQUIRE_FALSE(modified.identical);
+    REQUIRE(modified.modifiedHunks == 1);
+    REQUIRE(modified.hunks.size() == 1);
+    const DiffHunk& hunk = modified.hunks[0];
+    REQUIRE(hunk.kind == DiffChangeKind::MODIFIED);
+    REQUIRE(hunk.leftLineCount == 1);
+    REQUIRE(hunk.rightLineCount == 1);
+    REQUIRE(hunk.lines.size() == 1);
+    REQUIRE(hunk.lines[0].kind == DiffChangeKind::MODIFIED);
+    REQUIRE(hunk.lines[0].leftRanges.empty());
+    REQUIRE(hunk.lines[0].rightRanges.size() == 1);
+    REQUIRE(right.substr(hunk.lines[0].rightRanges[0].start,
+        hunk.lines[0].rightRanges[0].length) == "brave ");
+
+    // UTF-8 中文按码点比较，区间保持完整字符边界。
+    const std::string chineseLeft = "你好世界";
+    const std::string chineseRight = "你好新世界";
+    const DiffResult chinese = computeDiff(chineseLeft, chineseRight);
+    REQUIRE(chinese.hunks.size() == 1);
+    REQUIRE(chinese.hunks[0].lines.size() == 1);
+    REQUIRE(chinese.hunks[0].lines[0].leftRanges.empty());
+    REQUIRE(chinese.hunks[0].lines[0].rightRanges.size() == 1);
+    const DiffRange& chineseRange = chinese.hunks[0].lines[0].rightRanges[0];
+    REQUIRE(chineseRight.substr(chineseRange.start, chineseRange.length) == "新");
+
+    const DiffResult replaced = computeDiff("abc", "axc");
+    REQUIRE(replaced.hunks.size() == 1);
+    REQUIRE(replaced.hunks[0].lines[0].leftRanges.size() == 1);
+    REQUIRE(replaced.hunks[0].lines[0].rightRanges.size() == 1);
+    REQUIRE(replaced.hunks[0].lines[0].leftRanges[0].start == 1);
+    REQUIRE(replaced.hunks[0].lines[0].rightRanges[0].start == 1);
+}
+
+TEST_CASE("文档对比：多个差异与修改块内配对", "[diff]")
+{
+    using namespace easypad;
+
+    const DiffResult result = computeDiff("one\ntwo\nthree\nfour\n",
+        "one\nTWO\nthree\nfour\nfive\n");
+    REQUIRE(result.hunks.size() == 2);
+    REQUIRE(result.modifiedHunks == 1);
+    REQUIRE(result.addedHunks == 1);
+    REQUIRE(result.hunks[0].kind == DiffChangeKind::MODIFIED);
+    REQUIRE(result.hunks[0].leftStartLine == 1);
+    REQUIRE(result.hunks[0].rightStartLine == 1);
+    REQUIRE(result.hunks[1].kind == DiffChangeKind::ADDED);
+    REQUIRE(result.hunks[1].rightStartLine == 4);
+
+    // 变更块内行数不一致时：相似行配对为修改，多出的行拆成独立的删除差异点。
+    const DiffResult uneven = computeDiff("a\nb\nc", "a\nx");
+    REQUIRE(uneven.hunks.size() == 2);
+    REQUIRE(uneven.hunks[0].kind == DiffChangeKind::MODIFIED);
+    REQUIRE(uneven.hunks[0].leftStartLine == 1);
+    REQUIRE(uneven.hunks[0].rightStartLine == 1);
+    REQUIRE(uneven.hunks[0].leftLineCount == 1);
+    REQUIRE(uneven.hunks[0].rightLineCount == 1);
+    REQUIRE(uneven.hunks[0].lines[0].leftLine == 1);
+    REQUIRE(uneven.hunks[0].lines[0].rightLine == 1);
+    REQUIRE(uneven.hunks[1].kind == DiffChangeKind::REMOVED);
+    REQUIRE(uneven.hunks[1].leftStartLine == 2);
+    REQUIRE(uneven.hunks[1].leftLineCount == 1);
+    REQUIRE(uneven.hunks[1].lines[0].leftLine == 2);
+    REQUIRE(uneven.hunks[1].lines[0].rightLine == -1);
+}
+
+TEST_CASE("文档对比：修改、新增、删除混合场景", "[diff]")
+{
+    using namespace easypad;
+
+    const std::string leftText =
+        "alpha\nbeta\ngamma\ndelta\nepsilon\ngreeting: hello\n";
+    const std::string rightText =
+        "alpha\nbeta\ndelta\nepsilon\nzeta\ngreeting: hello world\n";
+    const DiffResult result = computeDiff(leftText, rightText);
+
+    REQUIRE(result.hunks.size() == 3);
+    REQUIRE(result.removedHunks == 1);
+    REQUIRE(result.addedHunks == 1);
+    REQUIRE(result.modifiedHunks == 1);
+
+    REQUIRE(result.hunks[0].kind == DiffChangeKind::REMOVED);
+    REQUIRE(result.hunks[0].leftStartLine == 2);
+    REQUIRE(result.hunks[0].leftLineCount == 1);
+
+    REQUIRE(result.hunks[1].kind == DiffChangeKind::ADDED);
+    REQUIRE(result.hunks[1].rightStartLine == 4);
+    REQUIRE(result.hunks[1].rightLineCount == 1);
+
+    REQUIRE(result.hunks[2].kind == DiffChangeKind::MODIFIED);
+    REQUIRE(result.hunks[2].leftStartLine == 5);
+    REQUIRE(result.hunks[2].rightStartLine == 5);
+    REQUIRE(result.hunks[2].lines.size() == 1);
+    REQUIRE(result.hunks[2].lines[0].leftRanges.empty());
+    REQUIRE(result.hunks[2].lines[0].rightRanges.size() == 1);
+    const DiffRange& range = result.hunks[2].lines[0].rightRanges[0];
+    REQUIRE(range.start == 15);
+    REQUIRE(range.length == 6);
 }

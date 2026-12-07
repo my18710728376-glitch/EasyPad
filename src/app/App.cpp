@@ -25,6 +25,7 @@
 #include "core/YamlService.h"
 
 #include "AppFonts.h"
+#include "DiffWindow.h"
 #include "UiDialogs.h"
 
 #undef min
@@ -38,6 +39,8 @@ namespace easypad
         constexpr int kAppIconResourceId = 101;
         /** @brief 模态对话框关闭后把焦点交还编辑器。 */
         constexpr UINT kFocusEditorMessage = WM_APP + 101;
+        /** @brief 标签切换请求：在当前输入事件派发结束后统一处理。 */
+        constexpr UINT kActivateTabMessage = WM_APP + 102;
 
         /** @brief 工具栏“插入表格”按钮使用的轻量表格图形（无文字）。 */
         class TableInsertIcon : public ZufyUI::UIElement
@@ -1336,6 +1339,34 @@ namespace easypad
                 }
                 return true;
             }
+            if (message == kActivateTabMessage)
+            {
+                // 关键：标签切换延迟到输入事件派发结束后执行。
+                // 若在标签按钮的 Clicked 回调里重建标签栏，ZufyUI 窗口仍持有
+                // 指向旧按钮的悬停/焦点/按下指针，连续点击时内存被复用会直接崩溃。
+                tabActivationPosted_ = false;
+                const int index = pendingTabIndex_;
+                pendingTabIndex_ = -1;
+                if (index >= 0 && pendingTabEpoch_ == documentEpoch_
+                    && index < static_cast<int>(documents_.size()))
+                {
+                    try
+                    {
+                        ActivateDocument(index);
+                    }
+                    catch (const std::exception& error)
+                    {
+                        OutputDebugStringA("EasyPad: tab activation failed: ");
+                        OutputDebugStringA(error.what());
+                        OutputDebugStringA("\n");
+                    }
+                    catch (...)
+                    {
+                        OutputDebugStringW(L"EasyPad: tab activation failed with unknown exception.\n");
+                    }
+                }
+                return true;
+            }
             if (message == WM_SETTINGCHANGE && lParam != 0
                 && std::wcscmp(reinterpret_cast<const wchar_t*>(lParam),
                     L"ImmersiveColorSet") == 0
@@ -1617,6 +1648,8 @@ namespace easypad
         fileMenu->AddItem(L"新建 Markdown     Ctrl+Shift+N", [this]() { NewDocument(TextLanguage::MARKDOWN); });
         fileMenu->AddSeparator();
         fileMenu->AddItem(L"打开…             Ctrl+O", [this]() { OpenFilesDialog(); });
+        fileMenu->AddItem(L"文档对比…         Ctrl+Shift+D", [this]() { ShowDiffWindow(); });
+        fileMenu->AddSeparator();
         fileMenu->AddItem(L"保存              Ctrl+S", [this]() { SaveActiveDocument(false); });
         fileMenu->AddItem(L"另存为…           Ctrl+Shift+S", [this]() { SaveActiveDocument(true); });
         fileMenu->AddSeparator();
@@ -2984,6 +3017,29 @@ namespace easypad
         return true;
     }
 
+    void App::RequestActivateDocument(int index)
+    {
+        if (index < 0 || index >= static_cast<int>(documents_.size()))
+        {
+            return;
+        }
+
+        // 只保留最后一次点击：连续快速点击 10 次也只会执行一次真正的切换。
+        pendingTabIndex_ = index;
+        pendingTabEpoch_ = documentEpoch_;
+        if (tabActivationPosted_)
+        {
+            return;
+        }
+        tabActivationPosted_ = true;
+        if (!PostMessageW(window_.GetHwnd(), kActivateTabMessage, 0, 0))
+        {
+            // 窗口正在销毁或消息投递失败：放弃本轮请求，避免留下无法消费的挂起状态。
+            tabActivationPosted_ = false;
+            pendingTabIndex_ = -1;
+        }
+    }
+
     void App::ActivateDocument(int index, bool force)
     {
         if (index < 0 || index >= static_cast<int>(documents_.size()))
@@ -3018,7 +3074,11 @@ namespace easypad
 
         if (editor_)
         {
-            editor_->SetLanguage(document.language);
+            // 语言未变化时跳过 Lexer 重建与整篇重新着色，降低连续切换开销。
+            if (editor_->GetLanguage() != document.language)
+            {
+                editor_->SetLanguage(document.language);
+            }
             editor_->SetTextSilently(document.text, document.caret);
             editor_->SetIssues(document.issues);
             editor_->SetWrap(wrap_);
@@ -3036,7 +3096,16 @@ namespace easypad
             }
         }
 
-        RefreshTabStrip();
+        // 标签数量一致时只原地更新选中样式，避免销毁仍被鼠标/焦点引用的按钮；
+        // 新增、关闭、恢复会话等结构变化仍需重建标签栏。
+        if (tabButtons_.size() != documents_.size())
+        {
+            RefreshTabStrip();
+        }
+        else
+        {
+            UpdateTabStripSelection();
+        }
         UpdateToolbarVisibility();
         UpdateStatus();
         UpdateWindowTitle();
@@ -3098,8 +3167,14 @@ namespace easypad
         const ZufyUI::Color accent = theme.Get(ZufyUI::ThemeRole::Accent);
         const ZufyUI::Color secondary = theme.Get(ZufyUI::ThemeRole::TextSecondary);
 
+        // 文档结构发生变化：代数递增，之前排队的切换请求自动作废。
+        ++documentEpoch_;
+
+        // 先释放按钮引用，再清空标签栏，确保旧按钮在本次重建中即被销毁。
+        tabButtons_.clear();
         tabBar_->ResetDragState();
         tabBar_->ClearChildren();
+        tabButtons_.reserve(documents_.size());
 
         for (int i = 0; i < static_cast<int>(documents_.size()); ++i)
         {
@@ -3141,7 +3216,7 @@ namespace easypad
                 {
                     return;
                 }
-                ActivateDocument(i);
+                RequestActivateDocument(i);
             });
             tabButton->Connect(tabButton->MouseDown, [this, i](float x, float y)
             {
@@ -3168,6 +3243,7 @@ namespace easypad
             }
             item->SetContextMenuFactory(tabMenuFactory);
             item->AddChild(tabButton);
+            tabButtons_.push_back(tabButton);
 
             auto closeButton = std::make_shared<ZufyUI::Button>(L"\u00D7");
             closeButton->SetWidth(24.0f);
@@ -3199,6 +3275,54 @@ namespace easypad
         addButton->Connect(addButton->Clicked, [this]() { NewDocument(TextLanguage::PLAIN_TEXT); });
         tabBar_->AddChild(addButton);
         tabBar_->SetDocumentCount(static_cast<int>(documents_.size()));
+        styledActiveIndex_ = activeIndex_;
+    }
+
+    void App::UpdateTabStripSelection()
+    {
+        if (!tabBar_ || tabButtons_.empty())
+        {
+            return;
+        }
+        const int count = std::min(static_cast<int>(tabButtons_.size()),
+            static_cast<int>(documents_.size()));
+        if (count <= 0)
+        {
+            return;
+        }
+
+        const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
+        const ZufyUI::Color surface = theme.Get(ZufyUI::ThemeRole::Surface);
+        const ZufyUI::Color hover = theme.Get(ZufyUI::ThemeRole::ControlHover);
+        const ZufyUI::Color pressed = theme.Get(ZufyUI::ThemeRole::ControlPressed);
+        const ZufyUI::Color accent = theme.Get(ZufyUI::ThemeRole::Accent);
+        const ZufyUI::Color secondary = theme.Get(ZufyUI::ThemeRole::TextSecondary);
+
+        const auto styleButton = [&](int index)
+        {
+            if (index < 0 || index >= count || !tabButtons_[static_cast<std::size_t>(index)])
+            {
+                return;
+            }
+            ZufyUI::Button& button = *tabButtons_[static_cast<std::size_t>(index)];
+            if (index == activeIndex_)
+            {
+                button.SetColors(surface, surface, surface);
+                button.SetTextColor(accent);
+                button.SetFont(MakeFont(12.0f, true));
+            }
+            else
+            {
+                button.SetColors(Transparent(), hover, pressed);
+                button.SetTextColor(secondary);
+                button.SetFont(MakeFont(12.0f, false));
+            }
+        };
+
+        // 只刷新受影响的两个按钮（旧选中项与新选中项），避免整条标签栏重排。
+        styleButton(styledActiveIndex_);
+        styleButton(activeIndex_);
+        styledActiveIndex_ = activeIndex_;
     }
 
     void App::ApplyTabReorder(const std::vector<int>& order, const std::vector<float>& landingOffsets)
@@ -4987,6 +5111,11 @@ namespace easypad
             OpenInsertCodeBlockDialog();
             return true;
         }
+        if (ctrl && shift && !alt && keyCode == 'D')
+        {
+            ShowDiffWindow();
+            return true;
+        }
         if (ctrl && !alt && !shift && keyCode == 'T')
         {
             OpenInsertTableDialog();
@@ -5114,6 +5243,13 @@ namespace easypad
     void App::ShowShortcuts()
     {
         ShowShortcutsDialog(window_);
+    }
+
+    void App::ShowDiffWindow()
+    {
+        const EditorThemeId themeId = editor_ ? editor_->GetTheme() : EditorThemeId::LIGHT;
+        ShowDiffWindowDialog(window_, themeId);
+        PostMessageW(window_.GetHwnd(), kFocusEditorMessage, 0, 0);
     }
 
     void App::ShowFind()

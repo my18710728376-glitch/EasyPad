@@ -88,10 +88,14 @@ namespace easypad
         void CloseDocument(int index);
         bool CanCloseApplication();
         void ActivateDocument(int index, bool force = false);
+        /** @brief 防抖的标签激活入口：合并连续点击，只处理最后一次请求。 */
+        void RequestActivateDocument(int index);
         void CycleDocument(int delta);
         int FindDocumentByPath(const std::wstring& path) const;
 
         void RefreshTabStrip();
+        /** @brief 仅原地更新标签选中样式，不销毁子元素（文档切换专用）。 */
+        void UpdateTabStripSelection();
         /** @brief 应用标签拖动排序：order 为文档下标的新顺序，landingOffsets 为重建后各槽位的初始视觉偏移。 */
         void ApplyTabReorder(const std::vector<int>& order, const std::vector<float>& landingOffsets);
         void UpdateWindowTitle();
@@ -188,6 +192,8 @@ namespace easypad
 
         void ShowAbout();
         void ShowShortcuts();
+        /** @brief 打开文档对比窗口：左右分屏、同步滚动并高亮行级/字符级差异。 */
+        void ShowDiffWindow();
         /** @brief 打开选项卡式查找/替换对话框（Ctrl+F，默认「查找」页）。 */
         void ShowFind();
         /** @brief 打开选项卡式查找/替换对话框并激活「替换」页（Ctrl+H）。 */
@@ -278,6 +284,16 @@ namespace easypad
 
         std::vector<TextDocument> documents_;
         int activeIndex_ = -1;
+        /** @brief 与 documents_ 下标一一对应的标签按钮，供切换时原地更新样式。 */
+        std::vector<std::shared_ptr<ZufyUI::Button>> tabButtons_;
+        /** @brief 上一次应用选中样式的标签下标，用于只刷新受影响的两个按钮。 */
+        int styledActiveIndex_ = -1;
+        /** @brief 待处理的标签切换请求（只保留最后一次点击）。 */
+        int pendingTabIndex_ = -1;
+        unsigned pendingTabEpoch_ = 0;
+        /** @brief 文档结构代数：文档增删/重排后让延迟的切换请求自动作废。 */
+        unsigned documentEpoch_ = 0;
+        bool tabActivationPosted_ = false;
         int untitledCounter_ = 1;
         /** @brief 查找/替换对话框之间共享的上次查询与选项。 */
         std::wstring lastFindQuery_;
