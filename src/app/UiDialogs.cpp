@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cwchar>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -72,6 +73,47 @@ namespace easypad
         private:
             HWND hwnd_ = nullptr;
         };
+
+        // 查找替换窗口是常驻的非阻塞窗口：窗口显示期间再次按 Ctrl+F / Ctrl+H 时
+        // 复用已有窗口并切换到对应选项卡，不再创建第二个弹窗。
+        struct FindDialogReuseState
+        {
+            HWND hwnd = nullptr;
+            std::function<void(bool)> activate;   // 参数：true = 查找页，false = 替换页
+        };
+        thread_local FindDialogReuseState g_findDialogReuse;
+
+        // 编辑器内容由独立顶层浮窗承载（ZufyUIHwndOverlay）。点击编辑器会把浮窗抬到
+        // 查找窗口之上，因此在前台切换到该浮窗时把查找窗口重新置前（不抢焦点）。
+        thread_local HWND g_findDialogKeepAboveHwnd = nullptr;
+        HWINEVENTHOOK g_findForegroundHook = nullptr;
+
+        void CALLBACK FindDialogForegroundProc(HWINEVENTHOOK, DWORD event, HWND hwnd,
+            LONG, LONG, DWORD, DWORD)
+        {
+            if (event != EVENT_SYSTEM_FOREGROUND || g_findDialogKeepAboveHwnd == nullptr)
+            {
+                return;
+            }
+            if (!IsWindow(g_findDialogKeepAboveHwnd) ||
+                !IsWindowEnabled(g_findDialogKeepAboveHwnd))
+            {
+                return;
+            }
+            HWND root = GetAncestor(hwnd, GA_ROOT);
+            if (root == nullptr)
+            {
+                return;
+            }
+            wchar_t className[64]{};
+            if (GetClassNameW(root, className, 64) == 0 ||
+                wcscmp(className, L"ZufyUIHwndOverlay") != 0)
+            {
+                return;
+            }
+            SetWindowPos(g_findDialogKeepAboveHwnd, HWND_TOP, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        }
 
         ZufyUI::Color Hex(int rrggbb, float alpha = 1.0f)
         {
@@ -252,7 +294,7 @@ namespace easypad
         void RunDialog(const std::shared_ptr<ZufyUI::Window>& dialog, ZufyUI::Window& owner,
             const std::shared_ptr<ZufyUI::UIElement>& focusTarget = nullptr,
             const ZufyUI::Thickness& margin = ZufyUI::Thickness(26, 18, 26, 18),
-            float spacing = 14.0f, bool dismissOnOutside = true)
+            float spacing = 14.0f, bool dismissOnOutside = true, bool blockOwner = true)
         {
             if (!dialog)
             {
@@ -275,7 +317,8 @@ namespace easypad
             {
                 outsideClickGuard = std::make_unique<ModalOutsideClickGuard>(dialog->GetHwnd());
             }
-            dialog->RunModal(&owner);
+            // blockOwner=false：保持主界面可用（标签栏可切换文件），嵌套消息循环继续为弹窗服务。
+            dialog->RunModal(&owner, blockOwner);
         }
 
         struct ShortcutEntry
@@ -884,6 +927,16 @@ namespace easypad
 
     void ShowFindReplaceDialog(ZufyUI::Window& owner, FindReplaceHost host, bool startOnReplace)
     {
+        // 窗口已存在则直接复用：切到对应选项卡并置前，避免重复弹窗。
+        if (g_findDialogReuse.hwnd != nullptr && IsWindow(g_findDialogReuse.hwnd))
+        {
+            if (g_findDialogReuse.activate)
+            {
+                g_findDialogReuse.activate(!startOnReplace);
+            }
+            return;
+        }
+
         auto dialog = CreateModalWindow(owner, 564, 368, L"查找与替换");
         if (!dialog)
         {
@@ -893,6 +946,8 @@ namespace easypad
         // 设计稿为浅色紫调卡片：隐藏系统标题栏，由内部页眉承担标题与关闭按钮。
         dialog->SetTitleBarVisible(false);
         dialog->SetBackdrop(ZufyUI::Backdrop::None, 0xFFFCF2F5);
+        // 拖动时把窗口限制在主窗口客户区内，保证不会被拖出主界面可视区域。
+        dialog->SetMoveBounds(ZufyUI::Window::MoveBounds::OwnerClient);
 
         // 每个选项卡拥有独立的控件与状态，只共享后端搜索/替换能力。
         struct Pane
@@ -1231,19 +1286,24 @@ namespace easypad
         const Pane findPane = buildFindPane();
         const Pane replacePane = buildReplacePane();
 
-        // 页眉：放大镜 + 标题 + 关闭。
+        // 页眉：放大镜 + 标题 + 关闭。页眉整行作为拖动区，关闭按钮保持可点击。
         auto header = std::make_shared<ZufyUI::RowBox>();
         header->SetHeight(24.0f);
         header->SetSpacing(8.0f);
         header->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+        header->SetDraggable(true);
         auto headerIcon = MakeLabel(L"", 15.0f, Hex(kFdAccent));
         headerIcon->SetIcon(ZufyUI::Icon::Search, 18.0f);
         headerIcon->SetWidth(20.0f);
+        headerIcon->SetDraggable(true);
         header->AddChild(headerIcon);
-        header->AddChild(MakeLabel(L"查找与替换", 15.0f, Hex(kFdText), true));
+        auto headerTitle = MakeLabel(L"查找与替换", 15.0f, Hex(kFdText), true);
+        headerTitle->SetDraggable(true);
+        header->AddChild(headerTitle);
         auto headerStretch = std::make_shared<ZufyUI::Label>(L"");
-        headerStretch->SetHeight(1.0f);
+        headerStretch->SetHeight(24.0f);
         headerStretch->SetHorizontalStretchWeight(1.0f);
+        headerStretch->SetDraggable(true);
         header->AddChild(headerStretch);
         auto closeButton = std::make_shared<ZufyUI::Button>();
         closeButton->SetIcon(ZufyUI::Icon::Close, 12.0f);
@@ -1374,6 +1434,22 @@ namespace easypad
         replaceTab.button->Connect(replaceTab.button->Clicked,
             [switchTab]() { switchTab(false); });
 
+        g_findDialogReuse.hwnd = dialog->GetHwnd();
+        g_findDialogReuse.activate = [dialog, switchTab](bool findActive)
+        {
+            switchTab(findActive);
+            dialog->Show();
+            dialog->Raise();
+            SetForegroundWindow(dialog->GetHwnd());
+        };
+        g_findDialogKeepAboveHwnd = dialog->GetHwnd();
+        if (g_findForegroundHook == nullptr)
+        {
+            g_findForegroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND, nullptr, FindDialogForegroundProc,
+                GetCurrentProcessId(), 0, WINEVENT_OUTOFCONTEXT);
+        }
+
         auto content = std::make_shared<ZufyUI::ColumnBox>();
         content->SetSpacing(8.0f);
         content->SetMargin(ZufyUI::Thickness(28, 10, 28, 10));
@@ -1403,8 +1479,16 @@ namespace easypad
             findPane.refresh();
         }
 
+        // 非阻塞显示：主界面（标签栏、菜单等）保持可用；窗口关闭后返回并恢复编辑器焦点。
         RunDialog(dialog, owner, startOnReplace ? replacePane.query : findPane.query,
-            ZufyUI::Thickness(6, 6, 6, 6), 0.0f, false);
+            ZufyUI::Thickness(6, 6, 6, 6), 0.0f, false, false);
+        if (g_findForegroundHook != nullptr)
+        {
+            UnhookWinEvent(g_findForegroundHook);
+            g_findForegroundHook = nullptr;
+        }
+        g_findDialogKeepAboveHwnd = nullptr;
+        g_findDialogReuse = FindDialogReuseState{};
     }
 
     std::wstring ShowRenameTabDialog(ZufyUI::Window& owner, const std::wstring& currentName)

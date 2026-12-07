@@ -5764,7 +5764,9 @@ namespace detail { inline bool DebugEnabled(); }                          // 前
         // 以“模态”方式运行本窗口：官方做法 —— 用 EnableWindow(FALSE) 禁用所有者，
         // 把本窗口设为活动窗口，再跑一个嵌套消息循环；结束时恢复所有者。
         // 点击被禁用的所有者时，系统会自行给出提示（蜂鸣/闪烁），不需要任何钩子。
-        int RunModal(Window* owner = nullptr) {
+        // blockOwner 为 false 时保持所有者可用（消息循环照常运行），用于查找替换这类
+        // 需要与主界面并存的常驻窗口：主界面（含标签栏）可继续交互，但调用方仍阻塞到窗口关闭。
+        int RunModal(Window* owner = nullptr, bool blockOwner = true) {
             if (!hwnd_) return 0;
             // 关键：进入模态前放弃本线程可能仍持有的鼠标捕获（Win32 SetCapture）。
             //   典型场景：按钮点击在 Window::OnMouseUp 里触发 → 槽里 new MessageBox 并 RunModal；
@@ -5778,7 +5780,7 @@ namespace detail { inline bool DebugEnabled(); }                          // 前
             if (!ownerHwnd) ownerHwnd = GetActiveWindow();
             if (ownerHwnd == hwnd_) ownerHwnd = nullptr;   // 不要禁用自己
             // 记录原使能状态：支持模态嵌套（内层不要再“恢复”外层禁用的 owner，否则鼠标会在外层模态期间复活/卡死）
-            bool ownerWasEnabled = ownerHwnd && IsWindowEnabled(ownerHwnd) != FALSE;
+            bool ownerWasEnabled = blockOwner && ownerHwnd && IsWindowEnabled(ownerHwnd) != FALSE;
             if (ownerWasEnabled) EnableWindow(ownerHwnd, FALSE);
 
             // 模态期间还要禁用 owner 名下其它可见的顶层 owned 窗口（如原生 HWND 编辑器宿主浮窗）。
@@ -5790,7 +5792,7 @@ namespace detail { inline bool DebugEnabled(); }                          // 前
                 bool wasEnabled;
             };
             std::vector<OwnedWindowSnapshot> disabledOwnedWindows;
-            if (ownerHwnd)
+            if (blockOwner && ownerHwnd)
             {
                 struct EnumContext
                 {
@@ -6616,14 +6618,6 @@ namespace detail { inline bool DebugEnabled(); }                          // 前
                         mmi->ptMinTrackSize.y = rect.bottom - rect.top;
                     }
                 }
-                if (!resizable_) {   // 不可缩放：禁止最大化（双击标题栏 / SW_MAXIMIZE 也不生效）
-                    RECT rc{}; GetWindowRect(hwnd_, &rc);
-                    LONG w = rc.right - rc.left, h = rc.bottom - rc.top;
-                    if (w > 0) mmi->ptMaxTrackSize.x = w;
-                    if (h > 0) mmi->ptMaxTrackSize.y = h;
-                    mmi->ptMaxSize.x = mmi->ptMaxTrackSize.x;
-                    mmi->ptMaxSize.y = mmi->ptMaxTrackSize.y;
-                }
                 // 自定义边框：最大化时用显示器工作区，避免盖住任务栏
                 if (customFrame_) {
                     HMONITOR mon = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
@@ -6636,6 +6630,14 @@ namespace detail { inline bool DebugEnabled(); }                          // 前
                         mmi->ptMaxTrackSize.x = mmi->ptMaxSize.x;
                         mmi->ptMaxTrackSize.y = mmi->ptMaxSize.y;
                     }
+                }
+                if (!resizable_) {   // 不可缩放：禁止最大化（双击标题栏 / SW_MAXIMIZE / 边缘吸附均不生效）
+                    RECT rc{}; GetWindowRect(hwnd_, &rc);
+                    LONG w = rc.right - rc.left, h = rc.bottom - rc.top;
+                    if (w > 0) mmi->ptMaxTrackSize.x = w;
+                    if (h > 0) mmi->ptMaxTrackSize.y = h;
+                    mmi->ptMaxSize.x = mmi->ptMaxTrackSize.x;
+                    mmi->ptMaxSize.y = mmi->ptMaxTrackSize.y;
                 }
                 return 0;
             }
