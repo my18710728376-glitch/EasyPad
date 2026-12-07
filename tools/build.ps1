@@ -35,38 +35,40 @@ if (-not $ninja) {
 $rcCompiler = $null
 $mtTool = $null
 
+$msvcRoot = $env:EASYPAD_MSVC_ROOT
+if (-not $msvcRoot) {
+    $msvcRoot = Join-Path $env:USERPROFILE ".cache\msvc\Contents\VC\Tools\MSVC\14.44.35207"
+}
+$sdkInclude = $env:EASYPAD_WINSDK_INCLUDE
+if (-not $sdkInclude) {
+    $sdkInclude = Join-Path $env:USERPROFILE ".cache\winsdk\pkg\c\Include\10.0.28000.0"
+}
+$sdkLib = $env:EASYPAD_WINSDK_LIB
+if (-not $sdkLib) {
+    $sdkLib = Join-Path $env:USERPROFILE ".cache\winsdk_x64\c"
+}
+$sdkBin = $env:EASYPAD_WINSDK_BIN
+if (-not $sdkBin) {
+    $sdkBin = Join-Path $env:USERPROFILE ".cache\winsdk\pkg\c\bin\10.0.28000.0\x64"
+}
+
+$cachedCl = Join-Path $msvcRoot "bin\Hostx64\x64\cl.exe"
 $hasCompiler = (Get-Command cl.exe -ErrorAction SilentlyContinue) -ne $null
-if (-not $hasCompiler) {
-    $msvcRoot = $env:EASYPAD_MSVC_ROOT
-    if (-not $msvcRoot) {
-        $msvcRoot = Join-Path $env:USERPROFILE ".cache\msvc\Contents\VC\Tools\MSVC\14.44.35207"
-    }
-    $sdkInclude = $env:EASYPAD_WINSDK_INCLUDE
-    if (-not $sdkInclude) {
-        $sdkInclude = Join-Path $env:USERPROFILE ".cache\winsdk\pkg\c\Include\10.0.28000.0"
-    }
-    $sdkLib = $env:EASYPAD_WINSDK_LIB
-    if (-not $sdkLib) {
-        $sdkLib = Join-Path $env:USERPROFILE ".cache\winsdk_x64\c"
-    }
-    $sdkBin = $env:EASYPAD_WINSDK_BIN
-    if (-not $sdkBin) {
-        $sdkBin = Join-Path $env:USERPROFILE ".cache\winsdk\pkg\c\bin\10.0.28000.0\x64"
-    }
+if (-not $hasCompiler -and -not (Test-Path $cachedCl)) {
+    throw "MSVC was not found. Run this script from a Visual Studio Developer PowerShell, or install VS Build Tools with the C++ workload."
+}
 
-    if (-not (Test-Path (Join-Path $msvcRoot "bin\Hostx64\x64\cl.exe"))) {
-        throw "MSVC was not found. Run this script from a Visual Studio Developer PowerShell, or install VS Build Tools with the C++ workload."
+if (Test-Path $cachedCl) {
+    if (-not $hasCompiler) {
+        $env:PATH = (Join-Path $msvcRoot "bin\Hostx64\x64") + ";" + $sdkBin + ";" + $env:PATH
     }
-    if (-not (Test-Path $sdkInclude)) {
-        throw "Windows SDK headers were not found. Set EASYPAD_WINSDK_INCLUDE."
+    # cl.exe 已在 PATH 中时也要补足 INCLUDE/LIB：普通 PowerShell 往往只有 cl 路径而没有 SDK 环境变量
+    if ((Test-Path $sdkInclude) -and (-not $env:INCLUDE -or $env:INCLUDE.IndexOf((Join-Path $sdkInclude "ucrt"), [StringComparison]::OrdinalIgnoreCase) -lt 0)) {
+        $env:INCLUDE = $msvcRoot + "\include;" + $sdkInclude + "\ucrt;" + $sdkInclude + "\um;" + $sdkInclude + "\shared;" + $sdkInclude + "\winrt"
     }
-    if (-not (Test-Path $sdkLib)) {
-        throw "Windows SDK libraries were not found. Set EASYPAD_WINSDK_LIB."
+    if ((Test-Path $sdkLib) -and (-not $env:LIB -or $env:LIB.IndexOf((Join-Path $sdkLib "ucrt\x64"), [StringComparison]::OrdinalIgnoreCase) -lt 0)) {
+        $env:LIB = $msvcRoot + "\lib\x64;" + $sdkLib + "\ucrt\x64;" + $sdkLib + "\um\x64"
     }
-
-    $env:PATH = (Join-Path $msvcRoot "bin\Hostx64\x64") + ";" + $sdkBin + ";" + $env:PATH
-    $env:INCLUDE = $msvcRoot + "\include;" + $sdkInclude + "\ucrt;" + $sdkInclude + "\um;" + $sdkInclude + "\shared;" + $sdkInclude + "\winrt"
-    $env:LIB = $msvcRoot + "\lib\x64;" + $sdkLib + "\ucrt\x64;" + $sdkLib + "\um\x64"
     $env:VSLANG = "1033"
 
     $candidateRc = Join-Path $sdkBin "rc.exe"
