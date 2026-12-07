@@ -4,7 +4,7 @@
 
 界面使用 Direct2D / DirectComposition 绘制，编辑核心由 Scintilla 5 + Lexilla 提供；核心业务逻辑与 UI 解耦为独立的 `easypad_core` 静态库，可单独构建和测试。
 
-当前版本：**1.0.4**
+当前版本：**1.1.0**
 
 ---
 
@@ -197,7 +197,7 @@ ctest --test-dir build/msvc --output-on-failure
 ctest --test-dir build/msvc --output-on-failure
 ```
 
-当前测试集包含 **12 个测试用例、76 项断言**，覆盖文本工具、JSON / YAML 校验与格式化、Markdown 列表变换与预览解析。
+当前测试集包含 **30 个测试用例、290 项断言**，覆盖文本工具、JSON / YAML 校验与格式化、Markdown 列表变换与预览解析，以及文档对比的行级 / 字符级差异识别。
 
 ---
 
@@ -211,6 +211,8 @@ ctest --test-dir build/msvc --output-on-failure
 - 查找与替换：采用「查找 / 替换」选项卡式面板，两个页面各自独立输入与操作；支持区分大小写、全字匹配（中英文）、`\n` 换行匹配，以及「当前文件 / 全部已打开文件」范围；匹配高亮可预览，替换支持撤销。「全部查找」在底部打开按文件分组的查找结果面板，可折叠分组、点击跳转；窗口为可拖动的非阻塞常驻窗口，拖动页眉可在主窗口内移动，显示期间标签栏保持可用，`Ctrl+F` / `Ctrl+H` 复用同一窗口并切换选项卡。
 - 标签页右键菜单：关闭左侧/右侧/其他标签与重命名。
 - 标签页拖动排序：按住标签左右拖动调整顺序，拖动时被拖动标签跟随鼠标、其余标签平滑让位，并显示目标槽位占位块与插入指示线；松开后平滑落位，顺序随会话保存并在下次启动恢复。
+- 标签切换请求合并与原地样式更新：连续快速点击多个标签时只执行最后一次切换，切换过程不再重建标签栏，界面保持即时响应，不会出现卡顿或崩溃。
+- 文档对比：通过 `Ctrl+Shift+D` 或 **文件 → 文档对比…** 选择两个文本文件，左右分屏同步滚动展示完整内容；行级 + 字符级识别修改 / 新增 / 删除差异，修改红色标注、右侧新增绿色标注、左侧删除红色系标注；差异列表与「定位」按钮联动，`F7` / `Shift+F7` 或上一个 / 下一个按钮循环遍历，窄窗口自动隐藏差异列表。
 - 打开 UTF-8、UTF-8 BOM、UTF-16 LE / BE 文本（UTF-16 需带 BOM），保存时保持原编码。
 - 自动识别并保留 LF / CRLF 换行风格。
 - 二进制内容检测：前 4KB 出现 NUL 时拒绝作为文本打开。
@@ -305,6 +307,14 @@ ctest --test-dir build/msvc --output-on-failure
 - 关闭多个标签时，如遇未保存文档会逐个提示，取消则停止后续关闭。
 - 重命名仅修改标签显示名称，不改变磁盘文件名。
 
+**文档对比**
+
+- `Ctrl+Shift+D` 或 **文件 → 文档对比…**：打开对比窗口，分别选择左侧与右侧文件。
+- 顶部工具栏可随时更换文件、交换左右内容或重新对比；统计区显示修改 / 新增 / 删除的差异数量。
+- 左右区域同步滚动，差异行整行着色；修改行内的具体字符差异以红色方框标出。
+- 点击右侧差异列表条目或「定位」按钮可跳转到对应位置；「上一个差异」/「下一个差异」或 `F7` / `Shift+F7` 可循环遍历全部差异。
+- 窗口宽度小于 940 DIP 时自动隐藏差异列表，仅保留导航按钮；重新拉宽后列表恢复显示。
+
 **新建文档**
 
 - `Ctrl+N`：新建普通文本。
@@ -362,6 +372,8 @@ ctest --test-dir build/msvc --output-on-failure
 | `Ctrl+Shift+S` | 另存为 |
 | `Ctrl+W` | 关闭当前标签 |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 切换标签 |
+| `Ctrl+Shift+D` | 打开文档对比窗口 |
+| `F7` / `Shift+F7` | 下一个 / 上一个差异（文档对比窗口） |
 | `Ctrl+Shift+V` | 切换 Markdown 视图 |
 | `Ctrl+B` / `Ctrl+I` | 加粗 / 斜体 |
 | `Ctrl+K` | 插入链接 |
@@ -764,13 +776,15 @@ EasyPad/
 │  │  ├─ JsonService.h/.cpp    # JSON 校验与格式化
 │  │  ├─ YamlService.h/.cpp    # YAML 校验与缩进规范化
 │  │  ├─ MarkdownListService.h/.cpp  # Markdown 列表切换、缩进、回车续写
-│  │  └─ MarkdownPreview.h/.cpp      # Markdown 预览模型
+│  │  ├─ MarkdownPreview.h/.cpp      # Markdown 预览模型
+│  │  └─ DiffService.h/.cpp          # 行级 + 字符级文档差异识别
 │  └─ app/                     # ZufyUI + Scintilla 桌面应用
 │     ├─ main.cpp
 │     ├─ App.h/.cpp            # 主窗口、菜单、文档与主题管理
 │     ├─ EditorHost.h/.cpp     # Scintilla 宿主与编辑命令
 │     ├─ EditorThemes.h/.cpp   # 六套编辑器配色
 │     ├─ ViewModeToggle.h/.cpp # 标题栏编辑/预览胶囊
+│     ├─ DiffWindow.h/.cpp     # 文档对比窗口（分屏、同步滚动、差异导航）
 │     ├─ app.rc                # 应用资源
 │     └─ res/EasyPad.ico       # 多尺寸应用图标
 ├─ tests/
