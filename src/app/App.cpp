@@ -747,6 +747,507 @@ namespace easypad
         }
     }
 
+    /**
+     * @brief 标签栏行容器：在 RowBox 布局之上提供「左右拖动排序」能力。
+     *
+     * 设计要点：
+     *  - 拖动期间不重建子元素，也不修改布局；通过 GetChildRenderTransform 给标签叠加绘制平移：
+     *    被拖动标签实时跟随鼠标，其余标签平滑移动到目标槽位；
+     *  - 插入位置由被拖动标签中心与其余标签（保持原相对顺序、紧凑排列）的中点比较得出，
+     *    结果限制在 [0, N-1]，因此拖到最左/最右或鼠标移出标签栏都能得到确定结果；
+     *  - 松开鼠标后由宿主应用提交新顺序并重建标签，重建后通过 PlayLanding 把每个标签
+     *    从松开瞬间的位置平滑过渡到新槽位（落位动画）；
+     *  - 偏移只影响绘制，不影响布局与命中测试；拖动期间由本元素独占鼠标捕获，
+     *    捕获被系统夺走时自动取消，不改变文档顺序。
+     */
+    class TabStripRow final : public ZufyUI::RowBox
+    {
+    public:
+        using ReorderHandler = std::function<void(const std::vector<int>& order,
+            const std::vector<float>& landingOffsets)>;
+
+        /** @brief 设置排序提交回调：order 为文档下标的新顺序，landingOffsets 按槽位给出初始视觉偏移。 */
+        void SetReorderHandler(ReorderHandler handler)
+        {
+            reorderHandler_ = std::move(handler);
+        }
+
+        /** @brief 是否有标签正在拖动（用于避免拖动结束时误触发标签切换）。 */
+        bool IsDragActive() const
+        {
+            return dragActive_;
+        }
+
+        /** @brief 标签重建后同步文档数量（不含末尾“+”按钮）。 */
+        void SetDocumentCount(int count)
+        {
+            docCount_ = count > 0 ? count : 0;
+        }
+
+        /** @brief 标签按下：记录起点并接管鼠标捕获；横向移动超过阈值后进入拖动。 */
+        void ArmDrag(int docIndex, int docCount, float x, float y)
+        {
+            (void)y;   // 只按横向位移判定拖动
+            CancelDragImmediate();
+            RefreshChildren();
+            const std::vector<ZufyUI::UIElement*>& children = GetChildren();
+            if (docCount < 1 || docIndex < 0 || docIndex >= docCount
+                || docCount > static_cast<int>(children.size()))
+            {
+                return;
+            }
+            docCount_ = docCount;
+            pending_ = true;
+            pendingDoc_ = docIndex;
+            dragStartX_ = x;
+            lastPointerX_ = x;
+            const ZufyUI::Rect rect = children[static_cast<size_t>(docIndex)]->GetArrangedRect();
+            grabOffset_ = ZufyUI::clamp(x - rect.x, 0.0f, rect.width);
+            if (ZufyUI::Window* window = GetWindow())
+            {
+                window->SetMouseCapture(this);
+            }
+        }
+
+        void OnMouseMove(float x, float y) override
+        {
+            (void)y;   // 拖动只跟随横向位置
+            if (!pending_ && !dragActive_)
+            {
+                return;
+            }
+            lastPointerX_ = x;
+            if (!dragActive_)
+            {
+                // 超过阈值才进入拖动，避免影响普通点击
+                if (std::fabs(x - dragStartX_) < kDragThreshold)
+                {
+                    return;
+                }
+                if (!BeginDragVisual())
+                {
+                    pending_ = false;
+                    if (ZufyUI::Window* window = GetWindow())
+                    {
+                        window->ReleaseMouseCapture(this);
+                    }
+                    return;
+                }
+            }
+            UpdateDragVisual();
+        }
+
+        void OnMouseUp(float x, float y) override
+        {
+            (void)y;
+            lastPointerX_ = x;
+            if (dragActive_)
+            {
+                UpdateDragVisual();
+                FinishDrag();
+            }
+            else
+            {
+                pending_ = false;
+            }
+            // 无论是否发生拖动都要释放元素级捕获，否则下一次点击会被本元素吞掉
+            if (ZufyUI::Window* window = GetWindow())
+            {
+                window->ReleaseMouseCapture(this);
+            }
+        }
+
+        /** @brief 鼠标捕获被系统夺走（切窗等）：取消拖动，保持原有顺序。 */
+        void OnPointerCancel() override
+        {
+            const bool wasDragging = dragActive_;
+            pending_ = false;
+            if (wasDragging)
+            {
+                CancelDrag();
+            }
+            if (ZufyUI::Window* window = GetWindow())
+            {
+                window->ReleaseMouseCapture(this);
+            }
+        }
+
+        /** @brief 标签重建前重置拖动状态，避免残留旧子元素指针。 */
+        void ResetDragState()
+        {
+            CancelDragImmediate();
+        }
+
+        /** @brief 重建标签后播放落位动画：offsetsBySlot 为每个槽位的初始视觉偏移。 */
+        void PlayLanding(const std::vector<float>& offsetsBySlot)
+        {
+            dragActive_ = false;
+            childrenDirty_ = true;
+            RefreshChildren();
+            slotElements_.clear();
+            const std::vector<ZufyUI::UIElement*>& children = GetChildren();
+            const int count = std::min(docCount_, static_cast<int>(children.size()));
+            slotElements_.reserve(static_cast<size_t>(count));
+            for (int index = 0; index < count; ++index)
+            {
+                slotElements_.push_back(children[static_cast<size_t>(index)]);
+            }
+            offset_ = offsetsBySlot;
+            targetOffset_.assign(offsetsBySlot.size(), 0.0f);
+            landing_ = true;
+            RequestRepaint();
+        }
+
+        D2D1::Matrix3x2F GetChildRenderTransform(ZufyUI::UIElement* child) const override
+        {
+            const size_t count = std::min(offset_.size(), slotElements_.size());
+            for (size_t index = 0; index < count; ++index)
+            {
+                if (slotElements_[index] != child)
+                {
+                    continue;
+                }
+                if (std::fabs(offset_[index]) < 0.01f)
+                {
+                    return D2D1::Matrix3x2F::Identity();
+                }
+                return D2D1::Matrix3x2F::Translation(offset_[index], 0.0f);
+            }
+            return D2D1::Matrix3x2F::Identity();
+        }
+
+        void RefreshChildren() override
+        {
+            ZufyUI::RowBox::RefreshChildren();
+            if (!dragActive_ || draggedElement_ == nullptr)
+            {
+                return;
+            }
+            auto it = std::find(childrenView_.begin(), childrenView_.end(), draggedElement_);
+            if (it == childrenView_.end())
+            {
+                return;
+            }
+            // 被拖动标签最后绘制，避免与相邻标签重叠时被遮挡
+            std::rotate(it, it + 1, childrenView_.end());
+        }
+
+        void UpdateAnimation(float deltaTime) override
+        {
+            ZufyUI::RowBox::UpdateAnimation(deltaTime);
+            bool changed = false;
+            const float factor = std::min(1.0f, std::max(0.0f, deltaTime * kAnimationSpeed));
+            for (size_t index = 0; index < offset_.size(); ++index)
+            {
+                if (dragActive_ && static_cast<int>(index) == draggedDoc_)
+                {
+                    continue;   // 被拖动标签由鼠标位置直接驱动
+                }
+                const float target = landing_ ? 0.0f : targetOffset_[index];
+                const float diff = target - offset_[index];
+                if (std::fabs(diff) <= kSnapThreshold)
+                {
+                    if (offset_[index] != target)
+                    {
+                        offset_[index] = target;
+                        changed = true;
+                    }
+                    continue;
+                }
+                offset_[index] += diff * factor;
+                changed = true;
+            }
+            if (changed)
+            {
+                RequestRepaint();
+            }
+        }
+
+        bool HasActiveAnimation() const override
+        {
+            if (dragActive_)
+            {
+                return true;
+            }
+            for (float value : offset_)
+            {
+                if (std::fabs(value) > kSnapThreshold)
+                {
+                    return true;
+                }
+            }
+            return ZufyUI::RowBox::HasActiveAnimation();
+        }
+
+        void Draw(ID2D1RenderTarget* renderTarget) override
+        {
+            if (!dragActive_ || renderTarget == nullptr || draggedDoc_ < 0
+                || draggedDoc_ >= static_cast<int>(targetX_.size()))
+            {
+                return;
+            }
+            const ZufyUI::Color accent = ZufyUI::ThemeManager::AppTheme().Get(ZufyUI::ThemeRole::Accent);
+            if (!indicatorBrush_)
+            {
+                if (FAILED(renderTarget->CreateSolidColorBrush(accent.ToD2D(),
+                    indicatorBrush_.GetAddressOf())))
+                {
+                    return;
+                }
+            }
+            const float holeX = targetX_[static_cast<size_t>(draggedDoc_)];
+            const float holeWidth = widthOf_[static_cast<size_t>(draggedDoc_)];
+            const float top = slotTop_ + 2.0f;
+            const float bottom = slotTop_ + std::max(12.0f, slotHeight_ - 2.0f);
+
+            // 目标槽位占位块：即使被拖动标签遮挡，也能提示松开后的落点
+            ZufyUI::Color ghost = accent;
+            ghost.a *= 0.16f;
+            indicatorBrush_->SetColor(ghost.ToD2D());
+            renderTarget->FillRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(holeX, top, holeX + holeWidth, bottom), 8.0f, 8.0f),
+                indicatorBrush_.Get());
+
+            // 插入位置指示线：位于目标槽位之前的间隙中
+            const float lineX = holeX - GetSpacing() * 0.5f;
+            const float lineTop = slotTop_ + 6.0f;
+            const float lineBottom = slotTop_ + std::max(12.0f, slotHeight_ - 6.0f);
+            indicatorBrush_->SetColor(accent.ToD2D());
+            renderTarget->FillRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(lineX - 1.5f, lineTop, lineX + 1.5f, lineBottom), 1.5f, 1.5f),
+                indicatorBrush_.Get());
+        }
+
+        void ReleaseDeviceResources() override
+        {
+            indicatorBrush_.Reset();
+            ZufyUI::RowBox::ReleaseDeviceResources();
+        }
+
+    private:
+        static constexpr float kDragThreshold = 4.0f;
+        static constexpr float kAnimationSpeed = 22.0f;
+        static constexpr float kSnapThreshold = 0.35f;
+
+        bool BeginDragVisual()
+        {
+            RefreshChildren();
+            const std::vector<ZufyUI::UIElement*>& children = GetChildren();
+            if (pendingDoc_ < 0 || pendingDoc_ >= docCount_
+                || docCount_ > static_cast<int>(children.size()))
+            {
+                return false;
+            }
+
+            dragActive_ = true;
+            draggedDoc_ = pendingDoc_;
+            draggedElement_ = children[static_cast<size_t>(draggedDoc_)];
+            slotElements_.clear();
+            layoutX_.assign(static_cast<size_t>(docCount_), 0.0f);
+            widthOf_.assign(static_cast<size_t>(docCount_), 0.0f);
+            targetX_.assign(static_cast<size_t>(docCount_), 0.0f);
+            targetOffset_.assign(static_cast<size_t>(docCount_), 0.0f);
+            offset_.assign(static_cast<size_t>(docCount_), 0.0f);
+            for (int index = 0; index < docCount_; ++index)
+            {
+                const ZufyUI::Rect rect = children[static_cast<size_t>(index)]->GetArrangedRect();
+                slotElements_.push_back(children[static_cast<size_t>(index)]);
+                layoutX_[static_cast<size_t>(index)] = rect.x;
+                widthOf_[static_cast<size_t>(index)] = rect.width;
+                if (index == 0)
+                {
+                    layoutStartX_ = rect.x;
+                    slotTop_ = rect.y;
+                    slotHeight_ = rect.height;
+                }
+            }
+            others_.clear();
+            others_.reserve(static_cast<size_t>(docCount_ - 1));
+            for (int index = 0; index < docCount_; ++index)
+            {
+                if (index != draggedDoc_)
+                {
+                    others_.push_back(index);
+                }
+            }
+            // 其余标签保持原相对顺序并紧凑排列：其中点作为插入位置判定阈值（宽度不同也稳定）
+            compactCenters_.clear();
+            compactCenters_.reserve(others_.size());
+            float cursorX = layoutStartX_;
+            for (int doc : others_)
+            {
+                const float width = widthOf_[static_cast<size_t>(doc)];
+                compactCenters_.push_back(cursorX + width * 0.5f);
+                cursorX += width + GetSpacing();
+            }
+            dropSlot_ = draggedDoc_;
+            RecomputeTargets();
+            childrenDirty_ = true;   // 重建绘制列表，把被拖动标签放到最后
+            RequestRepaint();
+            return true;
+        }
+
+        void UpdateDragVisual()
+        {
+            if (!dragActive_)
+            {
+                return;
+            }
+            const float draggedCenter = lastPointerX_ - grabOffset_
+                + widthOf_[static_cast<size_t>(draggedDoc_)] * 0.5f;
+            int slot = 0;
+            for (float center : compactCenters_)
+            {
+                if (draggedCenter > center)
+                {
+                    ++slot;
+                }
+            }
+            slot = std::min(std::max(slot, 0), docCount_ - 1);
+            if (slot != dropSlot_)
+            {
+                dropSlot_ = slot;
+                RecomputeTargets();
+            }
+            // 被拖动标签直接跟随鼠标；其余标签由 UpdateAnimation 平滑趋近目标槽位
+            offset_[static_cast<size_t>(draggedDoc_)] =
+                (lastPointerX_ - grabOffset_) - layoutX_[static_cast<size_t>(draggedDoc_)];
+            RequestRepaint();
+        }
+
+        void RecomputeTargets()
+        {
+            if (docCount_ < 1)
+            {
+                return;
+            }
+            const int slot = std::min(std::max(dropSlot_, 0), docCount_ - 1);
+            order_.clear();
+            order_.reserve(static_cast<size_t>(docCount_));
+            for (int index = 0; index < static_cast<int>(others_.size()); ++index)
+            {
+                if (index == slot)
+                {
+                    order_.push_back(draggedDoc_);
+                }
+                order_.push_back(others_[static_cast<size_t>(index)]);
+            }
+            if (slot >= static_cast<int>(others_.size()))
+            {
+                order_.push_back(draggedDoc_);
+            }
+
+            float cursorX = layoutStartX_;
+            for (int doc : order_)
+            {
+                targetX_[static_cast<size_t>(doc)] = cursorX;
+                cursorX += widthOf_[static_cast<size_t>(doc)] + GetSpacing();
+            }
+            for (int doc = 0; doc < docCount_; ++doc)
+            {
+                targetOffset_[static_cast<size_t>(doc)] =
+                    targetX_[static_cast<size_t>(doc)] - layoutX_[static_cast<size_t>(doc)];
+            }
+        }
+
+        void FinishDrag()
+        {
+            RecomputeTargets();
+            dragActive_ = false;
+            pending_ = false;
+            draggedElement_ = nullptr;
+            childrenDirty_ = true;
+
+            const std::vector<int> finalOrder = order_;
+            std::vector<float> landingOffsets(static_cast<size_t>(docCount_), 0.0f);
+            bool reordered = false;
+            for (int slot = 0; slot < docCount_; ++slot)
+            {
+                const int doc = finalOrder[static_cast<size_t>(slot)];
+                if (doc != slot)
+                {
+                    reordered = true;
+                }
+                const float visualX = layoutX_[static_cast<size_t>(doc)] + offset_[static_cast<size_t>(doc)];
+                landingOffsets[static_cast<size_t>(slot)] = visualX - targetX_[static_cast<size_t>(doc)];
+            }
+
+            if (!reordered || !reorderHandler_)
+            {
+                CancelDrag();
+                return;
+            }
+
+            // 先进入落位态：旧子元素随重建销毁，偏移由 PlayLanding 按新槽位重新设置
+            landing_ = true;
+            offset_.assign(static_cast<size_t>(docCount_), 0.0f);
+            targetOffset_.assign(static_cast<size_t>(docCount_), 0.0f);
+            reorderHandler_(finalOrder, landingOffsets);
+            RequestRepaint();
+        }
+
+        void CancelDrag()
+        {
+            dragActive_ = false;
+            pending_ = false;
+            landing_ = false;
+            draggedElement_ = nullptr;
+            dropSlot_ = -1;
+            targetOffset_.assign(offset_.size(), 0.0f);
+            order_.clear();
+            childrenDirty_ = true;
+            RequestRepaint();
+        }
+
+        void CancelDragImmediate()
+        {
+            dragActive_ = false;
+            pending_ = false;
+            landing_ = false;
+            draggedElement_ = nullptr;
+            pendingDoc_ = -1;
+            draggedDoc_ = -1;
+            dropSlot_ = -1;
+            docCount_ = 0;
+            order_.clear();
+            others_.clear();
+            offset_.clear();
+            targetOffset_.clear();
+            targetX_.clear();
+            layoutX_.clear();
+            widthOf_.clear();
+            compactCenters_.clear();
+            slotElements_.clear();
+            childrenDirty_ = true;
+        }
+
+        ReorderHandler reorderHandler_;
+        bool pending_ = false;
+        bool dragActive_ = false;
+        bool landing_ = false;
+        int pendingDoc_ = -1;
+        int draggedDoc_ = -1;
+        int docCount_ = 0;
+        int dropSlot_ = -1;
+        float dragStartX_ = 0.0f;
+        float lastPointerX_ = 0.0f;
+        float grabOffset_ = 0.0f;
+        float layoutStartX_ = 0.0f;
+        float slotTop_ = 0.0f;
+        float slotHeight_ = 0.0f;
+        std::vector<int> order_;
+        std::vector<int> others_;
+        std::vector<float> layoutX_;
+        std::vector<float> widthOf_;
+        std::vector<float> targetX_;
+        std::vector<float> offset_;
+        std::vector<float> targetOffset_;
+        std::vector<float> compactCenters_;
+        std::vector<ZufyUI::UIElement*> slotElements_;
+        ZufyUI::UIElement* draggedElement_ = nullptr;
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> indicatorBrush_;
+    };
+
     App::App() = default;
 
     App::~App()
@@ -1383,10 +1884,15 @@ namespace easypad
 
     void App::BuildTabStrip()
     {
-        tabBar_ = std::make_shared<ZufyUI::RowBox>();
+        tabBar_ = std::make_shared<TabStripRow>();
         tabBar_->SetSpacing(4.0f);
         tabBar_->SetHeight(30.0f);
         tabBar_->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+        tabBar_->SetReorderHandler([this](const std::vector<int>& order,
+            const std::vector<float>& landingOffsets)
+        {
+            ApplyTabReorder(order, landingOffsets);
+        });
 
         tabScroll_ = std::make_shared<ZufyUI::ScrollViewer>();
         tabScroll_->SetHeight(38.0f);
@@ -2592,6 +3098,7 @@ namespace easypad
         const ZufyUI::Color accent = theme.Get(ZufyUI::ThemeRole::Accent);
         const ZufyUI::Color secondary = theme.Get(ZufyUI::ThemeRole::TextSecondary);
 
+        tabBar_->ResetDragState();
         tabBar_->ClearChildren();
 
         for (int i = 0; i < static_cast<int>(documents_.size()); ++i)
@@ -2627,7 +3134,22 @@ namespace easypad
                 tabButton->SetColors(Transparent(), hover, pressed);
                 tabButton->SetTextColor(secondary);
             }
-            tabButton->Connect(tabButton->Clicked, [this, i]() { ActivateDocument(i); });
+            tabButton->Connect(tabButton->Clicked, [this, i]()
+            {
+                // 拖动排序结束的松开动作可能仍会触发 Clicked，此处跳过以避免误切换
+                if (tabBar_ && tabBar_->IsDragActive())
+                {
+                    return;
+                }
+                ActivateDocument(i);
+            });
+            tabButton->Connect(tabButton->MouseDown, [this, i](float x, float y)
+            {
+                if (tabBar_)
+                {
+                    tabBar_->ArmDrag(i, static_cast<int>(documents_.size()), x, y);
+                }
+            });
             const auto tabMenuFactory = [this, i]()
             {
                 auto menu = std::make_shared<ZufyUI::Menu>();
@@ -2676,6 +3198,58 @@ namespace easypad
         addButton->SetToolTip(L"新建文本");
         addButton->Connect(addButton->Clicked, [this]() { NewDocument(TextLanguage::PLAIN_TEXT); });
         tabBar_->AddChild(addButton);
+        tabBar_->SetDocumentCount(static_cast<int>(documents_.size()));
+    }
+
+    void App::ApplyTabReorder(const std::vector<int>& order, const std::vector<float>& landingOffsets)
+    {
+        const int count = static_cast<int>(documents_.size());
+        if (count == 0 || static_cast<int>(order.size()) != count || !tabBar_)
+        {
+            return;
+        }
+
+        // 校验：order 必须是 0..count-1 的一个排列
+        std::vector<bool> seen(order.size(), false);
+        for (int index : order)
+        {
+            if (index < 0 || index >= count || seen[static_cast<size_t>(index)])
+            {
+                return;
+            }
+            seen[static_cast<size_t>(index)] = true;
+        }
+
+        std::vector<TextDocument> reordered;
+        reordered.reserve(order.size());
+        for (int index : order)
+        {
+            reordered.push_back(std::move(documents_[static_cast<size_t>(index)]));
+        }
+
+        int newActive = -1;
+        for (int slot = 0; slot < count; ++slot)
+        {
+            if (order[static_cast<size_t>(slot)] == activeIndex_)
+            {
+                newActive = slot;
+                break;
+            }
+        }
+
+        documents_ = std::move(reordered);
+        activeIndex_ = newActive;
+
+        RefreshTabStrip();
+        if (static_cast<int>(landingOffsets.size()) == count)
+        {
+            tabBar_->PlayLanding(landingOffsets);
+        }
+        if (showSearchResults_)
+        {
+            RefreshGlobalSearchResults();
+        }
+        SaveSession();
     }
 
     void App::UpdateWindowTitle()

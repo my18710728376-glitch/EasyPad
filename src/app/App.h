@@ -22,6 +22,8 @@
 
 namespace easypad
 {
+    class TabStripRow;
+
     /** @brief 主窗口：拦截系统消息，用于「跟随系统明暗」的实时切换。 */
     class AppWindow final : public ZufyUI::Window
     {
@@ -90,6 +92,8 @@ namespace easypad
         int FindDocumentByPath(const std::wstring& path) const;
 
         void RefreshTabStrip();
+        /** @brief 应用标签拖动排序：order 为文档下标的新顺序，landingOffsets 为重建后各槽位的初始视觉偏移。 */
+        void ApplyTabReorder(const std::vector<int>& order, const std::vector<float>& landingOffsets);
         void UpdateWindowTitle();
         void UpdateToolbarVisibility();
         void UpdateStatus();
@@ -214,7 +218,7 @@ namespace easypad
         std::shared_ptr<ZufyUI::Card> toolbarCard_;
         std::shared_ptr<ZufyUI::RowBox> toolbar_;
         std::shared_ptr<ZufyUI::ScrollViewer> tabScroll_;
-        std::shared_ptr<ZufyUI::RowBox> tabBar_;
+        std::shared_ptr<TabStripRow> tabBar_;
         std::shared_ptr<ZufyUI::RowBox> workspace_;
         std::shared_ptr<ZufyUI::Card> editorPane_;
         std::shared_ptr<ZufyUI::Card> previewCard_;
