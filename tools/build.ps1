@@ -128,12 +128,30 @@ if (-not $SkipTests) {
 $exe = Join-Path $buildDir "src\app\EasyPad.exe"
 Write-Host "Done: $exe" -ForegroundColor Green
 
-# -Release：构建成功后把 exe 与项目文档打包到 build\release
+# -Release：构建成功后把 exe 与项目文档打包到 build\release，并生成版本化压缩包
 if ($Release) {
+    $changelogPath = Join-Path $root "CHANGELOG.md"
+    $readmePath = Join-Path $root "README.md"
+    $version = $null
+
+    # 优先取更新日志顶部的版本号（实际发布版本），失败时回退 README 当前版本
+    if (Test-Path -LiteralPath $changelogPath -PathType Leaf) {
+        $changelogText = [System.IO.File]::ReadAllText($changelogPath, [System.Text.Encoding]::UTF8)
+        $match = [regex]::Match($changelogText, '(?m)^##\s+(\d+\.\d+\.\d+)(?:\s|$)')
+        if ($match.Success) { $version = $match.Groups[1].Value }
+    }
+    if (-not $version -and (Test-Path -LiteralPath $readmePath -PathType Leaf)) {
+        $readmeText = [System.IO.File]::ReadAllText($readmePath, [System.Text.Encoding]::UTF8)
+        $match = [regex]::Match($readmeText, '\*\*(\d+\.\d+\.\d+)\*\*')
+        if ($match.Success) { $version = $match.Groups[1].Value }
+    }
+    if (-not $version) {
+        throw "Unable to determine release version from CHANGELOG.md or README.md."
+    }
+
     $releaseFiles = @(
-        @{ Source = $exe;                       Name = "EasyPad.exe" },
-        @{ Source = (Join-Path $root "README.md");    Name = "README.md" },
-        @{ Source = (Join-Path $root "CHANGELOG.md"); Name = "CHANGELOG.md" },
+        @{ Source = $exe;                            Name = "EasyPad.exe" },
+        @{ Source = $readmePath;                     Name = "README.md" },
         @{ Source = (Join-Path $root "LICENSE");      Name = "LICENSE" }
     )
 
@@ -145,6 +163,12 @@ if ($Release) {
     }
 
     New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
+    # 旧版打包流程会放入 CHANGELOG.md，这里显式清理，确保 release 目录不再包含它
+    $staleChangelog = Join-Path $releaseDir "CHANGELOG.md"
+    if (Test-Path -LiteralPath $staleChangelog -PathType Leaf) {
+        Remove-Item -LiteralPath $staleChangelog -Force -ErrorAction Stop
+    }
+
     foreach ($item in $releaseFiles) {
         $target = Join-Path $releaseDir $item.Name
         $sourceHash = (Get-FileHash -LiteralPath $item.Source -Algorithm SHA256).Hash
@@ -169,5 +193,33 @@ if ($Release) {
         }
     }
 
-    Write-Host "Packaged release: $releaseDir" -ForegroundColor Green
+    # 生成 EasyPad-<版本号>.zip，压缩包位于 release 目录内且只含上述三个文件
+    $zipPath = Join-Path $releaseDir "EasyPad-$version.zip"
+    if (Test-Path -LiteralPath $zipPath -PathType Leaf) {
+        Remove-Item -LiteralPath $zipPath -Force -ErrorAction Stop
+    }
+    $packagePaths = @($releaseFiles | ForEach-Object { Join-Path $releaseDir $_.Name })
+    Compress-Archive -LiteralPath $packagePaths -DestinationPath $zipPath -CompressionLevel Optimal -ErrorAction Stop
+    if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf)) {
+        throw "Release archive was not created: $zipPath"
+    }
+
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+    try {
+        $names = @($archive.Entries | ForEach-Object { $_.FullName })
+        foreach ($item in $releaseFiles) {
+            if ($names -notcontains $item.Name) {
+                throw "Release archive missing: $($item.Name)"
+            }
+        }
+        if ($names -contains "CHANGELOG.md") {
+            throw "Release archive must not contain CHANGELOG.md"
+        }
+    }
+    finally {
+        $archive.Dispose()
+    }
+
+    Write-Host "Packaged release: $releaseDir ($([System.IO.Path]::GetFileName($zipPath)))" -ForegroundColor Green
 }
