@@ -134,6 +134,7 @@ namespace easypad
         void CycleViewMode();
         void SetViewMode(int mode);
         void ApplyViewMode();
+        void ApplySplitRatio();
         void UpdateViewModeToggle();
         void ToggleEditorPreview();
         /** @brief 重建右侧预览；syncFromEditor=false 时复用已同步的文档文本。 */
@@ -227,7 +228,11 @@ namespace easypad
         std::shared_ptr<TabStripRow> tabBar_;
         std::shared_ptr<ZufyUI::RowBox> workspace_;
         std::shared_ptr<ZufyUI::Card> editorPane_;
+        std::shared_ptr<ZufyUI::UIElement> splitDivider_;
         std::shared_ptr<ZufyUI::Card> previewCard_;
+        float splitRatio_ = 0.5f;
+        /** @brief 分屏显式宽度待在新布局下重新应用（首次进入分屏 / 窗口缩放后）。 */
+        bool splitApplyPending_ = false;
         std::shared_ptr<ZufyUI::TextEdit> previewEdit_;
         std::shared_ptr<ZufyUI::Card> problemsCard_;
         std::shared_ptr<ZufyUI::ListView> problemsList_;

@@ -847,6 +847,150 @@ namespace easypad
         }
     }
 
+    /** @brief 分屏中间的可拖动分隔条：细线与三个夹点提供明确的可拖提示。 */
+    class SplitDivider final : public ZufyUI::UIElement
+    {
+    public:
+        using RatioHandler = std::function<void(float)>;
+
+        SplitDivider()
+        {
+            SetWidth(10.0f);
+            SetMinWidth(10.0f);
+            SetToolTip(L"拖动调整左右区域宽度");
+        }
+
+        void SetRatioHandler(RatioHandler handler)
+        {
+            ratioHandler_ = std::move(handler);
+        }
+
+        ZufyUI::Size MeasureOverride(const ZufyUI::Size&) override
+        {
+            return ZufyUI::Size(GetWidth() > 0.0f ? GetWidth() : 10.0f, 0.0f);
+        }
+
+        void OnMouseEnter() override
+        {
+            hovered_ = true;
+            RequestRepaint();
+        }
+
+        void OnMouseLeave() override
+        {
+            hovered_ = false;
+            if (!dragging_)
+            {
+                RequestRepaint();
+            }
+        }
+
+        void OnMouseDown(float x, float y) override
+        {
+            (void)y;
+            dragging_ = true;
+            if (ZufyUI::Window* window = GetWindow())
+            {
+                window->SetMouseCapture(this);
+            }
+            SetCursor(LoadCursor(nullptr, IDC_SIZEWE));
+            Emit(x);
+            RequestRepaint();
+        }
+
+        void OnMouseMove(float x, float) override
+        {
+            SetCursor(LoadCursor(nullptr, IDC_SIZEWE));
+            if (dragging_)
+            {
+                Emit(x);
+            }
+        }
+
+        void OnMouseUp(float x, float) override
+        {
+            if (dragging_)
+            {
+                Emit(x);
+                dragging_ = false;
+                if (ZufyUI::Window* window = GetWindow())
+                {
+                    window->ReleaseMouseCapture(this);
+                }
+                RequestRepaint();
+            }
+        }
+
+        void OnPointerCancel() override
+        {
+            dragging_ = false;
+            hovered_ = false;
+            if (ZufyUI::Window* window = GetWindow())
+            {
+                window->ReleaseMouseCapture(this);
+            }
+            RequestRepaint();
+        }
+
+        void Draw(ID2D1RenderTarget* renderTarget) override
+        {
+            if (!IsVisible() || renderTarget == nullptr)
+            {
+                return;
+            }
+            const ZufyUI::Rect rect = GetArrangedRect();
+            if (rect.width <= 0.0f || rect.height <= 0.0f)
+            {
+                return;
+            }
+
+            const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
+            const ZufyUI::Color accent = theme.Get(ZufyUI::ThemeRole::Accent);
+            const ZufyUI::Color border = theme.Get(ZufyUI::ThemeRole::Border);
+            const ZufyUI::Color color = (hovered_ || dragging_)
+                ? ZufyUI::Color::Lerp(border, accent, 0.75f)
+                : border;
+
+            ID2D1SolidColorBrush* brush = nullptr;
+            const D2D1_COLOR_F dc = D2D1::ColorF(color.r, color.g, color.b, color.a);
+            if (FAILED(renderTarget->CreateSolidColorBrush(dc, &brush)) || brush == nullptr)
+            {
+                return;
+            }
+
+            const float cx = rect.x + rect.width * 0.5f;
+            const float top = rect.y + 10.0f;
+            const float bottom = rect.y + rect.height - 10.0f;
+            if (bottom > top)
+            {
+                renderTarget->DrawLine(D2D1::Point2F(cx, top), D2D1::Point2F(cx, bottom),
+                    brush, hovered_ || dragging_ ? 2.0f : 1.0f);
+            }
+
+            const float cy = rect.y + rect.height * 0.5f;
+            for (int i = -1; i <= 1; ++i)
+            {
+                const D2D1_ELLIPSE dot = D2D1::Ellipse(
+                    D2D1::Point2F(cx, cy + static_cast<float>(i) * 7.0f), 2.0f, 2.0f);
+                renderTarget->FillEllipse(dot, brush);
+            }
+            brush->Release();
+        }
+
+    private:
+        void Emit(float x)
+        {
+            if (ratioHandler_)
+            {
+                ratioHandler_(x);
+            }
+        }
+
+        RatioHandler ratioHandler_;
+        bool hovered_ = false;
+        bool dragging_ = false;
+    };
+
     /**
      * @brief 标签栏行容器：在 RowBox 布局之上提供「左右拖动排序」能力。
      *
@@ -1482,6 +1626,20 @@ namespace easypad
                 }
                 return true;
             }
+            if (message == WM_SIZE && previewCard_ && previewCard_->IsVisible())
+            {
+                // 预览换行依赖控件实际宽度：窗口缩放后必须重建，否则会沿用旧宽度提前换行。
+                previewNeedsRefresh_ = true;
+                if (editor_)
+                {
+                    editor_->ArmContentTimer(200);
+                }
+            }
+            if (message == WM_SIZE && splitDivider_ && splitDivider_->IsVisible())
+            {
+                // 分屏显式宽度基于旧窗口宽度：缩放后按保存的比例在新宽度下重新应用
+                splitApplyPending_ = true;
+            }
             if (message == WM_SETTINGCHANGE && lParam != 0
                 && std::wcscmp(reinterpret_cast<const wchar_t*>(lParam),
                     L"ImmersiveColorSet") == 0
@@ -2111,7 +2269,93 @@ namespace easypad
         previewCard_->SetContent(previewEdit_);
         workspace_->AddChild(previewCard_);
 
+        editorPane_->SetMinWidth(280.0f);
+        previewCard_->SetMinWidth(280.0f);
+
+        splitDivider_ = std::make_shared<SplitDivider>();
+        auto divider = std::static_pointer_cast<SplitDivider>(splitDivider_);
+        divider->SetRatioHandler([this](float x)
+        {
+            const ZufyUI::Rect rect = workspace_->GetArrangedRect();
+            const float spacing = workspace_->GetSpacing();
+            const float dividerWidth = splitDivider_->GetWidth() > 0.0f
+                ? splitDivider_->GetWidth() : 10.0f;
+            if (rect.width <= 0.0f)
+            {
+                return;
+            }
+            // 可用宽度：去掉两侧 spacing 与分隔条自身宽度
+            const float usable = rect.width - spacing * 2.0f - dividerWidth;
+            if (usable <= 0.0f)
+            {
+                return;
+            }
+            // 目标：分界线中心跟随鼠标（分隔条紧跟编辑区面板，间隔一个 spacing）
+            float editorWidth = x - rect.x - spacing - dividerWidth * 0.5f;
+            // 最小宽度 280：任一侧都不能被完全压缩；窗口过窄放不下两个 280 时按对半退让
+            if (usable >= 560.0f)
+            {
+                editorWidth = std::max(280.0f, std::min(usable - 280.0f, editorWidth));
+            }
+            else
+            {
+                editorWidth = std::max(1.0f, std::min(usable - 1.0f, editorWidth));
+            }
+            splitRatio_ = editorWidth / usable;
+            ApplySplitRatio();
+            if (previewCard_ && previewCard_->IsVisible())
+            {
+                // 比例变化会改变预览控件宽度，延迟重建以保证折行正确
+                previewNeedsRefresh_ = true;
+                if (editor_)
+                {
+                    editor_->ArmContentTimer(120);
+                }
+            }
+        });
+        workspace_->InsertChild(1, splitDivider_);
+        splitDivider_->SetVisible(false);
+        ApplySplitRatio();
+
         root_->AddChild(workspace_);
+    }
+
+    void App::ApplySplitRatio()
+    {
+        if (!editorPane_ || !previewCard_ || !workspace_)
+        {
+            return;
+        }
+        const ZufyUI::Rect rect = workspace_->GetArrangedRect();
+        const float spacing = workspace_->GetSpacing();
+        const float dividerWidth = splitDivider_ && splitDivider_->GetWidth() > 0.0f
+            ? splitDivider_->GetWidth() : 10.0f;
+        const float ratio = std::max(0.05f, std::min(0.95f, splitRatio_));
+        if (rect.width > spacing * 2.0f + dividerWidth)
+        {
+            // 分屏下使用显式宽度：RowBox 的权重只分配 leftover（扣除各面板内容期望宽度
+            // 后的剩余空间），按权重换算比例会让分界线偏离鼠标且存在死区；
+            // 显式宽度让 splitRatio_ 成为唯一事实来源，窗口缩放后由定时器重新应用。
+            const float usable = rect.width - spacing * 2.0f - dividerWidth;
+            float editorWidth = usable * ratio;
+            if (usable >= 560.0f)
+            {
+                editorWidth = std::max(280.0f, std::min(usable - 280.0f, editorWidth));
+            }
+            else
+            {
+                editorWidth = std::max(1.0f, std::min(usable - 1.0f, editorWidth));
+            }
+            editorPane_->SetWidth(editorWidth);
+            previewCard_->SetWidth(std::max(1.0f, usable - editorWidth));
+        }
+        else
+        {
+            // 布局尚未完成（首次进入/启动）：先按权重占位，布局完成后由定时器重新应用
+            editorPane_->SetHorizontalStretchWeight(ratio);
+            previewCard_->SetHorizontalStretchWeight(1.0f - ratio);
+        }
+        workspace_->InvalidateLayout();
     }
 
     void App::BuildProblemsPanel()
@@ -3833,7 +4077,20 @@ namespace easypad
         }
 
         // 分屏 / 仅预览模式下，左侧内容稳定后自动重建右侧，无需手动触发。
-        if (previewCard_ && previewCard_->IsVisible() && previewNeedsRefresh_)
+        if (previewCard_ && previewCard_->IsVisible() && splitApplyPending_
+            && splitDivider_ && splitDivider_->IsVisible())
+        {
+            // 窗口缩放/首次进入后在新宽度下按保存的比例重新应用显式宽度；
+            // 宽度变化后再走下一轮预览重建，保证折行按新宽度计算。
+            splitApplyPending_ = false;
+            ApplySplitRatio();
+            previewNeedsRefresh_ = true;
+            if (editor_)
+            {
+                editor_->ArmContentTimer(120);
+            }
+        }
+        else if (previewCard_ && previewCard_->IsVisible() && previewNeedsRefresh_)
         {
             try
             {
@@ -4010,6 +4267,33 @@ namespace easypad
         {
             previewCard_->SetVisible(showPreview);
         }
+        if (splitDivider_)
+        {
+            splitDivider_->SetVisible(showPreview && mode == 1);
+        }
+        if (mode == 1)
+        {
+            ApplySplitRatio();
+            // 若此刻布局尚未完成（首次进入分屏），显式宽度拿不到有效可用宽度，
+            // 由内容定时器在新布局下重新应用一次
+            splitApplyPending_ = true;
+        }
+        else
+        {
+            // 单栏模式下让可见区域独占剩余宽度：清除分屏显式宽度并恢复权重占满，
+            // 避免沿用分屏比例留下空白
+            if (editorPane_)
+            {
+                editorPane_->SetWidth(0.0f);
+            }
+            if (previewCard_)
+            {
+                previewCard_->SetWidth(0.0f);
+            }
+            editorPane_->SetHorizontalStretchWeight(1.0f);
+            previewCard_->SetHorizontalStretchWeight(1.0f);
+            workspace_->InvalidateLayout();
+        }
 
         if (showPreview && previewCard_ && previewCard_->IsVisible())
         {
@@ -4017,7 +4301,14 @@ namespace easypad
             {
                 previewEdit_->SetScrollOffsetY(0.0f);
             }
-            BuildPreview();
+            // SetVisible 后布局尚未 Arrange，此时立即 BuildPreview 会拿到无效宽度，
+            // 只能走 460px 回退值，表现为首次进入分屏/预览时提前换行。
+            // 延时到布局完成后再重建，切标签再切回时结果与此一致。
+            previewNeedsRefresh_ = true;
+            if (editor_)
+            {
+                editor_->ArmContentTimer(120);
+            }
         }
 
         UpdateViewModeToggle();
@@ -4444,6 +4735,19 @@ namespace easypad
             return;
         }
 
+        // 预览控件尚未完成布局时不能按固定宽度折行，否则首次进入分屏会提前换行。
+        // 保留上一帧，等布局完成后由内容定时器重建。
+        const float arrangedWidth = previewEdit_->GetArrangedRect().width;
+        if (arrangedWidth <= 100.0f)
+        {
+            previewNeedsRefresh_ = true;
+            if (editor_)
+            {
+                editor_->ArmContentTimer(120);
+            }
+            return;
+        }
+
         TextDocument* document = ActiveDocument();
         // 预览仅服务 Markdown；纯文本直接展示原始内容，不参与预览刷新机制。
         if (document == nullptr || document->language != TextLanguage::MARKDOWN)
@@ -4681,9 +4985,9 @@ namespace easypad
             }
             else
             {
-                const float availableWidth = previewEdit_->GetWidth() > 100.0f
-                    ? previewEdit_->GetWidth() - 8.0f
-                    : 460.0f;
+                // 用控件排版后的真实宽度折行（左右各 5px 文本内边距），
+                // 函数入口已确保 arrangedWidth 有效，不再使用固定回退宽度。
+                const float availableWidth = arrangedWidth - 12.0f;
                 std::vector<std::vector<ZufyUI::TextRun>> wrapped =
                     WrapPreviewRuns(runs, availableWidth);
                 for (std::vector<ZufyUI::TextRun>& wrappedLine : wrapped)
