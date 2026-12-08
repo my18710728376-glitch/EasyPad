@@ -260,6 +260,7 @@ namespace easypad
         std::shared_ptr<ZufyUI::Button> newMarkdownButton_;
         std::shared_ptr<ZufyUI::Button> openButton_;
         std::shared_ptr<ZufyUI::Button> saveButton_;
+        std::shared_ptr<ZufyUI::Button> diffButton_;
         std::shared_ptr<ZufyUI::Button> undoButton_;
         std::shared_ptr<ZufyUI::Button> redoButton_;
         std::shared_ptr<ZufyUI::Button> headingButton_;

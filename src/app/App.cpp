@@ -204,6 +204,102 @@ namespace easypad
             }
         };
 
+        /** @brief 工具栏“文档对比”图标：并排双文档面板 + 长度不同的内容行，传达分屏比对语义。 */
+        class DiffCompareIcon : public ZufyUI::UIElement
+        {
+        public:
+            DiffCompareIcon()
+            {
+                SetWidth(16.0f);
+                SetHeight(16.0f);
+            }
+
+            ZufyUI::Size MeasureOverride(const ZufyUI::Size&) override
+            {
+                return ZufyUI::Size(GetWidth() > 0.0f ? GetWidth() : 16.0f,
+                    GetHeight() > 0.0f ? GetHeight() : 16.0f);
+            }
+
+            void ArrangeOverride(const ZufyUI::Rect& finalRect) override
+            {
+                const float width = std::min(GetWidth() > 0.0f ? GetWidth() : 16.0f,
+                    finalRect.width);
+                const float height = std::min(GetHeight() > 0.0f ? GetHeight() : 16.0f,
+                    finalRect.height);
+                UIElement::ArrangeOverride(ZufyUI::Rect(
+                    finalRect.x + (finalRect.width - width) * 0.5f,
+                    finalRect.y + (finalRect.height - height) * 0.5f,
+                    width, height));
+            }
+
+            void Draw(ID2D1RenderTarget* renderTarget) override
+            {
+                if (!IsVisible() || renderTarget == nullptr)
+                {
+                    return;
+                }
+                const ZufyUI::Rect rect = GetArrangedRect();
+                if (rect.width <= 0.0f || rect.height <= 0.0f)
+                {
+                    return;
+                }
+
+                ZufyUI::Color color = ZufyUI::ThemeManager::AppTheme()
+                    .Get(ZufyUI::ThemeRole::TextSecondary);
+                if (!IsEffectivelyEnabled())
+                {
+                    color.a *= 0.4f;
+                }
+
+                Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
+                if (FAILED(renderTarget->CreateSolidColorBrush(color.ToD2D(), brush.GetAddressOf()))
+                    || !brush)
+                {
+                    return;
+                }
+
+                // 左右并排两张文档面板，中间留出分隔间隙，表达“分屏对比”。
+                const float top = rect.y + 2.5f;
+                const float bottom = rect.y + rect.height - 2.5f;
+                const float leftPanelRight = rect.x + rect.width * 0.46f;
+                const float rightPanelLeft = rect.x + rect.width * 0.54f;
+
+                renderTarget->DrawRoundedRectangle(
+                    D2D1::RoundedRect(
+                        D2D1::RectF(rect.x + 1.5f, top, leftPanelRight, bottom), 1.2f, 1.2f),
+                    brush.Get(), 1.0f);
+                renderTarget->DrawRoundedRectangle(
+                    D2D1::RoundedRect(
+                        D2D1::RectF(rightPanelLeft, top, rect.x + rect.width - 1.5f, bottom),
+                        1.2f, 1.2f),
+                    brush.Get(), 1.0f);
+
+                // 两侧内容行长度不同，直观表达“存在差异”。
+                const float leftText = rect.x + 3.0f;
+                const float leftTextEnd = leftPanelRight - 1.2f;
+                const float rightText = rightPanelLeft + 1.5f;
+                const float rightTextEnd = rect.x + rect.width - 3.0f;
+                const float row1 = top + 2.6f;
+                const float row2 = top + 5.2f;
+                const float row3 = top + 7.8f;
+
+                renderTarget->DrawLine(D2D1::Point2F(leftText, row1),
+                    D2D1::Point2F(leftTextEnd, row1), brush.Get(), 1.0f);
+                renderTarget->DrawLine(D2D1::Point2F(leftText, row2),
+                    D2D1::Point2F(leftTextEnd - 1.0f, row2), brush.Get(), 1.0f);
+                renderTarget->DrawLine(D2D1::Point2F(leftText, row3),
+                    D2D1::Point2F(leftTextEnd, row3), brush.Get(), 1.0f);
+
+                renderTarget->DrawLine(D2D1::Point2F(rightText, row1),
+                    D2D1::Point2F(rightTextEnd, row1), brush.Get(), 1.0f);
+                renderTarget->DrawLine(D2D1::Point2F(rightText, row2),
+                    D2D1::Point2F(rightText + (rightTextEnd - rightText) * 0.45f, row2),
+                    brush.Get(), 1.0f);
+                renderTarget->DrawLine(D2D1::Point2F(rightText, row3),
+                    D2D1::Point2F(rightTextEnd - 0.8f, row3), brush.Get(), 1.0f);
+            }
+        };
+
         ZufyUI::FontSpec MakeFont(float size, bool bold = false, bool italic = false,
             fonts::Role role = fonts::Role::UI)
         {
@@ -1853,6 +1949,10 @@ namespace easypad
             L"打开文本文件（Ctrl+O）", [this]() { OpenFilesDialog(); });
         saveButton_ = makeIconButton(ZufyUI::Icon::Save, L"保存",
             L"保存当前文档（Ctrl+S）", [this]() { SaveActiveDocument(false); });
+        // 文件操作组内紧随保存：全局可用，与当前文档格式无关。
+        diffButton_ = makeIconButton(ZufyUI::Icon::None, L"文档对比",
+            L"文档对比（Ctrl+Shift+D）", [this]() { ShowDiffWindow(); });
+        diffButton_->SetContent(std::make_shared<DiffCompareIcon>());
 
         toolbarDividerAfterFile_ = addDivider();
         undoButton_ = makeIconButton(ZufyUI::Icon::Undo, L"撤销",
@@ -4115,7 +4215,7 @@ namespace easypad
         }
 
         const std::shared_ptr<ZufyUI::Button> iconButtons[] = {
-            newTextButton_, openButton_, saveButton_, undoButton_, redoButton_,
+            newTextButton_, openButton_, saveButton_, diffButton_, undoButton_, redoButton_,
             headingButton_, boldButton_, italicButton_, linkButton_,
             orderedButton_, bulletButton_, taskButton_, quoteButton_, codeButton_,
             formatButton_, validateButton_, settingsButton_
