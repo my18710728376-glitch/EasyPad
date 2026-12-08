@@ -287,6 +287,10 @@ namespace easypad
         int activeIndex_ = -1;
         /** @brief 与 documents_ 下标一一对应的标签按钮，供切换时原地更新样式。 */
         std::vector<std::shared_ptr<ZufyUI::Button>> tabButtons_;
+        /** @brief 与 documents_ 下标一一对应的标签行容器；拖动排序时原地移动、不销毁重建。 */
+        std::vector<std::shared_ptr<ZufyUI::RowBox>> tabItems_;
+        /** @brief 每个标签的当前槽位令牌：按钮回调读取它，重排后无需重建按钮即可保持下标正确。 */
+        std::vector<std::shared_ptr<int>> tabSlots_;
         /** @brief 上一次应用选中样式的标签下标，用于只刷新受影响的两个按钮。 */
         int styledActiveIndex_ = -1;
         /** @brief 待处理的标签切换请求（只保留最后一次点击）。 */

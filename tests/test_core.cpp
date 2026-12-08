@@ -13,6 +13,7 @@
 #include "core/MarkdownListService.h"
 #include "core/MarkdownPreview.h"
 #include "core/SessionStore.h"
+#include "core/TabReorder.h"
 #include "core/TextUtils.h"
 #include "core/YamlService.h"
 
@@ -927,4 +928,72 @@ TEST_CASE("文档对比：修改、新增、删除混合场景", "[diff]")
     const DiffRange& range = result.hunks[2].lines[0].rightRanges[0];
     REQUIRE(range.start == 15);
     REQUIRE(range.length == 6);
+}
+
+TEST_CASE("标签排序：槽位计算与高频快速拖动稳定性", "[tab]")
+{
+    using namespace easypad;
+
+    // 基本落点：拖到中间 / 最前 / 末尾
+    REQUIRE(taborder::buildOrder(4, 0, 2) == std::vector<int>{ 1, 2, 0, 3 });
+    REQUIRE(taborder::buildOrder(4, 3, 0) == std::vector<int>{ 3, 0, 1, 2 });
+    REQUIRE(taborder::buildOrder(1, 0, 0) == std::vector<int>{ 0 });
+
+    // 越过首尾的落点被夹取，保证拖到标签栏外也能得到确定结果
+    REQUIRE(taborder::buildOrder(3, 2, 99) == std::vector<int>{ 0, 1, 2 });
+    REQUIRE(taborder::buildOrder(3, 0, -5) == std::vector<int>{ 0, 1, 2 });
+    REQUIRE(taborder::buildOrder(3, 1, -1) == std::vector<int>{ 1, 0, 2 });
+
+    // 非法的被拖动下标返回空顺序（调用方应视为无操作）
+    REQUIRE(taborder::buildOrder(3, -1, 0).empty());
+    REQUIRE(taborder::buildOrder(3, 3, 0).empty());
+    REQUIRE(taborder::buildOrder(0, 0, 0).empty());
+
+    // 排列校验必须拒绝重复与越界，避免重排下标错乱
+    REQUIRE(taborder::isPermutation({ 2, 0, 3, 1 }, 4));
+    REQUIRE_FALSE(taborder::isPermutation({ 2, 0, 2, 1 }, 4));
+    REQUIRE_FALSE(taborder::isPermutation({ 0, 1, 2 }, 4));
+    REQUIRE_FALSE(taborder::isPermutation({ 0, 1, 4, 3 }, 4));
+    REQUIRE(taborder::isPermutation({}, 0));
+    REQUIRE(taborder::slotOf({ 2, 0, 3, 1 }, 3) == 2);
+    REQUIRE(taborder::slotOf({ 2, 0, 3, 1 }, 9) == -1);
+
+    // 高频 / 快速拖动模拟：相邻互换、首尾甩动与随机落点交替 2000 次，
+    // 每一步都必须是合法排列，且被拖动标签恰好出现在落点槽位。
+    constexpr int kCount = 8;
+    std::vector<int> current;
+    current.reserve(kCount);
+    for (int index = 0; index < kCount; ++index)
+    {
+        current.push_back(index);
+    }
+
+    unsigned seed = 0x12345678u;
+    const auto nextRandom = [&seed]()
+    {
+        seed = seed * 1664525u + 1013904223u;
+        return seed;
+    };
+
+    for (int step = 0; step < 2000; ++step)
+    {
+        const int fromSlot = static_cast<int>(nextRandom() % kCount);
+        int toSlot = static_cast<int>(nextRandom() % kCount);
+        if (step % 3 == 0)
+        {
+            // 快速小幅拖动：只与相邻槽位互换，最容易触发连续落位
+            toSlot = std::min(kCount - 1, std::max(0, fromSlot + ((step & 2) ? 1 : -1)));
+        }
+        const int draggedDoc = current[static_cast<std::size_t>(fromSlot)];
+        const std::vector<int> result = taborder::buildOrder(kCount, draggedDoc, toSlot);
+        INFO("step=" << step << " from=" << fromSlot << " to=" << toSlot);
+        REQUIRE(taborder::isPermutation(result, kCount));
+        REQUIRE(result[static_cast<std::size_t>(std::clamp(toSlot, 0, kCount - 1))] == draggedDoc);
+        current = result;
+    }
+
+    for (int slot = 0; slot < kCount; ++slot)
+    {
+        REQUIRE(taborder::slotOf(current, current[static_cast<std::size_t>(slot)]) == slot);
+    }
 }

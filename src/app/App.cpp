@@ -21,6 +21,7 @@
 #include "core/MarkdownInsertService.h"
 #include "core/MarkdownPreview.h"
 #include "core/SessionStore.h"
+#include "core/TabReorder.h"
 #include "core/TextUtils.h"
 #include "core/YamlService.h"
 
@@ -877,6 +878,12 @@ namespace easypad
             return dragActive_;
         }
 
+        /** @brief 是否处于标签拖拽手势中（已按下待超过阈值，或正在拖动）。 */
+        bool IsDragInteractionActive() const
+        {
+            return pending_ || dragActive_;
+        }
+
         /** @brief 标签重建后同步文档数量（不含末尾“+”按钮）。 */
         void SetDocumentCount(int count)
         {
@@ -981,6 +988,7 @@ namespace easypad
         void PlayLanding(const std::vector<float>& offsetsBySlot)
         {
             dragActive_ = false;
+            draggedElement_ = nullptr;
             childrenDirty_ = true;
             RefreshChildren();
             slotElements_.clear();
@@ -991,8 +999,15 @@ namespace easypad
             {
                 slotElements_.push_back(children[static_cast<size_t>(index)]);
             }
-            offset_ = offsetsBySlot;
-            targetOffset_.assign(offsetsBySlot.size(), 0.0f);
+            // offset_ / targetOffset_ / slotElements_ 三者长度必须一致：
+            // 外部传入的落位偏移按槽位截断，避免越界或遗留上一轮拖动的长度。
+            offset_.assign(static_cast<size_t>(count), 0.0f);
+            const size_t offsetCount = std::min(offset_.size(), offsetsBySlot.size());
+            for (size_t index = 0; index < offsetCount; ++index)
+            {
+                offset_[index] = offsetsBySlot[index];
+            }
+            targetOffset_.assign(static_cast<size_t>(count), 0.0f);
             landing_ = true;
             RequestRepaint();
         }
@@ -1036,7 +1051,8 @@ namespace easypad
             ZufyUI::RowBox::UpdateAnimation(deltaTime);
             bool changed = false;
             const float factor = std::min(1.0f, std::max(0.0f, deltaTime * kAnimationSpeed));
-            for (size_t index = 0; index < offset_.size(); ++index)
+            const size_t count = std::min(offset_.size(), targetOffset_.size());
+            for (size_t index = 0; index < count; ++index)
             {
                 if (dragActive_ && static_cast<int>(index) == draggedDoc_)
                 {
@@ -1064,10 +1080,8 @@ namespace easypad
 
         bool HasActiveAnimation() const override
         {
-            if (dragActive_)
-            {
-                return true;
-            }
+            // 拖动期间只有偏移尚未收敛时才需要续帧；指针静止时由鼠标消息驱动重绘，
+            // 不再无条件按帧率空转，避免长按拖动时的持续整窗合成造成卡顿。
             for (float value : offset_)
             {
                 if (std::fabs(value) > kSnapThreshold)
@@ -1081,7 +1095,8 @@ namespace easypad
         void Draw(ID2D1RenderTarget* renderTarget) override
         {
             if (!dragActive_ || renderTarget == nullptr || draggedDoc_ < 0
-                || draggedDoc_ >= static_cast<int>(targetX_.size()))
+                || draggedDoc_ >= static_cast<int>(targetX_.size())
+                || draggedDoc_ >= static_cast<int>(widthOf_.size()))
             {
                 return;
             }
@@ -1220,20 +1235,11 @@ namespace easypad
             {
                 return;
             }
-            const int slot = std::min(std::max(dropSlot_, 0), docCount_ - 1);
-            order_.clear();
-            order_.reserve(static_cast<size_t>(docCount_));
-            for (int index = 0; index < static_cast<int>(others_.size()); ++index)
+            order_ = taborder::buildOrder(docCount_, draggedDoc_, dropSlot_);
+            if (static_cast<int>(order_.size()) != docCount_)
             {
-                if (index == slot)
-                {
-                    order_.push_back(draggedDoc_);
-                }
-                order_.push_back(others_[static_cast<size_t>(index)]);
-            }
-            if (slot >= static_cast<int>(others_.size()))
-            {
-                order_.push_back(draggedDoc_);
+                order_.clear();
+                return;
             }
 
             float cursorX = layoutStartX_;
@@ -1258,6 +1264,11 @@ namespace easypad
             childrenDirty_ = true;
 
             const std::vector<int> finalOrder = order_;
+            if (static_cast<int>(finalOrder.size()) != docCount_)
+            {
+                CancelDrag();
+                return;
+            }
             std::vector<float> landingOffsets(static_cast<size_t>(docCount_), 0.0f);
             bool reordered = false;
             for (int slot = 0; slot < docCount_; ++slot)
@@ -1277,7 +1288,8 @@ namespace easypad
                 return;
             }
 
-            // 先进入落位态：旧子元素随重建销毁，偏移由 PlayLanding 按新槽位重新设置
+            // 先清空偏移进入落位态：宿主原地重排同一批子元素（不销毁、不重建），
+            // 再由 PlayLanding 按新槽位把落位偏移装回去，避免松开瞬间闪烁。
             landing_ = true;
             offset_.assign(static_cast<size_t>(docCount_), 0.0f);
             targetOffset_.assign(static_cast<size_t>(docCount_), 0.0f);
@@ -1441,6 +1453,13 @@ namespace easypad
                 // 若在标签按钮的 Clicked 回调里重建标签栏，ZufyUI 窗口仍持有
                 // 指向旧按钮的悬停/焦点/按下指针，连续点击时内存被复用会直接崩溃。
                 tabActivationPosted_ = false;
+                // 拖拽手势进行中（点击后立即按住拖动）：放弃本次切换，
+                // 避免拖动期间替换编辑器内容、变更字体导致标签几何缓存失效并卡顿。
+                if (tabBar_ && tabBar_->IsDragInteractionActive())
+                {
+                    pendingTabIndex_ = -1;
+                    return true;
+                }
                 const int index = pendingTabIndex_;
                 pendingTabIndex_ = -1;
                 if (index >= 0 && pendingTabEpoch_ == documentEpoch_
@@ -3272,14 +3291,20 @@ namespace easypad
 
         // 先释放按钮引用，再清空标签栏，确保旧按钮在本次重建中即被销毁。
         tabButtons_.clear();
+        tabItems_.clear();
+        tabSlots_.clear();
         tabBar_->ResetDragState();
         tabBar_->ClearChildren();
         tabButtons_.reserve(documents_.size());
+        tabItems_.reserve(documents_.size());
+        tabSlots_.reserve(documents_.size());
 
         for (int i = 0; i < static_cast<int>(documents_.size()); ++i)
         {
             const TextDocument& document = documents_[i];
             const bool active = i == activeIndex_;
+            // 槽位令牌：拖动排序后只更新令牌值即可，按钮回调始终读到当前下标。
+            const auto slot = std::make_shared<int>(i);
 
             auto item = std::make_shared<ZufyUI::RowBox>();
             item->SetSpacing(0.0f);
@@ -3309,30 +3334,30 @@ namespace easypad
                 tabButton->SetColors(Transparent(), hover, pressed);
                 tabButton->SetTextColor(secondary);
             }
-            tabButton->Connect(tabButton->Clicked, [this, i]()
+            tabButton->Connect(tabButton->Clicked, [this, slot]()
             {
                 // 拖动排序结束的松开动作可能仍会触发 Clicked，此处跳过以避免误切换
                 if (tabBar_ && tabBar_->IsDragActive())
                 {
                     return;
                 }
-                RequestActivateDocument(i);
+                RequestActivateDocument(*slot);
             });
-            tabButton->Connect(tabButton->MouseDown, [this, i](float x, float y)
+            tabButton->Connect(tabButton->MouseDown, [this, slot](float x, float y)
             {
                 if (tabBar_)
                 {
-                    tabBar_->ArmDrag(i, static_cast<int>(documents_.size()), x, y);
+                    tabBar_->ArmDrag(*slot, static_cast<int>(documents_.size()), x, y);
                 }
             });
-            const auto tabMenuFactory = [this, i]()
+            const auto tabMenuFactory = [this, slot]()
             {
                 auto menu = std::make_shared<ZufyUI::Menu>();
-                menu->AddItem(L"关闭左侧所有标签", [this, i]() { CloseTabsToLeft(i); });
-                menu->AddItem(L"关闭右侧所有标签", [this, i]() { CloseTabsToRight(i); });
-                menu->AddItem(L"关闭其他所有标签", [this, i]() { CloseOtherTabs(i); });
+                menu->AddItem(L"关闭左侧所有标签", [this, slot]() { CloseTabsToLeft(*slot); });
+                menu->AddItem(L"关闭右侧所有标签", [this, slot]() { CloseTabsToRight(*slot); });
+                menu->AddItem(L"关闭其他所有标签", [this, slot]() { CloseOtherTabs(*slot); });
                 menu->AddSeparator();
-                menu->AddItem(L"重命名标签…", [this, i]() { RenameTab(i); });
+                menu->AddItem(L"重命名标签…", [this, slot]() { RenameTab(*slot); });
                 return menu;
             };
             tabButton->SetContextMenuFactory(tabMenuFactory);
@@ -3344,6 +3369,8 @@ namespace easypad
             item->SetContextMenuFactory(tabMenuFactory);
             item->AddChild(tabButton);
             tabButtons_.push_back(tabButton);
+            tabItems_.push_back(item);
+            tabSlots_.push_back(slot);
 
             auto closeButton = std::make_shared<ZufyUI::Button>(L"\u00D7");
             closeButton->SetWidth(24.0f);
@@ -3356,7 +3383,7 @@ namespace easypad
             closeButton->SetColors(Transparent(), WithAlpha(theme.Get(ZufyUI::ThemeRole::Danger), 0.16f),
                 WithAlpha(theme.Get(ZufyUI::ThemeRole::Danger), 0.28f));
             closeButton->SetToolTip(L"关闭标签");
-            closeButton->Connect(closeButton->Clicked, [this, i]() { RequestCloseDocument(i); });
+            closeButton->Connect(closeButton->Clicked, [this, slot]() { RequestCloseDocument(*slot); });
             item->AddChild(closeButton);
 
             tabBar_->AddChild(item);
@@ -3428,20 +3455,56 @@ namespace easypad
     void App::ApplyTabReorder(const std::vector<int>& order, const std::vector<float>& landingOffsets)
     {
         const int count = static_cast<int>(documents_.size());
-        if (count == 0 || static_cast<int>(order.size()) != count || !tabBar_)
+        if (count == 0 || !tabBar_ || !taborder::isPermutation(order, count))
         {
             return;
         }
 
-        // 校验：order 必须是 0..count-1 的一个排列
-        std::vector<bool> seen(order.size(), false);
+        // 标签按钮与文档必须一一对应。结构不同步时退回整栏重建，
+        // 保证后续回调里的槽位令牌与 documents_ 下标一致。
+        if (static_cast<int>(tabItems_.size()) != count
+            || static_cast<int>(tabButtons_.size()) != count
+            || static_cast<int>(tabSlots_.size()) != count)
+        {
+            RefreshTabStrip();
+            return;
+        }
+
+        // 先整理新顺序下的引用：标签栏子元素原地移动，不销毁任何按钮 / 标签。
+        // 旧实现会在松开鼠标的同一调用栈里 ClearChildren + 重建全部按钮，
+        // 此时 ZufyUI 窗口仍持有旧按钮的按下 / 悬停 / 捕获指针，内存被复用后会悬垂访问。
+        std::vector<std::shared_ptr<ZufyUI::RowBox>> items;
+        std::vector<std::shared_ptr<ZufyUI::Button>> buttons;
+        std::vector<std::shared_ptr<int>> slots;
+        items.reserve(order.size());
+        buttons.reserve(order.size());
+        slots.reserve(order.size());
         for (int index : order)
         {
-            if (index < 0 || index >= count || seen[static_cast<size_t>(index)])
+            items.push_back(tabItems_[static_cast<size_t>(index)]);
+            buttons.push_back(tabButtons_[static_cast<size_t>(index)]);
+            slots.push_back(tabSlots_[static_cast<size_t>(index)]);
+        }
+
+        for (int slot = 0; slot < count; ++slot)
+        {
+            tabBar_->RefreshChildren();
+            const std::vector<ZufyUI::UIElement*>& children = tabBar_->GetChildren();
+            const ZufyUI::UIElement* wanted = items[static_cast<size_t>(slot)].get();
+            int from = -1;
+            const int limit = std::min(count, static_cast<int>(children.size()));
+            for (int index = slot; index < limit; ++index)
             {
-                return;
+                if (children[static_cast<size_t>(index)] == wanted)
+                {
+                    from = index;
+                    break;
+                }
             }
-            seen[static_cast<size_t>(index)] = true;
+            if (from > slot)
+            {
+                tabBar_->MoveChild(from, slot);
+            }
         }
 
         std::vector<TextDocument> reordered;
@@ -3451,20 +3514,23 @@ namespace easypad
             reordered.push_back(std::move(documents_[static_cast<size_t>(index)]));
         }
 
-        int newActive = -1;
-        for (int slot = 0; slot < count; ++slot)
-        {
-            if (order[static_cast<size_t>(slot)] == activeIndex_)
-            {
-                newActive = slot;
-                break;
-            }
-        }
-
+        const int newActive = taborder::slotOf(order, activeIndex_);
         documents_ = std::move(reordered);
         activeIndex_ = newActive;
+        tabItems_ = std::move(items);
+        tabButtons_ = std::move(buttons);
+        tabSlots_ = std::move(slots);
+        for (int slot = 0; slot < count; ++slot)
+        {
+            *tabSlots_[static_cast<size_t>(slot)] = slot;
+        }
 
-        RefreshTabStrip();
+        // 下标语义已变化：让排队中、尚未执行的标签切换请求自动作废。
+        ++documentEpoch_;
+        pendingTabIndex_ = -1;
+        tabBar_->SetDocumentCount(count);
+        // 原地刷新选中样式（不重建按钮），再播放落位动画。
+        UpdateTabStripSelection();
         if (static_cast<int>(landingOffsets.size()) == count)
         {
             tabBar_->PlayLanding(landingOffsets);

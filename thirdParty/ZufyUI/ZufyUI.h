@@ -2884,6 +2884,19 @@ namespace detail { inline bool DebugEnabled(); }                          // 前
             childrenView_.clear();
             InvalidateLayout();
         }
+        // 原地移动子元素槽位：不脱离父级、不触发 SetParent/ForgetElement，
+        // 供标签拖动排序等需要保持元素身份（窗口侧按下/悬停/捕获仍指向同一对象）的场景使用。
+        void MoveChild(int fromIndex, int toIndex) {
+            const int count = (int)children_.size();
+            if (fromIndex < 0 || fromIndex >= count || toIndex < 0 || toIndex >= count) return;
+            if (fromIndex == toIndex) return;
+            auto child = children_[(size_t)fromIndex];
+            children_.erase(children_.begin() + fromIndex);
+            children_.insert(children_.begin() + toIndex, child);
+            childrenDirty_ = true;
+            RefreshChildren();   // 立即重建视图缓冲：调用方随后 GetChildren() 即可拿到新顺序
+            InvalidateLayout();
+        }
         void SetSpacing(float spacing) { spacing_ = spacing; InvalidateLayout(); }
         float GetSpacing() const { return spacing_; }
         void SetJustify(Justify j) { justify_ = j; InvalidateLayout(); }
