@@ -20,6 +20,7 @@
 #include "core/JsonService.h"
 #include "core/MarkdownInsertService.h"
 #include "core/MarkdownPreview.h"
+#include "core/ScrollSync.h"
 #include "core/SessionStore.h"
 #include "core/TabReorder.h"
 #include "core/TextUtils.h"
@@ -1581,8 +1582,20 @@ namespace easypad
         window_.messageHandler = [this](UINT message, WPARAM wParam, LPARAM lParam,
             LRESULT* result) -> bool
         {
-            (void)wParam;
             (void)result;
+            // 分屏滚轮同步：预览区没有独立子窗口，滚轮消息先到达主窗口。
+            // 命中预览/编辑面板时由同步逻辑接管，避免只滚动预览一侧。
+            if (message == WM_MOUSEWHEEL)
+            {
+                POINT point;
+                point.x = static_cast<short>(LOWORD(lParam));
+                point.y = static_cast<short>(HIWORD(lParam));
+                if (HandleSplitWheel(
+                    static_cast<int>(GET_WHEEL_DELTA_WPARAM(wParam)), point))
+                {
+                    return true;
+                }
+            }
             if (message == kFocusEditorMessage)
             {
                 if (editor_)
@@ -1745,6 +1758,10 @@ namespace easypad
         callbacks.onContentTimer = [this]() { OnContentTimer(); };
         callbacks.onValidationTimer = [this]() { OnValidationTimer(); };
         callbacks.onShortcut = [this](int key, int modifiers) { return OnEditorShortcut(key, modifiers); };
+        callbacks.onWheel = [this](int delta, POINT screenPoint)
+        {
+            return HandleSplitWheel(delta, screenPoint);
+        };
 
         editor_ = std::make_unique<EditorHost>(window_, std::move(callbacks));
         if (!editor_->IsValid())
@@ -2356,6 +2373,122 @@ namespace easypad
             previewCard_->SetHorizontalStretchWeight(1.0f - ratio);
         }
         workspace_->InvalidateLayout();
+    }
+
+    bool App::IsSplitScrollSyncActive() const
+    {
+        const TextDocument* document = ActiveDocument();
+        return document != nullptr
+            && document->language == TextLanguage::MARKDOWN
+            && document->viewMode == 1
+            && editorPane_ && editorPane_->IsVisible()
+            && previewCard_ && previewCard_->IsVisible()
+            && splitDivider_ && splitDivider_->IsVisible();
+    }
+
+    bool App::IsPointInPane(const std::shared_ptr<ZufyUI::UIElement>& pane,
+        POINT screenPoint) const
+    {
+        if (!pane || !pane->IsVisible() || window_.GetHwnd() == nullptr)
+        {
+            return false;
+        }
+        POINT client = screenPoint;
+        if (!ScreenToClient(window_.GetHwnd(), &client))
+        {
+            return false;
+        }
+        const float x = window_.ScreenPxToDipX(client.x);
+        const float y = window_.ScreenPxToDipY(client.y);
+        const ZufyUI::Rect rect = pane->GetArrangedRect();
+        return x >= rect.x && x <= rect.x + rect.width
+            && y >= rect.y && y <= rect.y + rect.height;
+    }
+
+    void App::ApplySplitScrollRatio(float ratio)
+    {
+        const float clamped = scrollSync::clampRatio(ratio);
+        if (editor_)
+        {
+            const float maxTopLine = static_cast<float>(editor_->GetMaxTopVisibleLine());
+            editor_->SetTopVisibleLine(static_cast<int>(
+                std::lround(scrollSync::offsetFromRatio(clamped, maxTopLine))));
+        }
+        if (previewEdit_)
+        {
+            previewEdit_->SnapScrollOffsetY(scrollSync::offsetFromRatio(
+                clamped, previewEdit_->GetMaxScrollOffsetY()));
+        }
+
+        // 记录共享进度与落位后的实际位置：小增量可继续累积，外部滚动可被识别。
+        splitScrollRatio_ = clamped;
+        splitScrollRatioValid_ = editor_ && previewEdit_;
+        splitSyncEditorTopLine_ = editor_ ? editor_->GetTopVisibleLine() : 0;
+        splitSyncPreviewOffset_ = previewEdit_ ? previewEdit_->GetScrollOffsetY() : 0.0f;
+    }
+
+    void App::ResetSplitScrollSync()
+    {
+        splitScrollRatioValid_ = false;
+    }
+
+    void App::SyncPreviewToEditor()
+    {
+        if (!IsSplitScrollSyncActive() || !editor_)
+        {
+            return;
+        }
+        ApplySplitScrollRatio(scrollSync::ratioFromOffset(
+            static_cast<float>(editor_->GetTopVisibleLine()),
+            static_cast<float>(editor_->GetMaxTopVisibleLine())));
+    }
+
+    bool App::HandleSplitWheel(int wheelDelta, POINT screenPoint)
+    {
+        if (!IsSplitScrollSyncActive() || wheelDelta == 0 || !editor_ || !previewEdit_)
+        {
+            return false;
+        }
+        // Shift+滚轮保留横向滚动语义，不参与纵向同步。
+        if ((GetKeyState(VK_SHIFT) & 0x8000) != 0)
+        {
+            return false;
+        }
+
+        const bool overPreview = IsPointInPane(previewCard_, screenPoint);
+        const bool overEditor = IsPointInPane(editorPane_, screenPoint);
+        if (!overPreview && !overEditor)
+        {
+            return false;
+        }
+
+        // 以编辑区行范围作为共享刻度：换行宽度或预览高度变化时仍保持同一进度。
+        const int maxTopLine = editor_->GetMaxTopVisibleLine();
+        const int stepLines = editor_->GetWheelStepLines();
+        if (maxTopLine <= 0 || stepLines <= 0)
+        {
+            // 编辑区无法滚动（或系统禁用滚轮）时，分屏两侧都保持当前位置。
+            return true;
+        }
+
+        const float notches = static_cast<float>(wheelDelta)
+            / static_cast<float>(WHEEL_DELTA);
+        const float previewOffset = previewEdit_->GetScrollOffsetY();
+        const float actual = overPreview
+            ? scrollSync::ratioFromOffset(previewOffset,
+                previewEdit_->GetMaxScrollOffsetY())
+            : scrollSync::ratioFromOffset(
+                static_cast<float>(editor_->GetTopVisibleLine()),
+                static_cast<float>(maxTopLine));
+        // 位置与上次同步结果一致时沿用共享进度，使小于一格的滚轮增量可以累积；
+        // 用户拖动滚动条/键盘滚动造成偏差时重新从实际位置起算。
+        const bool sourceUnchanged = splitScrollRatioValid_ && (overPreview
+            ? std::fabs(previewOffset - splitSyncPreviewOffset_) <= 1.0f
+            : editor_->GetTopVisibleLine() == splitSyncEditorTopLine_);
+        ApplySplitScrollRatio(scrollSync::advanceRatio(
+            sourceUnchanged ? splitScrollRatio_ : actual, notches,
+            static_cast<float>(stepLines), static_cast<float>(maxTopLine)));
+        return true;
     }
 
     void App::BuildProblemsPanel()
@@ -4297,7 +4430,8 @@ namespace easypad
 
         if (showPreview && previewCard_ && previewCard_->IsVisible())
         {
-            if (previewEdit_)
+            // 分屏模式保留当前位置：预览重建完成后会按编辑区进度重新对齐。
+            if (previewEdit_ && mode != 1)
             {
                 previewEdit_->SetScrollOffsetY(0.0f);
             }
@@ -4311,6 +4445,8 @@ namespace easypad
             }
         }
 
+        // 模式/标签切换后旧进度不再可信，预览重建时会按编辑区重新对齐并刷新。
+        ResetSplitScrollSync();
         UpdateViewModeToggle();
     }
 
@@ -5140,7 +5276,16 @@ namespace easypad
         }
         previewEdit_->SetRichTableGrids(std::move(grids));
 
-        previewEdit_->SetScrollOffsetY(previousOffset);
+        if (IsSplitScrollSyncActive())
+        {
+            // 分屏下预览与编辑区共用滚动进度：重建后按编辑区位置重新对齐，
+            // 避免内容高度变化后沿用旧偏移导致两侧错位。
+            SyncPreviewToEditor();
+        }
+        else
+        {
+            previewEdit_->SetScrollOffsetY(previousOffset);
+        }
         previewNeedsRefresh_ = false;
     }
 

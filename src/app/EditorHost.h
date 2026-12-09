@@ -30,6 +30,8 @@ namespace easypad
             std::function<void()> onContentTimer;
             std::function<void()> onValidationTimer;
             std::function<bool(int key, int modifiers)> onShortcut;
+            /** @brief 滚轮消息（delta 为带符号的滚轮增量，point 为屏幕坐标）；返回 true 表示已处理。 */
+            std::function<bool(int delta, POINT screenPoint)> onWheel;
         };
 
         EditorHost(ZufyUI::Window& window, Callbacks callbacks);
@@ -123,6 +125,15 @@ namespace easypad
         int GetLineCount() const;
         std::size_t GetSelectionCharCount() const;
 
+        /** @brief 顶部可见行（开启换行时为显示行）。 */
+        int GetTopVisibleLine() const;
+        /** @brief 顶部可见行的最大值，坐标系与 GetTopVisibleLine 一致。 */
+        int GetMaxTopVisibleLine() const;
+        /** @brief 立即把指定行设为顶部可见行。 */
+        void SetTopVisibleLine(int line);
+        /** @brief 系统滚轮每格滚动的行数；返回 0 表示系统禁用了滚轮滚动。 */
+        int GetWheelStepLines() const;
+
     private:
         static LRESULT CALLBACK SubclassProc(HWND hwnd, UINT message, WPARAM wParam,
             LPARAM lParam, UINT_PTR subClassId, DWORD_PTR referenceData);
@@ -157,6 +168,9 @@ namespace easypad
         bool wrap_ = false;
         bool loading_ = false;
         bool suppressNextChar_ = false;
+        /** @brief 换行模式下的总显示行数缓存：滚轮同步按行映射进度，避免每次事件遍历全文。 */
+        mutable int cachedDisplayLineCount_ = 0;
+        mutable bool displayLineCacheValid_ = false;
         static constexpr UINT_PTR kSubclassId = 1;
         static constexpr UINT_PTR kInputSubclassId = 2;
         static constexpr UINT_PTR kContentTimerId = 101;

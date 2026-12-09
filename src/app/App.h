@@ -135,6 +135,19 @@ namespace easypad
         void SetViewMode(int mode);
         void ApplyViewMode();
         void ApplySplitRatio();
+        /** @brief 当前是否处于「编辑 + 预览」分屏，可启用滚轮同步。 */
+        bool IsSplitScrollSyncActive() const;
+        /** @brief 任一侧滚轮：按共享进度同步两侧位置；返回 true 表示已接管消息。 */
+        bool HandleSplitWheel(int wheelDelta, POINT screenPoint);
+        /** @brief 把共享进度映射到两侧（编辑区按行、预览区按像素）。 */
+        void ApplySplitScrollRatio(float ratio);
+        /** @brief 把预览位置对齐到编辑区当前滚动进度。 */
+        void SyncPreviewToEditor();
+        /** @brief 屏幕坐标是否落在指定面板内（坐标换算为窗口 DIP）。 */
+        bool IsPointInPane(const std::shared_ptr<ZufyUI::UIElement>& pane,
+            POINT screenPoint) const;
+        /** @brief 切换视图模式时重置分屏滚轮同步状态，避免跨模式残留。 */
+        void ResetSplitScrollSync();
         void UpdateViewModeToggle();
         void ToggleEditorPreview();
         /** @brief 重建右侧预览；syncFromEditor=false 时复用已同步的文档文本。 */
@@ -233,6 +246,12 @@ namespace easypad
         float splitRatio_ = 0.5f;
         /** @brief 分屏显式宽度待在新布局下重新应用（首次进入分屏 / 窗口缩放后）。 */
         bool splitApplyPending_ = false;
+        /** @brief 分屏滚轮共享进度：用于累积小于一行的滚轮增量，避免高精度滚轮丢步。 */
+        float splitScrollRatio_ = 0.0f;
+        bool splitScrollRatioValid_ = false;
+        /** @brief 上次同步后两侧的实际位置，用于识别外部滚动并重新对齐。 */
+        int splitSyncEditorTopLine_ = 0;
+        float splitSyncPreviewOffset_ = 0.0f;
         std::shared_ptr<ZufyUI::TextEdit> previewEdit_;
         std::shared_ptr<ZufyUI::Card> problemsCard_;
         std::shared_ptr<ZufyUI::ListView> problemsList_;

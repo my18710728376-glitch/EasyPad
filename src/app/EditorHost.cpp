@@ -178,6 +178,7 @@ namespace easypad
         view_->SetContentHwnd(sciWindow_, true);
         view_->SetOnBoundsChanged([this](HWND, int width, int height)
         {
+            displayLineCacheValid_ = false;   // 宽度变化会改变换行结果
             if (sciWindow_ != nullptr && width > 0 && height > 0)
             {
                 SetWindowPos(sciWindow_, nullptr, 0, 0, width, height,
@@ -444,6 +445,7 @@ namespace easypad
     void EditorHost::SetWrap(bool wrap)
     {
         wrap_ = wrap;
+        displayLineCacheValid_ = false;
         if (sciWindow_ != nullptr)
         {
             SendMessageW(sciWindow_, SCI_SETWRAPMODE, wrap ? SC_WRAP_WORD : SC_WRAP_NONE, 0);
@@ -585,6 +587,7 @@ namespace easypad
             return;
         }
 
+        displayLineCacheValid_ = false;   // 字体/字号变化会影响换行后的行高与显示行数
         SetDefaultStyles();
         ApplyLexerStyles();
         SendMessageW(sciWindow_, SCI_SETVIEWWS,
@@ -1347,6 +1350,80 @@ namespace easypad
             SendMessageW(sciWindow_, SCI_COUNTCHARACTERS, start, static_cast<sptr_t>(end)));
     }
 
+    int EditorHost::GetTopVisibleLine() const
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return 0;
+        }
+        return static_cast<int>(SendMessageW(sciWindow_, SCI_GETFIRSTVISIBLELINE, 0, 0));
+    }
+
+    int EditorHost::GetMaxTopVisibleLine() const
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return 0;
+        }
+
+        const int lineCount = static_cast<int>(
+            SendMessageW(sciWindow_, SCI_GETLINECOUNT, 0, 0));
+        const int visibleLines = std::max(1, static_cast<int>(
+            SendMessageW(sciWindow_, SCI_LINESONSCREEN, 0, 0)));
+        if (!wrap_)
+        {
+            return std::max(0, lineCount - visibleLines);
+        }
+
+        // 换行模式下顶部可见行是显示行：总显示行数 = 末行的显示行下标 + 末行折行数。
+        // 该换算与全文行数相关，缓存后仅在文本/宽度/样式变化时失效。
+        if (!displayLineCacheValid_)
+        {
+            const int lastLine = std::max(0, lineCount - 1);
+            const int displayStart = static_cast<int>(
+                SendMessageW(sciWindow_, SCI_VISIBLEFROMDOCLINE, lastLine, 0));
+            const int wrapped = std::max(1, static_cast<int>(
+                SendMessageW(sciWindow_, SCI_WRAPCOUNT, lastLine, 0)));
+            cachedDisplayLineCount_ = displayStart + wrapped;
+            displayLineCacheValid_ = true;
+        }
+        return std::max(0, cachedDisplayLineCount_ - visibleLines);
+    }
+
+    void EditorHost::SetTopVisibleLine(int line)
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+        SendMessageW(sciWindow_, SCI_SETFIRSTVISIBLELINE,
+            static_cast<WPARAM>(std::max(0, line)), 0);
+    }
+
+    int EditorHost::GetWheelStepLines() const
+    {
+        UINT lines = 3;
+        if (!SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0))
+        {
+            return 3;
+        }
+        if (lines == 0)
+        {
+            return 0;
+        }
+        if (lines == WHEEL_PAGESCROLL)
+        {
+            if (sciWindow_ == nullptr)
+            {
+                return 1;
+            }
+            const int visibleLines = static_cast<int>(
+                SendMessageW(sciWindow_, SCI_LINESONSCREEN, 0, 0));
+            return std::max(1, visibleLines - 1);
+        }
+        return static_cast<int>(std::min<UINT>(lines, 100));
+    }
+
     LRESULT CALLBACK EditorHost::SubclassProc(HWND hwnd, UINT message, WPARAM wParam,
         LPARAM lParam, UINT_PTR, DWORD_PTR referenceData)
     {
@@ -1366,7 +1443,25 @@ namespace easypad
         LPARAM lParam, UINT_PTR, DWORD_PTR referenceData)
     {
         auto* self = reinterpret_cast<EditorHost*>(referenceData);
-        if (self == nullptr || self->callbacks_.onShortcut == nullptr)
+        if (self == nullptr)
+        {
+            return DefSubclassProc(hwnd, message, wParam, lParam);
+        }
+
+        // 分屏同步：由宿主决定是否接管滚轮；未接管时保持 Scintilla 原生滚动。
+        if (message == WM_MOUSEWHEEL && self->callbacks_.onWheel)
+        {
+            POINT point;
+            point.x = static_cast<short>(LOWORD(lParam));
+            point.y = static_cast<short>(HIWORD(lParam));
+            if (self->callbacks_.onWheel(
+                static_cast<int>(GET_WHEEL_DELTA_WPARAM(wParam)), point))
+            {
+                return 0;
+            }
+        }
+
+        if (self->callbacks_.onShortcut == nullptr)
         {
             return DefSubclassProc(hwnd, message, wParam, lParam);
         }
@@ -1413,6 +1508,19 @@ namespace easypad
 
     LRESULT EditorHost::HandleMessage(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
     {
+        // 滚轮可能落在宿主浮层而非 Scintilla 子窗口，这里统一转交分屏同步。
+        if (message == WM_MOUSEWHEEL && callbacks_.onWheel)
+        {
+            POINT point;
+            point.x = static_cast<short>(LOWORD(lParam));
+            point.y = static_cast<short>(HIWORD(lParam));
+            if (callbacks_.onWheel(
+                static_cast<int>(GET_WHEEL_DELTA_WPARAM(wParam)), point))
+            {
+                return 0;
+            }
+        }
+
         switch (message)
         {
         case WM_NOTIFY:
@@ -1425,6 +1533,7 @@ namespace easypad
             switch (notification->nmhdr.code)
             {
             case SCN_MODIFIED:
+                displayLineCacheValid_ = false;   // 文本变化会改变换行后的显示行数
                 if (!loading_
                     && (notification->modificationType & (SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT)) != 0)
                 {

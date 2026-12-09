@@ -7940,6 +7940,16 @@ namespace ZufyUI {
         void EnsureCursorVisible() { EnsureVisible_ = true; }
         float GetScrollOffsetY() const { return scrollY_; }
         void SetScrollOffsetY(float v) { scrollY_ = v; ClampScroll(); RequestRepaint(); }
+        /** @brief 当前内容的最大纵向滚动偏移（内容高度 - 视口高度）。 */
+        float GetMaxScrollOffsetY() const { return maxScrollY_; }
+        /** @brief 滚轮一格的纵向滚动距离，与 OnMouseWheel 的步长保持一致。 */
+        float GetWheelScrollStep() const { return baseFont_.size * 3.0f; }
+        /** @brief 立即吸附到指定偏移：同时清除缓动目标，避免动画把位置拉回旧值。 */
+        void SnapScrollOffsetY(float v) {
+            scrollY_ = targetScrollY_ = clamp(v, 0.0f, maxScrollY_);
+            ClampScroll();
+            RequestRepaint();
+        }
 
         // ---------- UIElement ----------
         float GetDefaultHorizontalStretchWeight() const override { return 1.0f; }

@@ -2,8 +2,10 @@
 #include <catch2/catch.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -12,6 +14,7 @@
 #include "core/MarkdownInsertService.h"
 #include "core/MarkdownListService.h"
 #include "core/MarkdownPreview.h"
+#include "core/ScrollSync.h"
 #include "core/SessionStore.h"
 #include "core/TabReorder.h"
 #include "core/TextUtils.h"
@@ -996,4 +999,50 @@ TEST_CASE("标签排序：槽位计算与高频快速拖动稳定性", "[tab]")
     {
         REQUIRE(taborder::slotOf(current, current[static_cast<std::size_t>(slot)]) == slot);
     }
+}
+
+TEST_CASE("分屏滚动同步：进度换算、速度与边界", "[scrollsync]")
+{
+    using namespace easypad::scrollSync;
+
+    const auto nearlyEqual = [](float value, float expected)
+    {
+        return std::fabs(value - expected) <= 1e-5f;
+    };
+
+    // 不同内容长度：编辑区按行、预览区按像素，同一进度映射到各自范围。
+    REQUIRE(ratioFromOffset(0.0f, 1000.0f) == 0.0f);
+    REQUIRE(nearlyEqual(ratioFromOffset(500.0f, 1000.0f), 0.5f));
+    REQUIRE(nearlyEqual(ratioFromOffset(9000.0f, 10000.0f), 0.9f));
+    REQUIRE(nearlyEqual(ratioFromOffset(250.0f, 500.0f), 0.5f));
+    REQUIRE(nearlyEqual(offsetFromRatio(0.5f, 300.0f), 150.0f));
+    REQUIRE(nearlyEqual(offsetFromRatio(0.5f, 12000.0f), 6000.0f));
+
+    // 越界输入统一收敛到 [0, 1]，避免两侧出现负偏移或越过底部。
+    REQUIRE(ratioFromOffset(-20.0f, 100.0f) == 0.0f);
+    REQUIRE(ratioFromOffset(200.0f, 100.0f) == 1.0f);
+    REQUIRE(clampRatio(1.5f) == 1.0f);
+    REQUIRE(clampRatio(-0.5f) == 0.0f);
+    REQUIRE(nearlyEqual(offsetFromRatio(2.0f, 300.0f), 300.0f));
+    REQUIRE(offsetFromRatio(-1.0f, 300.0f) == 0.0f);
+
+    // 不同滚动速度：1/4 格、1 格、3 格，步长固定时进度增量成比例。
+    REQUIRE(nearlyEqual(advanceRatio(0.5f, 1.0f, 3.0f, 300.0f), 0.49f));
+    REQUIRE(nearlyEqual(advanceRatio(0.5f, 3.0f, 3.0f, 300.0f), 0.47f));
+    REQUIRE(nearlyEqual(advanceRatio(0.5f, 0.25f, 3.0f, 300.0f), 0.4975f));
+    REQUIRE(nearlyEqual(advanceRatio(0.5f, 1.0f, 3.0f, 1000.0f), 0.497f));
+
+    // 反向滚动（滚轮向上）进度增加。
+    REQUIRE(nearlyEqual(advanceRatio(0.5f, -1.0f, 3.0f, 300.0f), 0.51f));
+
+    // 边界：到顶/到底后继续滚动保持不动，两侧因此同步停止。
+    REQUIRE(advanceRatio(0.0f, 1.0f, 3.0f, 300.0f) == 0.0f);
+    REQUIRE(advanceRatio(1.0f, -1.0f, 3.0f, 300.0f) == 1.0f);
+    REQUIRE(advanceRatio(0.99f, -1.0f, 30.0f, 300.0f) == 1.0f);
+
+    // 不可滚动（范围为 0）时保持进度不变；非法数值按边界处理。
+    REQUIRE(nearlyEqual(advanceRatio(0.5f, 1.0f, 3.0f, 0.0f), 0.5f));
+    REQUIRE(ratioFromOffset(10.0f, 0.0f) == 0.0f);
+    REQUIRE(offsetFromRatio(0.5f, 0.0f) == 0.0f);
+    REQUIRE(clampRatio(std::numeric_limits<float>::quiet_NaN()) == 0.0f);
 }
