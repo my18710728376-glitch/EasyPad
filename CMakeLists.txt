@@ -58,11 +58,14 @@ if(EASYPAD_BUILD_TESTS)
     enable_testing()
     add_executable(easypad_tests
         tests/test_core.cpp
+        src/app/BuiltinThemes.cpp
+        src/app/ThemeSystem.cpp
     )
     target_include_directories(easypad_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/app
         ${CMAKE_CURRENT_SOURCE_DIR}/thirdParty/Catch2/single_include
     )
-    target_link_libraries(easypad_tests PRIVATE easypad_core)
+    target_link_libraries(easypad_tests PRIVATE easypad_core advapi32)
     add_test(NAME easypad_tests COMMAND easypad_tests)
 endif()
 

@@ -14,22 +14,27 @@ namespace easypad
         {
             static UiPalette palette = []()
             {
+                // 默认主题 forest：主题尚未应用时（如早期构造的对话框）也保持同一套配色。
                 UiPalette p;
-                p.accent = UiColor(0x18BDB3);
-                p.accentHover = UiColor(0x3ACDC4);
-                p.accentPressed = UiColor(0x11A79E);
-                p.text = UiColor(0x263B50);
-                p.textSecondary = UiColor(0x5F7A8C);
-                p.textDisabled = UiColor(0xA8BECB);
-                p.surface = UiColor(0xFFFFFF);
-                p.surfaceAlt = UiColor(0xE8F5FA);
-                p.background = UiColor(0xF5FAFC);
-                p.border = UiColor(0xDCEBF2);
-                p.divider = UiColor(0xE8F2F6);
-                p.danger = UiColor(0xE5574F);
-                p.warning = UiColor(0xE8A33D);
-                p.success = UiColor(0x22C55E);
-                p.shadow = UiColor(0x2B4A5E, 0.16f);
+                p.accent = UiColor(0x287A3D);
+                p.accentHover = UiColor(0x236B36);
+                p.accentPressed = UiColor(0x226633);
+                p.text = UiColor(0x303831);
+                p.textSecondary = UiColor(0x56635A);
+                p.textDisabled = UiColor(0xA1A5A1);
+                p.surface = UiColor(0xF5F8F3);
+                p.surfaceAlt = UiColor(0xE8F0E3);
+                p.background = UiColor(0xFDFFFC);
+                p.border = UiColor(0xDDE7D8);
+                p.divider = UiColor(0xE8F0E3);
+                p.danger = UiColor(0xB0463C);
+                p.warning = UiColor(0xB07C2C);
+                p.success = UiColor(0x2E7D4F);
+                p.shadow = UiColor(0x1E2A20, 0.16f);
+                p.accentValue = 0x287A3D;
+                p.surfaceValue = 0xF5F8F3;
+                p.backgroundValue = 0xFDFFFC;
+                p.warningValue = 0xB07C2C;
                 return p;
             }();
             return palette;

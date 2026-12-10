@@ -5,21 +5,21 @@
 
 namespace easypad
 {
-    /** @brief 语法高亮配色，值为 0xRRGGBB。 */
+    /** @brief 语法高亮配色，值为 0xRRGGBB；缺省值与 forest 主题一致。 */
     struct ThemeSyntaxColors
     {
-        uint32_t comment = 0x6E7781;
-        uint32_t keyword = 0x0E9C93;
-        uint32_t property = 0x2F7FD1;
-        uint32_t string = 0x12A594;
-        uint32_t number = 0xE08A00;
-        uint32_t op = 0x5C7488;
-        uint32_t error = 0xE5484D;
-        uint32_t link = 0x18BDB3;
-        uint32_t heading = 0x0FA79D;
-        uint32_t code = 0x5B7C99;
-        uint32_t marker = 0x9AB2C2;
-        uint32_t whitespace = 0xC7DBE5;
+        uint32_t comment = 0x7C8F80;
+        uint32_t keyword = 0x287A3D;
+        uint32_t property = 0x2F6E5A;
+        uint32_t string = 0x4E7C46;
+        uint32_t number = 0x9C6B2F;
+        uint32_t op = 0x56635A;
+        uint32_t error = 0xB0463C;
+        uint32_t link = 0x287A3D;
+        uint32_t heading = 0x287A3D;
+        uint32_t code = 0x4A6352;
+        uint32_t marker = 0x9AA89C;
+        uint32_t whitespace = 0xD8E3D4;
     };
 
     /** @brief 一套完整主题的 JSON 可序列化配置。 */
@@ -32,27 +32,27 @@ namespace easypad
         std::string license = "MIT";
         std::string url;
 
-        uint32_t accent = 0x18BDB3;
-        uint32_t background = 0xF5FAFC;
-        uint32_t surface = 0xFFFFFF;
-        uint32_t surfaceAlt = 0xE8F5FA;
-        uint32_t text = 0x263B50;
-        uint32_t textSecondary = 0x5F7A8C;
-        uint32_t border = 0xDCEBF2;
-        uint32_t divider = 0xE8F2F6;
-        uint32_t selection = 0xBCEDE8;
-        uint32_t success = 0x22C55E;
-        uint32_t warning = 0xE8A33D;
-        uint32_t danger = 0xE5574F;
-        uint32_t info = 0x3AA0FF;
-        uint32_t shadow = 0x2B4A5E;
+        uint32_t accent = 0x287A3D;
+        uint32_t background = 0xFDFFFC;
+        uint32_t surface = 0xF5F8F3;
+        uint32_t surfaceAlt = 0xE8F0E3;
+        uint32_t text = 0x303831;
+        uint32_t textSecondary = 0x56635A;
+        uint32_t border = 0xDDE7D8;
+        uint32_t divider = 0xE8F0E3;
+        uint32_t selection = 0xDCECD6;
+        uint32_t success = 0x2E7D4F;
+        uint32_t warning = 0xB07C2C;
+        uint32_t danger = 0xB0463C;
+        uint32_t info = 0x3A7CA5;
+        uint32_t shadow = 0x1E2A20;
 
-        uint32_t editorBackground = 0xFFFFFF;
-        uint32_t editorText = 0x263B50;
-        uint32_t gutterBackground = 0xF7FBFC;
-        uint32_t gutterForeground = 0x9AB2C2;
-        uint32_t caret = 0x18BDB3;
-        uint32_t currentLine = 0xEAF8F9;
+        uint32_t editorBackground = 0xFDFFFC;
+        uint32_t editorText = 0x303831;
+        uint32_t gutterBackground = 0xF5F8F3;
+        uint32_t gutterForeground = 0x8A9A8C;
+        uint32_t caret = 0x287A3D;
+        uint32_t currentLine = 0xEFF5EA;
 
         ThemeSyntaxColors syntax;
     };

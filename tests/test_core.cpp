@@ -3,12 +3,16 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <set>
 #include <string>
 #include <vector>
 
+#include "BuiltinThemes.h"
+#include "ThemeSystem.h"
 #include "core/DiffService.h"
 #include "core/JsonService.h"
 #include "core/MarkdownInsertService.h"
@@ -55,6 +59,34 @@ namespace
         }
         return false;
     }
+
+    /** @brief 测试期间临时改写环境变量，析构时恢复原值。 */
+    class ScopedEnvironmentVariable
+    {
+    public:
+        explicit ScopedEnvironmentVariable(const wchar_t* name) : name_(name)
+        {
+            wchar_t* value = nullptr;
+            std::size_t length = 0;
+            if (_wdupenv_s(&value, &length, name) == 0 && value != nullptr)
+            {
+                value_ = value;
+            }
+            std::free(value);
+        }
+
+        ~ScopedEnvironmentVariable()
+        {
+            _wputenv_s(name_.c_str(), value_.c_str());
+        }
+
+        ScopedEnvironmentVariable(const ScopedEnvironmentVariable&) = delete;
+        ScopedEnvironmentVariable& operator=(const ScopedEnvironmentVariable&) = delete;
+
+    private:
+        std::wstring name_;
+        std::wstring value_;
+    };
 }
 
 TEST_CASE("文本工具：语言识别与位置换算", "[text]")
@@ -618,6 +650,111 @@ TEST_CASE("预览：纵向合并单元格不绘制内部横线", "[markdown]")
     REQUIRE(grid.horizontal[2 * 2 + 1] == 1);
 }
 
+TEST_CASE("预览表格：结构化单元格与源码范围可定位", "[markdown][table]")
+{
+    using namespace easypad;
+
+    const std::string markdown =
+        "# 标题\n\n"
+        "| 场景 | 说明 |\n"
+        "| --- | :---: |\n"
+        "| 配置 | JSON |\n\n"
+        "```\n"
+        "| 代码 | 块 |\n"
+        "| --- | --- |\n"
+        "```\n\n"
+        "| A | B |\n"
+        "| --- | --- |\n"
+        "| 1 | 2 |\n";
+
+    const PreviewDocument document = buildMarkdownPreview(markdown);
+    REQUIRE(document.tables.size() == 2);
+
+    const PreviewTableGrid& first = document.tables[0];
+    REQUIRE(first.cells.size() == 4);
+    REQUIRE(first.cells[0].runs.size() == 1);
+    REQUIRE(first.cells[0].runs[0].text == L"场景");
+    REQUIRE(first.cells[0].alignment == PreviewTableAlignment::DEFAULT);
+    REQUIRE(first.cells[1].alignment == PreviewTableAlignment::CENTER);
+    const std::size_t expectedStart = markdown.find("| 场景");
+    const std::string lastRow = "| 配置 | JSON |";
+    REQUIRE(first.sourceStart == expectedStart);
+    REQUIRE(first.sourceEnd == markdown.find(lastRow) + lastRow.size());
+
+    // 代码块中的伪表格不参与配对，之后的真实表格仍能正确定位
+    const PreviewTableGrid& second = document.tables[1];
+    REQUIRE(second.sourceStart == markdown.find("| A | B |"));
+    REQUIRE(second.cells.size() == 4);
+    REQUIRE(second.cells[0].runs[0].text == L"A");
+}
+
+TEST_CASE("预览表格列宽按内容分配", "[markdown][table]")
+{
+    using namespace easypad;
+
+    const std::string markdown =
+        "| Scene | Description |\n"
+        "| --- | :---: |\n"
+        "| Config editing | JSON / YAML highlighting, formatting and validation |\n"
+        "| Markdown writing | Editor and preview split with tables and code blocks |\n";
+    const PreviewDocument document = buildMarkdownPreview(markdown);
+    REQUIRE(document.tables.size() == 1);
+    const PreviewTableGrid& grid = document.tables.front();
+    REQUIRE(grid.columnCells.size() == 3);
+    const int firstWidth = grid.columnCells[1] - grid.columnCells[0];
+    const int secondWidth = grid.columnCells[2] - grid.columnCells[1];
+    INFO("column units: " << firstWidth << " vs " << secondWidth);
+    REQUIRE(secondWidth > firstWidth);
+
+    REQUIRE(grid.cells.size() == 6);
+    REQUIRE(grid.cells[0].runs.size() == 1);
+    REQUIRE(grid.cells[0].runs[0].text == L"Scene");
+    REQUIRE(grid.cells[1].runs.size() == 1);
+    REQUIRE(grid.cells[1].runs[0].text == L"Description");
+}
+
+TEST_CASE("预览表格空表头列仍可定位源码", "[markdown][table]")
+{
+    using namespace easypad;
+
+    const std::string markdown =
+        "| Scene | Description |  |\n"
+        "| --- | :---: | :-: |\n"
+        "| A | B |  |\n";
+    const PreviewDocument document = buildMarkdownPreview(markdown);
+    REQUIRE(document.tables.size() == 1);
+    REQUIRE(document.tables.front().columnCount == 3);
+    REQUIRE(document.tables.front().sourceStart == 0);
+    REQUIRE(document.tables.front().sourceEnd == markdown.size() - 1);
+}
+
+TEST_CASE("预览表格追加行列：格式与对齐保持", "[markdown][table]")
+{
+    using namespace easypad;
+
+    const std::string markdown = "| 场景 | 说明 |\n| --- | :---: |\n| A | B |\n";
+    ParsedTable parsed;
+    REQUIRE(parseMarkdownTableAt(markdown, markdown.find("| A"), parsed));
+
+    TableGrid grid = buildTableGrid(parsed);
+    insertTableGridRow(grid, static_cast<int>(grid.cells.size()));
+    const TableAlignment inherited = grid.alignments.back();
+    insertTableGridColumn(grid, grid.columns);
+    grid.alignments.back() = inherited;
+
+    const std::string rebuilt = serializeTableGrid(grid, "\n");
+    ParsedTable reparsed;
+    REQUIRE(parseMarkdownTableAt(rebuilt, rebuilt.find("| A"), reparsed));
+    REQUIRE(reparsed.rows.size() == 3);
+    REQUIRE(reparsed.alignments.size() == 3);
+    REQUIRE(reparsed.alignments[1] == TableAlignment::CENTER);
+    // 新列沿用最后一列的对齐方式，分隔行不会退化为默认格式
+    REQUIRE(reparsed.alignments[2] == TableAlignment::CENTER);
+    REQUIRE(reparsed.rows[0].size() == 3);
+    REQUIRE(reparsed.rows[2].size() == 3);
+    REQUIRE(reparsed.rows[2][2].empty());
+}
+
 TEST_CASE("会话：多文档与未保存内容可完整还原", "[session]")
 {
     using namespace easypad;
@@ -1045,4 +1182,75 @@ TEST_CASE("分屏滚动同步：进度换算、速度与边界", "[scrollsync]")
     REQUIRE(ratioFromOffset(10.0f, 0.0f) == 0.0f);
     REQUIRE(offsetFromRatio(0.5f, 0.0f) == 0.0f);
     REQUIRE(clampRatio(std::numeric_limits<float>::quiet_NaN()) == 0.0f);
+}
+
+TEST_CASE("主题：forest 为默认且切换可持久化", "[theme]")
+{
+    using namespace easypad;
+
+    // 内置目录：forest 必须是首项，所有内置主题 JSON 均可解析且 ID 唯一。
+    std::vector<std::string> ids;
+    ThemeConfig forest;
+    for (const std::string& json : BuiltinThemeJson())
+    {
+        ThemeConfig config;
+        std::string error;
+        INFO(error);
+        REQUIRE(ParseThemeConfig(json, config, error));
+        if (config.id == kDefaultThemeId)
+        {
+            forest = config;
+        }
+        ids.push_back(config.id);
+    }
+    REQUIRE(!ids.empty());
+    CHECK(ids.front() == kDefaultThemeId);
+    const std::set<std::string> uniqueIds(ids.begin(), ids.end());
+    CHECK(uniqueIds.size() == ids.size());
+
+    // forest 的关键配色与 Velora 参考一致，保证全局样式变量完整。
+    CHECK(forest.name == "Forest");
+    CHECK_FALSE(forest.dark);
+    CHECK(forest.accent == 0x287A3Du);
+    CHECK(forest.background == 0xFDFFFCu);
+    CHECK(forest.surface == 0xF5F8F3u);
+    CHECK(forest.surfaceAlt == 0xE8F0E3u);
+    CHECK(forest.text == 0x303831u);
+    CHECK(forest.textSecondary == 0x56635Au);
+    CHECK(forest.border == 0xDDE7D8u);
+    CHECK(forest.selection == 0xDCECD6u);
+    CHECK(forest.editorBackground == 0xFDFFFCu);
+    CHECK(forest.editorText == 0x303831u);
+    CHECK(forest.syntax.keyword == 0x287A3Du);
+    CHECK(forest.syntax.code == 0x4A6352u);
+
+    // 隔离 APPDATA：无设置文件时默认 forest，切换后写盘并在下次加载时生效。
+    ScopedEnvironmentVariable appData(L"APPDATA");
+    const std::filesystem::path tempRoot =
+        std::filesystem::temp_directory_path() / "easypad-theme-test";
+    std::error_code ignored;
+    std::filesystem::remove_all(tempRoot, ignored);
+    std::filesystem::create_directories(tempRoot, ignored);
+    _wputenv_s(L"APPDATA", tempRoot.wstring().c_str());
+
+    ThemeSystem system;
+    system.Load();
+    CHECK(system.ActiveId() == kDefaultThemeId);
+    CHECK(system.Active().id == kDefaultThemeId);
+    CHECK_FALSE(system.Active().dark);
+    CHECK(system.IndexOf(kDefaultThemeId) == 0);
+
+    REQUIRE(system.SetActiveId("dracula", true));
+    ThemeSystem reloaded;
+    reloaded.Load();
+    CHECK(reloaded.ActiveId() == "dracula");
+    CHECK(reloaded.Active().dark);
+
+    REQUIRE(reloaded.SetActiveId(kDefaultThemeId, true));
+    ThemeSystem restored;
+    restored.Load();
+    CHECK(restored.ActiveId() == kDefaultThemeId);
+    CHECK(restored.Active().accent == 0x287A3Du);
+
+    std::filesystem::remove_all(tempRoot, ignored);
 }

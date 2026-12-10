@@ -1624,9 +1624,10 @@ namespace easypad
         root->AddChild(header);
 
         // ---- 主题卡片网格 ----
+        // 主题数量随内置 / 用户主题增长，固定高度对话框会被 3 行以上卡片撑破并挤掉底部按钮，
+        // 因此网格放入纵向滚动容器，行数超出可视区时可滚动查看。
         auto grid = std::make_shared<ZufyUI::ColumnBox>();
         grid->SetSpacing(10.0f);
-        grid->SetVerticalStretchWeight(1.0f);
         std::vector<std::shared_ptr<ZufyUI::Card>> cards;
         cards.reserve(host.items.size());
 
@@ -1746,7 +1747,13 @@ namespace easypad
             }
             grid->AddChild(rowBox);
         }
-        root->AddChild(grid);
+
+        auto gridScroll = std::make_shared<ZufyUI::ScrollViewer>();
+        gridScroll->SetVerticalStretchWeight(1.0f);
+        gridScroll->SetVerticalScrollEnabled(true);
+        gridScroll->SetHorizontalScrollEnabled(false);
+        gridScroll->SetContent(grid);
+        root->AddChild(gridScroll);
 
         // ---- 导入导出 ----
         auto actions = std::make_shared<ZufyUI::RowBox>();

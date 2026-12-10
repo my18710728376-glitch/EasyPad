@@ -7743,10 +7743,20 @@ namespace ZufyUI {
         float insetRight = 4.0f;
     };
 
+    /** @brief 富文本表格的结构化单元格：界面按主题自行排版文字与背景。 */
+    struct RichTableCell {
+        std::vector<TextRun> runs;
+        float alignment = 0.0f;                    // 0 = 左对齐，0.5 = 居中，1 = 右对齐
+        int hspan = 1;
+        int vspan = 1;
+        bool covered = false;                      // 被合并单元格覆盖的占位槽位
+    };
+
     /**
      * @brief 富文本表格网格：用矢量线绘制连续贯通的单元格边框。
      * @details 每行占一个视觉行；列边界以字符位置描述，绘制时按实际排版换算像素，
      *          横线与竖线在交点精确接合。合并单元格内部对应的线段会被跳过。
+     *          cells 非空时启用结构化渲染（主题配色、内边距、圆角与追加按钮）。
      */
     struct RichTableGrid {
         int firstLine = 0;                        // 表格首行（行索引）
@@ -7760,6 +7770,29 @@ namespace ZufyUI {
         Color lineColor = Color::FromArgb(255, 220, 220, 220);
         Color headerFill = Color::FromArgb(0, 0, 0, 0);
         float lineWidth = 1.0f;
+
+        // ---- 结构化单元格（cells 非空时生效） ----
+        std::vector<RichTableCell> cells;          // rowCount * 列数
+        FontSpec bodyFont;
+        FontSpec headerFont;
+        Color bodyFill = Color::FromArgb(0, 0, 0, 0);
+        Color headerTextColor = Color::FromArgb(255, 40, 40, 40);
+        Color bodyTextColor = Color::FromArgb(255, 40, 40, 40);
+        float cellPaddingX = 10.0f;
+        float cellPaddingY = 7.0f;
+        float rowMinHeight = 42.0f;
+        float cornerRadius = 10.0f;
+        float tableWidthRatio = 0.95f;
+        /** @brief 是否显示底部/右侧追加按钮（仅编辑态 Markdown 预览启用）。 */
+        bool interactive = false;
+        /** @brief 回调标识：界面通过 TableAppendRequested 带回该值。 */
+        int tableId = -1;
+        Color appendButtonBg = Color::FromArgb(255, 245, 248, 243);
+        Color appendButtonHoverBg = Color::FromArgb(255, 232, 240, 227);
+        Color appendButtonText = Color::FromArgb(255, 48, 56, 49);
+        float appendButtonExtent = 16.0f;
+        float appendButtonInset = 8.0f;
+        float appendActivationBand = 18.0f;
     };
 
     class TextEdit : public UIElement {
@@ -7789,6 +7822,7 @@ namespace ZufyUI {
         ZSignal<int, int> CursorPositionChanged;   // (line, column)
         ZSignal<> SelectionChanged;
         ZSignal<int> Clicked;                      // 鼠标按下（携带字符位置，用于只读预览的点击定位）
+        ZSignal<int, int> TableAppendRequested;    // 表格追加：tableId + 轴（0=行，1=列）
 
         TextEdit() {
             width_ = DefaultWidth; height_ = DefaultHeight;
@@ -7833,6 +7867,8 @@ namespace ZufyUI {
             rich_ = lines;
             bands_.clear();
             grids_.clear();
+            hoverTableId_ = -1;
+            hoverAppendAxis_ = -1;
             std::wstring t;
             for (size_t i = 0; i < rich_.size(); ++i) { for (auto& r : rich_[i]) t += r.text; if (i + 1 < rich_.size()) t += L'\n'; }
             text_ = t;
@@ -7847,13 +7883,15 @@ namespace ZufyUI {
         }
         void SetRichTableGrids(std::vector<RichTableGrid> grids) {
             grids_ = std::move(grids);
+            hoverTableId_ = -1;
+            hoverAppendAxis_ = -1;
             // 表格行强制不换行，影响布局 → 行缓存必须重建
             for (auto& e : lineCache_) { e.layout.Reset(); e.height = 0; e.width = 0; }
             metricsDirty_ = true;
             InvalidateLayout();
             RequestRepaint();
         }
-        void ClearRichText() { if (!rich_.empty()) { rich_.clear(); bands_.clear(); grids_.clear(); RebuildLines(); InvalidateMetrics(); RequestRepaint(); } }
+        void ClearRichText() { if (!rich_.empty()) { rich_.clear(); bands_.clear(); grids_.clear(); hoverTableId_ = -1; hoverAppendAxis_ = -1; RebuildLines(); InvalidateMetrics(); RequestRepaint(); } }
         bool IsRich() const { return !rich_.empty(); }
 
         // ---------- 光标 / 选择（字符索引）----------
@@ -8114,6 +8152,7 @@ namespace ZufyUI {
             // 富文本表格网格：表头底色 + 连续贯通的单元格边框
             if (!grids_.empty() && LineCount() > 0) {
                 for (const RichTableGrid& g : grids_) {
+                    if (!g.cells.empty()) continue;   // 结构化表格由 DrawStructuredTables 绘制
                     if (g.rowCount <= 0 || (int)g.columnCells.size() < 2) continue;
                     const int first = g.firstLine;
                     const int last = g.firstLine + g.rowCount - 1;
@@ -8189,6 +8228,9 @@ namespace ZufyUI {
                 }
             }
 
+            // 结构化表格：主题化表头/正文底色、圆角外框、单元格排版与追加按钮
+            DrawStructuredTables(rt, originX, originY);
+
             // 当前行高亮（默认关；按需 SetShowCurrentLine(true)）
             if (showCurrentLine_ && focused_) {
                 int cl = LineOfPos(cursorPos_);
@@ -8201,6 +8243,7 @@ namespace ZufyUI {
                 int l0 = LineOfPos(selStart_), l1 = LineOfPos(selEnd_);
                 std::vector<DWRITE_HIT_TEST_METRICS> hm(256);
                 for (int l = l0; l <= l1; ++l) {
+                    if (IsStructuredGridLine(l)) continue;   // 表格文字由单元格渲染器绘制
                     IDWriteTextLayout* lay = BuildLine(l); if (!lay) continue;
                     int ls = LineStart(l), le = LineEnd(l);
                     float ly = originY + lineY_[l];
@@ -8234,6 +8277,7 @@ namespace ZufyUI {
             for (int l = first; l < LineCount(); ++l) {
                 float ly = originY + lineY_[l];
                 if (ly > box.top + ViewH() + 2) break;
+                if (IsStructuredGridLine(l)) continue;   // 单元格文字已由表格渲染器绘制
                 IDWriteTextLayout* lay = BuildLine(l); if (!lay) continue;
                 LineEntry& e = lineCache_[l];
                 if (rich_.empty() || (e.runColors.size() <= 1 && !e.hasRunBg)) {
@@ -8271,7 +8315,7 @@ namespace ZufyUI {
                         off += (int)rt_text.size();
                     }
                 }
-                if (showNewlines_ && l + 1 < LineCount()) {   // 行尾换行符可视化（与正文同字号，用同一 layout 路径）
+                if (showNewlines_ && l + 1 < LineCount() && !IsStructuredGridLine(l)) {   // 行尾换行符可视化（与正文同字号，用同一 layout 路径）
                     float ex = 0, ey = 0; DWRITE_HIT_TEST_METRICS ehm{};
                     if (SUCCEEDED(lay->HitTestTextPosition((UINT32)LineLen(l), false, &ex, &ey, &ehm))) {
                         IDWriteFactory* dw = FontManager::Instance().GetFactory();
@@ -8356,6 +8400,13 @@ namespace ZufyUI {
 
         void OnMouseDown(float x, float y) override {
             if (GetWindow()) GetWindow()->FocusElement(this);
+            EnsureMetrics();
+            int appendTableId = -1;
+            const int appendAxis = AppendAxisAtPoint(x, y, appendTableId);
+            if (appendAxis >= 0) {
+                TableAppendRequested(appendTableId, appendAxis);
+                return;
+            }
             int pos = PosFromPoint(x, y);
             bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
             dragArm_ = (!shift && selStart_ != selEnd_ && pos >= selStart_ && pos < selEnd_);
@@ -8370,6 +8421,22 @@ namespace ZufyUI {
         }
         void OnMouseMove(float x, float y) override {
             if (GetWindow()) SetCursor(LoadCursor(nullptr, IDC_IBEAM));   // 只读也显示文本光标
+            EnsureMetrics();
+            int nextHoverTable = -1;
+            int nextHoverAxis = -1;
+            if (!dragArm_ && !dragging_) {
+                int axisTableId = -1;
+                nextHoverAxis = AppendAxisAtPoint(x, y, axisTableId);
+                nextHoverTable = nextHoverAxis >= 0 ? axisTableId : HoveredTableAtPoint(x, y);
+                if (nextHoverTable >= 0 && GetWindow()) {
+                    SetCursor(LoadCursor(nullptr, IDC_HAND));
+                }
+            }
+            if (nextHoverTable != hoverTableId_ || nextHoverAxis != hoverAppendAxis_) {
+                hoverTableId_ = nextHoverTable;
+                hoverAppendAxis_ = nextHoverAxis;
+                RequestRepaint();
+            }
             if (dragArm_) {   // 已装备"拖出选中文本"：按住期间不改变选区，仅越过阈值时发起拖出
                 if (!dragMoved_ && (fabs(x - dragStartX_) + fabs(y - dragStartY_) > 4.0f)) {
                     dragMoved_ = true;
@@ -8441,7 +8508,14 @@ namespace ZufyUI {
         float dragStartX_ = 0, dragStartY_ = 0;
         int dragClickPos_ = 0;
         void OnMouseEnter() override { hovered_ = true; if (GetWindow()) SetCursor(LoadCursor(nullptr, IDC_IBEAM)); }
-        void OnMouseLeave() override { hovered_ = false; }
+        void OnMouseLeave() override {
+            hovered_ = false;
+            if (hoverTableId_ != -1 || hoverAppendAxis_ != -1) {
+                hoverTableId_ = -1;
+                hoverAppendAxis_ = -1;
+                RequestRepaint();
+            }
+        }
         bool OnMouseWheel(float deltaX, float deltaY) override {
             if (LineCount() == 0) return true;
             float step = baseFont_.size * 3.0f;
@@ -8622,6 +8696,408 @@ namespace ZufyUI {
             }
             return false;
         }
+        /** @brief 是否属于结构化表格行：这些行的正文由单元格渲染器绘制。 */
+        bool IsStructuredGridLine(int l) const {
+            for (const RichTableGrid& g : grids_) {
+                if (g.cells.empty()) continue;
+                if (l >= g.firstLine && l < g.firstLine + g.rowCount) return true;
+            }
+            return false;
+        }
+        /** @brief 表格在窗口坐标系内的几何：列边界与行边界。 */
+        struct TableGeometry {
+            float left = 0.0f, top = 0.0f, right = 0.0f, bottom = 0.0f;
+            std::vector<float> xs;
+            std::vector<float> ys;
+        };
+        /** @brief 表格基准字符宽度（与旧网格线换算一致）。 */
+        float GridCellWidth(const RichTableGrid& g) {
+            FontSpec cellFont = g.bodyFont;
+            if (cellFont.familyName.empty()) cellFont = baseFont_;
+            float cellW = 0.0f;
+            if (IDWriteFactory* dw = FontManager::Instance().GetFactory()) {
+                if (IDWriteTextFormat* fmt = FontManager::Instance().GetFormat(cellFont)) {
+                    static const wchar_t kSpaces[] = L"    ";
+                    ComPtr<IDWriteTextLayout> measure;
+                    if (SUCCEEDED(dw->CreateTextLayout(kSpaces, 4, fmt, 1.0e6f, 1.0e6f, &measure)) && measure) {
+                        float sx = 0.0f, sy = 0.0f; DWRITE_HIT_TEST_METRICS shm{};
+                        if (SUCCEEDED(measure->HitTestTextPosition(1, false, &sx, &sy, &shm)) && sx > 0.0f) {
+                            cellW = sx;
+                        }
+                    }
+                }
+            }
+            if (cellW <= 0.0f) cellW = SpaceW();
+            return cellW;
+        }
+        /** @brief 水位法分配列宽：内容装得下的列钉住，剩余空间继续平分（对齐 Velora）。 */
+        static std::vector<float> FillTableColumns(const std::vector<float>& preferred,
+            float tableWidth, float minWidth) {
+            const int count = (int)preferred.size();
+            if (count <= 0) return {};
+            const float safeWidth = max(1.0f, tableWidth);
+            const float equalShare = safeWidth / (float)count;
+            const float floorWidth = min(max(0.0f, minWidth), equalShare);
+            std::vector<float> widths((size_t)count, floorWidth);
+            float remaining = max(0.0f, safeWidth - floorWidth * (float)count);
+            std::vector<int> pending;
+            for (int i = 0; i < count; ++i) pending.push_back(i);
+            const float extraSlack = 10.0f;
+            while (!pending.empty() && remaining > 0.01f) {
+                const float share = remaining / (float)pending.size();
+                bool squeezed = false;
+                for (int index : pending) {
+                    if (preferred[(size_t)index] > widths[(size_t)index] + share + 0.01f) {
+                        squeezed = true;
+                        break;
+                    }
+                }
+                if (!squeezed) {
+                    for (int index : pending) widths[(size_t)index] += share;
+                    remaining = 0.0f;
+                    break;
+                }
+                std::vector<int> satisfied;
+                for (int index : pending) {
+                    const float capacity = max(0.0f, preferred[(size_t)index] - widths[(size_t)index]);
+                    if (capacity <= share + 0.01f) {
+                        satisfied.push_back(index);
+                        const float slack = min(share - capacity, extraSlack);
+                        widths[(size_t)index] += capacity + max(0.0f, slack);
+                        remaining -= capacity + max(0.0f, slack);
+                    }
+                }
+                if (satisfied.empty()) {
+                    for (int index : pending) widths[(size_t)index] += share;
+                    remaining = 0.0f;
+                    break;
+                }
+                for (int index : satisfied) {
+                    pending.erase(std::remove(pending.begin(), pending.end(), index), pending.end());
+                }
+            }
+            if (remaining > 0.01f) {
+                const float share = remaining / (float)count;
+                for (float& width : widths) width += share;
+            }
+            return widths;
+        }
+        /** @brief 计算表格列边界（窗口坐标），与行高无关，供布局测量与绘制共用。 */
+        bool BuildTableColumnBoundaries(const RichTableGrid& g, float originX,
+            std::vector<float>& xs) {
+            const int columns = (int)g.columnCells.size() - 1;
+            if (columns <= 0) return false;
+            const float cellW = GridCellWidth(g);
+            const float left = originX + cellW * (float)g.prefixChars;
+            const float naturalWidth = cellW * (float)g.columnCells.back();
+            const float viewRight = arrangedRect_.x + ViewW() - 4.0f;
+            const float available = max(0.0f, viewRight - left - 4.0f);
+            // 追加按钮位于表格外侧（右 / 下），先预留 inset + extent 的可见空间。
+            const float reserved = g.interactive
+                ? g.appendButtonInset + g.appendButtonExtent + 4.0f
+                : 0.0f;
+            const float usable = max(1.0f, available - reserved);
+            float targetWidth = min(max(naturalWidth, usable * g.tableWidthRatio), usable);
+            if (targetWidth <= 0.0f) targetWidth = max(1.0f, naturalWidth);
+
+            const float minColumn = g.cellPaddingX * 2.0f + g.bodyFont.size * 4.0f + 2.0f;
+            std::vector<float> preferred((size_t)columns);
+            for (int c = 0; c < columns; ++c) {
+                const int units = g.columnCells[(size_t)c + 1] - g.columnCells[(size_t)c];
+                preferred[(size_t)c] = max(minColumn,
+                    max(0, units - 4) * cellW + g.cellPaddingX * 2.0f);
+            }
+            const std::vector<float> widths = FillTableColumns(preferred, targetWidth, minColumn);
+            if ((int)widths.size() != columns) return false;
+            xs.assign((size_t)columns + 1, left);
+            for (int c = 0; c < columns; ++c) {
+                xs[(size_t)c + 1] = xs[(size_t)c] + widths[(size_t)c];
+            }
+            return true;
+        }
+        /** @brief 测量结构化表格某一行的最小高度（含单元格换行与上下内边距）。 */
+        float StructuredTableRowHeight(const RichTableGrid& g, int row,
+            const std::vector<float>& xs) {
+            const int columns = (int)xs.size() - 1;
+            if (row < 0 || row >= g.rowCount || columns <= 0) return g.rowMinHeight;
+            float height = g.rowMinHeight;
+            for (int c = 0; c < columns; ++c) {
+                const RichTableCell& cell = g.cells[(size_t)row * (size_t)columns + (size_t)c];
+                if (cell.covered) continue;
+                std::wstring text;
+                for (const TextRun& run : cell.runs) text += run.text;
+                if (text.empty()) continue;
+                const int span = min(columns - c, max(1, cell.hspan));
+                const float contentWidth = max(1.0f,
+                    xs[(size_t)c + (size_t)span] - xs[(size_t)c] - g.cellPaddingX * 2.0f);
+                IDWriteFactory* dw = FontManager::Instance().GetFactory();
+                if (!dw) continue;
+                const bool header = row < g.headerRows;
+                FontSpec baseFont = header ? g.headerFont : g.bodyFont;
+                if (baseFont.familyName.empty()) baseFont = baseFont_;
+                IDWriteTextFormat* fmt = FontManager::Instance().GetFormat(baseFont);
+                if (!fmt) continue;
+                ComPtr<IDWriteTextLayout> layout;
+                if (FAILED(dw->CreateTextLayout(text.c_str(), (UINT32)text.size(), fmt,
+                    contentWidth, 1.0e6f, &layout)) || !layout) continue;
+                layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                int offset = 0;
+                for (const TextRun& run : cell.runs) {
+                    if (run.text.empty()) continue;
+                    FontSpec font = run.font;
+                    if (font.familyName.empty()) font = baseFont;
+                    const DWRITE_TEXT_RANGE range{ (UINT32)offset, (UINT32)run.text.size() };
+                    layout->SetFontSize(font.size, range);
+                    layout->SetFontWeight(font.weight, range);
+                    layout->SetFontStyle(font.style, range);
+                    if (!font.familyName.empty() && font.familyName != baseFont.familyName) {
+                        layout->SetFontFamilyName(font.familyName.c_str(), range);
+                    }
+                    offset += (int)run.text.size();
+                }
+                DWRITE_TEXT_METRICS metrics{};
+                if (SUCCEEDED(layout->GetMetrics(&metrics))) {
+                    height = max(height, metrics.height + g.cellPaddingY * 2.0f + 2.0f);
+                }
+            }
+            return height;
+        }
+        bool BuildTableGeometry(const RichTableGrid& g, float originX, float originY,
+            TableGeometry& geo) {
+            const int columns = (int)g.columnCells.size() - 1;
+            if (columns <= 0 || g.rowCount <= 0) return false;
+            if ((int)g.cells.size() < columns * g.rowCount) return false;
+            if (g.firstLine < 0 || g.firstLine + g.rowCount >= (int)lineY_.size()) return false;
+            if (!BuildTableColumnBoundaries(g, originX, geo.xs)) return false;
+
+            geo.left = geo.xs.front();
+            geo.right = geo.xs.back();
+            geo.top = originY + lineY_[g.firstLine];
+            geo.bottom = originY + lineY_[g.firstLine + g.rowCount];
+            geo.ys.assign((size_t)g.rowCount + 1, geo.top);
+            for (int r = 0; r <= g.rowCount; ++r) {
+                geo.ys[(size_t)r] = originY + lineY_[g.firstLine + r];
+            }
+            return true;
+        }
+        /** @brief 指针是否在表格内（含追加按钮激活带）。 */
+        bool TableContainsPoint(const RichTableGrid& g, float x, float y,
+            float originX, float originY) {
+            TableGeometry geo;
+            if (!BuildTableGeometry(g, originX, originY, geo)) return false;
+            if (x >= geo.left - 4.0f && x <= geo.right + 4.0f
+                && y >= geo.top - 2.0f && y <= geo.bottom + 4.0f) {
+                return true;
+            }
+            if (!g.interactive) return false;
+            if (x >= geo.right && x <= geo.right + g.appendButtonInset + g.appendButtonExtent + 4.0f
+                && y >= geo.top && y <= geo.bottom) {
+                return true;
+            }
+            return y >= geo.bottom && y <= geo.bottom + g.appendButtonInset + g.appendButtonExtent + 4.0f
+                && x >= geo.left && x <= geo.right;
+        }
+        /** @brief 命中追加按钮激活带：1=追加列，0=追加行，-1=未命中。 */
+        int TableAppendAxisAt(const RichTableGrid& g, float x, float y,
+            float originX, float originY) {
+            if (!g.interactive) return -1;
+            TableGeometry geo;
+            if (!BuildTableGeometry(g, originX, originY, geo)) return -1;
+            const float band = g.appendActivationBand;
+            if (x >= geo.right - band
+                && x <= geo.right + g.appendButtonInset + g.appendButtonExtent + 4.0f
+                && y >= geo.top && y <= geo.bottom) {
+                return 1;
+            }
+            if (y >= geo.bottom - band
+                && y <= geo.bottom + g.appendButtonInset + g.appendButtonExtent + 4.0f
+                && x >= geo.left && x <= geo.right) {
+                return 0;
+            }
+            return -1;
+        }
+        float TableOriginX() const {
+            return arrangedRect_.x + GutterWidth() + 4.0f - scrollX_;
+        }
+        float TableOriginY() const {
+            return arrangedRect_.y + 2.0f - scrollY_;
+        }
+        /** @brief 窗口坐标命中的可交互表格追加按钮。 */
+        int AppendAxisAtPoint(float x, float y, int& tableId) {
+            const float originX = TableOriginX();
+            const float originY = TableOriginY();
+            for (const RichTableGrid& g : grids_) {
+                if (g.cells.empty() || !g.interactive) continue;
+                const int axis = TableAppendAxisAt(g, x, y, originX, originY);
+                if (axis >= 0) {
+                    tableId = g.tableId;
+                    return axis;
+                }
+            }
+            return -1;
+        }
+        /** @brief 窗口坐标命中的可交互表格（用于显示追加按钮）。 */
+        int HoveredTableAtPoint(float x, float y) {
+            const float originX = TableOriginX();
+            const float originY = TableOriginY();
+            for (const RichTableGrid& g : grids_) {
+                if (g.cells.empty() || !g.interactive) continue;
+                if (TableContainsPoint(g, x, y, originX, originY)) return g.tableId;
+            }
+            return -1;
+        }
+        /** @brief 绘制结构化表格：圆角背景、边框、单元格文字与悬停追加按钮。 */
+        void DrawStructuredTables(ID2D1RenderTarget* rt, float originX, float originY) {
+            for (const RichTableGrid& g : grids_) {
+                if (g.cells.empty()) continue;
+                TableGeometry geo;
+                if (!BuildTableGeometry(g, originX, originY, geo)) continue;
+                if (geo.bottom < arrangedRect_.y || geo.top > arrangedRect_.y + ViewH()) continue;
+                const D2D1_ROUNDED_RECT outer = D2D1::RoundedRect(
+                    D2D1::RectF(geo.left, geo.top, geo.right, geo.bottom),
+                    g.cornerRadius, g.cornerRadius);
+
+                // 背景填充：用圆角几何裁剪，保证表格四角与 Velora 一致。
+                ComPtr<ID2D1Factory> factory;
+                rt->GetFactory(&factory);
+                ComPtr<ID2D1RoundedRectangleGeometry> clipGeometry;
+                if (factory) factory->CreateRoundedRectangleGeometry(outer, clipGeometry.GetAddressOf());
+                bool clipped = false;
+                if (clipGeometry) {
+                    const D2D1_LAYER_PARAMETERS layer = D2D1::LayerParameters(D2D1::InfiniteRect(),
+                        clipGeometry.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    rt->PushLayer(&layer, nullptr);
+                    clipped = true;
+                }
+                ComPtr<ID2D1SolidColorBrush> fillBrush;
+                Fill(rt, D2D1::RectF(geo.left, geo.top, geo.right, geo.bottom), g.bodyFill, fillBrush);
+                const int headerCount = min(g.headerRows, g.rowCount);
+                if (headerCount > 0 && g.headerFill.a > 0) {
+                    Fill(rt, D2D1::RectF(geo.left, geo.top, geo.right, geo.ys[(size_t)headerCount]),
+                        g.headerFill, fillBrush);
+                }
+                if (clipped) rt->PopLayer();
+
+                ID2D1SolidColorBrush* lineBrush = BrushFor(rt, Argba(g.lineColor));
+                if (lineBrush) {
+                    const int columns = (int)geo.xs.size() - 1;
+                    // 内部横线
+                    for (int r = 1; r < g.rowCount; ++r) {
+                        const float y = floorf(geo.ys[(size_t)r]) + 0.5f;
+                        rt->DrawLine(D2D1::Point2F(geo.left, y),
+                            D2D1::Point2F(geo.right, y), lineBrush, g.lineWidth);
+                    }
+                    // 内部竖线
+                    for (int r = 0; r < g.rowCount; ++r) {
+                        const float y0 = geo.ys[(size_t)r];
+                        const float y1 = geo.ys[(size_t)r + 1];
+                        for (int c = 1; c < columns; ++c) {
+                            const float x = floorf(geo.xs[(size_t)c]) + 0.5f;
+                            rt->DrawLine(D2D1::Point2F(x, y0), D2D1::Point2F(x, y1),
+                                lineBrush, g.lineWidth);
+                        }
+                    }
+                    // 外框圆角
+                    rt->DrawRoundedRectangle(outer, lineBrush, g.lineWidth);
+                }
+
+                const int columns = (int)geo.xs.size() - 1;
+                for (int r = 0; r < g.rowCount; ++r) {
+                    for (int c = 0; c < columns; ++c) {
+                        const RichTableCell& cell = g.cells[(size_t)r * (size_t)columns + (size_t)c];
+                        if (cell.covered) continue;
+                        const float x0 = geo.xs[(size_t)c];
+                        const float x1 = geo.xs[(size_t)min(columns, c + max(1, cell.hspan))];
+                        const float y0 = geo.ys[(size_t)r];
+                        const float y1 = geo.ys[(size_t)min(g.rowCount, r + max(1, cell.vspan))];
+                        DrawTableCellText(rt, g, cell, r < g.headerRows, x0, x1, y0, y1);
+                    }
+                }
+                DrawTableAppendButtons(rt, g, geo);
+            }
+        }
+        /** @brief 绘制一个结构化单元格的文本（内边距、对齐、垂直居中）。 */
+        void DrawTableCellText(ID2D1RenderTarget* rt, const RichTableGrid& g,
+            const RichTableCell& cell, bool header, float x0, float x1, float y0, float y1) {
+            std::wstring text;
+            for (const TextRun& run : cell.runs) text += run.text;
+            if (text.empty()) return;
+            IDWriteFactory* dw = FontManager::Instance().GetFactory();
+            if (!dw) return;
+            FontSpec baseFont = header ? g.headerFont : g.bodyFont;
+            if (baseFont.familyName.empty()) baseFont = baseFont_;
+            IDWriteTextFormat* fmt = FontManager::Instance().GetFormat(baseFont);
+            if (!fmt) return;
+
+            const float contentWidth = max(1.0f, x1 - x0 - g.cellPaddingX * 2.0f);
+            const float contentHeight = max(1.0f, y1 - y0 - g.cellPaddingY * 2.0f);
+            ComPtr<IDWriteTextLayout> layout;
+            if (FAILED(dw->CreateTextLayout(text.c_str(), (UINT32)text.size(), fmt,
+                contentWidth, contentHeight, &layout)) || !layout) {
+                return;
+            }
+            layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            DWRITE_TEXT_ALIGNMENT alignment = DWRITE_TEXT_ALIGNMENT_LEADING;
+            if (cell.alignment >= 0.75f) alignment = DWRITE_TEXT_ALIGNMENT_TRAILING;
+            else if (cell.alignment >= 0.25f) alignment = DWRITE_TEXT_ALIGNMENT_CENTER;
+            layout->SetTextAlignment(alignment);
+            layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+
+            int offset = 0;
+            for (const TextRun& run : cell.runs) {
+                if (run.text.empty()) continue;
+                FontSpec font = run.font;
+                if (font.familyName.empty()) font = baseFont;
+                const DWRITE_TEXT_RANGE range{ (UINT32)offset, (UINT32)run.text.size() };
+                layout->SetFontSize(font.size, range);
+                layout->SetFontWeight(font.weight, range);
+                layout->SetFontStyle(font.style, range);
+                layout->SetUnderline(run.underline, range);
+                if (!font.familyName.empty() && font.familyName != baseFont.familyName) {
+                    layout->SetFontFamilyName(font.familyName.c_str(), range);
+                }
+                offset += (int)run.text.size();
+            }
+
+            ID2D1SolidColorBrush* brush = BrushFor(rt, Argba(header
+                ? g.headerTextColor
+                : g.bodyTextColor));
+            if (brush) {
+                rt->DrawTextLayout(D2D1::Point2F(x0 + g.cellPaddingX, y0 + g.cellPaddingY),
+                    layout.Get(), brush);
+            }
+        }
+        /** @brief 绘制表格右侧/底部的悬停追加按钮。 */
+        void DrawTableAppendButtons(ID2D1RenderTarget* rt, const RichTableGrid& g,
+            const TableGeometry& geo) {
+            if (!g.interactive || hoverTableId_ != g.tableId) return;
+            const float extent = g.appendButtonExtent;
+            const float inset = g.appendButtonInset;
+            auto drawButton = [&](float bx, float by, bool hovered) {
+                const D2D1_ROUNDED_RECT button = D2D1::RoundedRect(
+                    D2D1::RectF(bx, by, bx + extent, by + extent), 6.0f, 6.0f);
+                ID2D1SolidColorBrush* background = BrushFor(rt, Argba(hovered
+                    ? g.appendButtonHoverBg
+                    : g.appendButtonBg));
+                if (background) rt->FillRoundedRectangle(button, background);
+                ID2D1SolidColorBrush* border = BrushFor(rt, Argba(g.lineColor));
+                if (border) rt->DrawRoundedRectangle(button, border, 1.0f);
+                ID2D1SolidColorBrush* plus = BrushFor(rt, Argba(g.appendButtonText));
+                if (plus) {
+                    const float cx = bx + extent * 0.5f;
+                    const float cy = by + extent * 0.5f;
+                    const float arm = extent * 0.28f;
+                    rt->DrawLine(D2D1::Point2F(cx - arm, cy),
+                        D2D1::Point2F(cx + arm, cy), plus, 1.5f);
+                    rt->DrawLine(D2D1::Point2F(cx, cy - arm),
+                        D2D1::Point2F(cx, cy + arm), plus, 1.5f);
+                }
+            };
+            drawButton(geo.right + inset,
+                (geo.top + geo.bottom) * 0.5f - extent * 0.5f, hoverAppendAxis_ == 1);
+            drawButton((geo.left + geo.right) * 0.5f - extent * 0.5f,
+                geo.bottom + inset, hoverAppendAxis_ == 0);
+        }
         IDWriteTextLayout* BuildLine(int l) {
             LineEntry& e = lineCache_[l];
             if (e.layout) return e.layout.Get();
@@ -8678,7 +9154,38 @@ namespace ZufyUI {
             int n = LineCount();
             lineY_.assign(n + 1, 0.0f); lineH_.assign(n, 0.0f);
             float y = 0, maxW = 0;
-            for (int l = 0; l < n; ++l) { lineY_[l] = y; BuildLine(l); float h = lineCache_[l].height; lineH_[l] = h; y += h; if (lineCache_[l].width > maxW) maxW = lineCache_[l].width; }
+
+            // 预测量结构化表格的行高：按实际列宽测量单元格换行后的文本高度。
+            const float tableOriginX = arrangedRect_.x + GutterWidth() + 4.0f - scrollX_;
+            struct TableMeasure {
+                const RichTableGrid* grid = nullptr;
+                std::vector<float> rowHeights;
+            };
+            std::vector<TableMeasure> tableMeasures;
+            for (const RichTableGrid& g : grids_) {
+                if (g.cells.empty() || g.rowCount <= 0) continue;
+                std::vector<float> xs;
+                if (!BuildTableColumnBoundaries(g, tableOriginX, xs)) continue;
+                TableMeasure measure;
+                measure.grid = &g;
+                measure.rowHeights.assign((size_t)g.rowCount, g.rowMinHeight);
+                for (int r = 0; r < g.rowCount; ++r) {
+                    measure.rowHeights[(size_t)r] = StructuredTableRowHeight(g, r, xs);
+                }
+                tableMeasures.push_back(std::move(measure));
+            }
+
+            for (int l = 0; l < n; ++l) { lineY_[l] = y; BuildLine(l); float h = lineCache_[l].height;
+                // 结构化表格行按主题行高（含换行内容）排版；文字由单元格渲染器垂直居中
+                for (const TableMeasure& measure : tableMeasures) {
+                    const RichTableGrid& g = *measure.grid;
+                    if (l >= g.firstLine && l < g.firstLine + g.rowCount) {
+                        h = max(h, measure.rowHeights[(size_t)(l - g.firstLine)]);
+                        break;
+                    }
+                }
+                lineH_[l] = h; y += h;
+                if (!IsStructuredGridLine(l) && lineCache_[l].width > maxW) maxW = lineCache_[l].width; }
             lineY_[n] = y; contentH_ = y; contentW_ = maxW;
             ClampScroll();
         }
@@ -8886,6 +9393,9 @@ namespace ZufyUI {
         float lineSpacingH_ = 0;
         float barW_ = 10.0f;
         bool vBarVisible_ = false, hBarVisible_ = false;
+        /** @brief 结构化表格的悬停状态：-1 表示未悬停，axis 0=行 1=列。 */
+        int hoverTableId_ = -1;
+        int hoverAppendAxis_ = -1;
         std::shared_ptr<ScrollBar> vBar_, hBar_;
         bool EnsureVisible_ = false;
         std::wstring compositionText_; bool hasComposition_ = false; int compositionCursorPos_ = 0;

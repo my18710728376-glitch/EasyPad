@@ -25,10 +25,10 @@ namespace easypad
         ZufyUI::Color success;
         ZufyUI::Color shadow;
         bool dark = false;
-        uint32_t accentValue = 0x18BDB3;
-        uint32_t surfaceValue = 0xFFFFFF;
-        uint32_t backgroundValue = 0xF5FAFC;
-        uint32_t warningValue = 0xE8A33D;
+        uint32_t accentValue = 0x287A3D;
+        uint32_t surfaceValue = 0xF5F8F3;
+        uint32_t backgroundValue = 0xFDFFFC;
+        uint32_t warningValue = 0xB07C2C;
     };
 
     void SetUiPalette(const UiPalette& palette);

@@ -28,6 +28,7 @@
 
 #include "AppFonts.h"
 #include "DiffWindow.h"
+#include "PreviewTableStyle.h"
 #include "UiDialogs.h"
 
 #undef min
@@ -992,6 +993,68 @@ namespace easypad
         bool dragging_ = false;
     };
 
+    /** @brief 只读预览文本控件：正文在卡片内居中，纵向滚动条固定在卡片最右侧。 */
+    class PreviewTextEdit final : public ZufyUI::TextEdit
+    {
+    public:
+        /** @param right 滚动条右边缘在窗口客户区中的 x 坐标。 */
+        void SetScrollBarRight(float right) { scrollBarRight_ = right; }
+
+        void ArrangeOverride(const ZufyUI::Rect& finalRect) override
+        {
+            ZufyUI::TextEdit::ArrangeOverride(finalRect);
+            PlaceScrollBar();
+        }
+
+        void Draw(ID2D1RenderTarget* renderTarget) override
+        {
+            ZufyUI::TextEdit::Draw(renderTarget);
+            // 基类 Draw 会 SyncBars 把滚动条摆回正文右侧，这里再移到卡片最右侧
+            PlaceScrollBar();
+        }
+
+        ZufyUI::UIElement* HitTest(float x, float y) override
+        {
+            // 基类先检查正文矩形，滚动条移出正文后会被漏掉：先让子滚动条命中
+            RefreshChildren();
+            for (ZufyUI::UIElement* child : GetChildren())
+            {
+                if (child && child->IsVisible())
+                {
+                    if (ZufyUI::UIElement* hit = child->HitTest(x, y))
+                    {
+                        return hit;
+                    }
+                }
+            }
+            return ZufyUI::TextEdit::HitTest(x, y);
+        }
+
+    private:
+        void PlaceScrollBar()
+        {
+            if (scrollBarRight_ <= 0.0f)
+            {
+                return;
+            }
+            RefreshChildren();
+            const auto& children = GetChildren();
+            if (children.empty() || !children[0] || !children[0]->IsVisible())
+            {
+                return;
+            }
+            ZufyUI::UIElement* bar = children[0];   // 基类 RefreshChildren 先放纵向滚动条
+            const ZufyUI::Rect rect = bar->GetArrangedRect();
+            const float targetX = scrollBarRight_ - rect.width;
+            if (std::abs(rect.x - targetX) > 0.5f)
+            {
+                bar->Arrange(ZufyUI::Rect(targetX, rect.y, rect.width, rect.height));
+            }
+        }
+
+        float scrollBarRight_ = 0.0f;
+    };
+
     /**
      * @brief 标签栏行容器：在 RowBox 布局之上提供「左右拖动排序」能力。
      *
@@ -1641,17 +1704,14 @@ namespace easypad
             }
             if (message == WM_SIZE && previewCard_ && previewCard_->IsVisible())
             {
-                // 预览换行依赖控件实际宽度：窗口缩放后必须重建，否则会沿用旧宽度提前换行。
+                // 预览折行、分屏比例与两侧留白都依赖实际宽度：窗口缩放后按新布局重新计算，
+                // 再在下一轮按最终宽度重建预览。
+                previewLayoutPending_ = true;
                 previewNeedsRefresh_ = true;
                 if (editor_)
                 {
                     editor_->ArmContentTimer(200);
                 }
-            }
-            if (message == WM_SIZE && splitDivider_ && splitDivider_->IsVisible())
-            {
-                // 分屏显式宽度基于旧窗口宽度：缩放后按保存的比例在新宽度下重新应用
-                splitApplyPending_ = true;
             }
             if (message == WM_SETTINGCHANGE && lParam != 0
                 && std::wcscmp(reinterpret_cast<const wchar_t*>(lParam),
@@ -2269,7 +2329,7 @@ namespace easypad
         previewCard_->SetBorderColor(theme.Get(ZufyUI::ThemeRole::Border));
         previewCard_->SetVisible(false);
 
-        previewEdit_ = std::make_shared<ZufyUI::TextEdit>();
+        previewEdit_ = std::make_shared<PreviewTextEdit>();
         previewEdit_->SetBaseFont(MakeFont(14.5f));
         previewEdit_->SetWrapMode(ZufyUI::TextEdit::WrapMode::WidgetWidth);
         previewEdit_->SetShowLineNumbers(false);
@@ -2283,6 +2343,8 @@ namespace easypad
         previewEdit_->SetFillHeight(true);
         previewEdit_->SetVerticalStretchWeight(1.0f);
         previewEdit_->Connect(previewEdit_->Clicked, [this](int pos) { OnPreviewClicked(pos); });
+        previewEdit_->Connect(previewEdit_->TableAppendRequested,
+            [this](int tableId, int axis) { OnPreviewTableAppend(tableId, axis); });
         previewCard_->SetContent(previewEdit_);
         workspace_->AddChild(previewCard_);
 
@@ -2322,7 +2384,8 @@ namespace easypad
             ApplySplitRatio();
             if (previewCard_ && previewCard_->IsVisible())
             {
-                // 比例变化会改变预览控件宽度，延迟重建以保证折行正确
+                // 比例变化会改变预览控件宽度：下一轮按新宽度重算留白，再重建保证折行正确
+                previewLayoutPending_ = true;
                 previewNeedsRefresh_ = true;
                 if (editor_)
                 {
@@ -2373,6 +2436,66 @@ namespace easypad
             previewCard_->SetHorizontalStretchWeight(1.0f - ratio);
         }
         workspace_->InvalidateLayout();
+    }
+
+    void App::UpdatePreviewMargins()
+    {
+        if (!previewCard_ || !previewEdit_)
+        {
+            return;
+        }
+        const ZufyUI::Rect rect = previewCard_->GetArrangedRect();
+        if (rect.width <= 0.0f)
+        {
+            // 布局尚未完成：保持现有留白，下一轮定时器再按实际宽度计算
+            return;
+        }
+        constexpr float minContentWidth = 320.0f;
+        const bool splitMode = splitDivider_ && splitDivider_->IsVisible();
+        // 仅预览模式收窄卡片内边距，把空间让给中间展示区；分屏保持原内边距
+        const float cardPadding = splitMode ? 18.0f : 8.0f;
+        if (std::abs(previewCardPadding_ - cardPadding) > 0.5f)
+        {
+            previewCard_->SetPadding(cardPadding);
+            previewCardPadding_ = cardPadding;
+        }
+        const float innerWidth = std::max(1.0f, rect.width - cardPadding * 2.0f);
+
+        // 目标留白：约两个标签页宽度；标签宽度随标题变化，取当前第一个标签的实际宽度，
+        // 无标签时用 130 DIP 估算。除两侧留白外，剩余宽度全部归中间展示区，
+        // 不再设置内容宽度上限，窗口越宽展示区越大。
+        float tabWidth = 130.0f;
+        if (!tabItems_.empty() && tabItems_.front())
+        {
+            const float measured = tabItems_.front()->GetArrangedRect().width;
+            if (measured >= 80.0f && measured <= 260.0f)
+            {
+                tabWidth = measured;
+            }
+        }
+        float side = 0.0f;
+        if (splitMode)
+        {
+            // 分屏面板较窄：只留少量呼吸空间，避免正文被挤成细条
+            side = std::min(60.0f,
+                std::max(0.0f, (innerWidth - minContentWidth) * 0.5f));
+        }
+        else
+        {
+            // 仅预览模式：左右各约两个标签页宽度，其余空间全部用于展示
+            side = std::min(tabWidth * 2.0f,
+                std::max(0.0f, (innerWidth - minContentWidth) * 0.5f));
+        }
+
+        const ZufyUI::Thickness margin = previewEdit_->GetMargin();
+        if (std::abs(margin.left - side) > 0.5f || std::abs(margin.right - side) > 0.5f)
+        {
+            previewEdit_->SetMargin(ZufyUI::Thickness(side, 0.0f, side, 0.0f));
+        }
+        if (auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_))
+        {
+            preview->SetScrollBarRight(rect.x + rect.width - cardPadding);
+        }
     }
 
     bool App::IsSplitScrollSyncActive() const
@@ -2959,6 +3082,12 @@ namespace easypad
             row->AddChild(separator);
         };
 
+        // 前部弹性占位：把格式 / 行列 / 字数等信息统一推到状态栏右侧
+        auto stretch = std::make_shared<ZufyUI::Label>(L"");
+        stretch->SetHeight(1.0f);
+        stretch->SetHorizontalStretchWeight(1.0f);
+        row->AddChild(stretch);
+
         statusLanguageLabel_ = makeItem(L"纯文本", ZufyUI::Icon::File);
         addSeparator();
         statusEncodingLabel_ = makeItem(L"UTF-8");
@@ -2972,22 +3101,6 @@ namespace easypad
         statusSelectionLabel_ = makeItem(L"选中: 0");
         statusIssuesLabel_ = makeItem(L"无问题");
         statusIssuesLabel_->SetVisible(false);
-
-        auto stretch = std::make_shared<ZufyUI::Label>(L"");
-        stretch->SetHeight(1.0f);
-        stretch->SetHorizontalStretchWeight(1.0f);
-        row->AddChild(stretch);
-
-        statusSyncDot_ = std::make_shared<ZufyUI::Label>(L"\u25CF");
-        statusSyncDot_->SetFont(MakeFont(9.0f));
-        statusSyncDot_->SetTextColor(theme.Get(ZufyUI::ThemeRole::Success));
-        statusSyncDot_->SetMargin(ZufyUI::Thickness(0, 0, 7, 0));
-        row->AddChild(statusSyncDot_);
-
-        auto syncLabel = std::make_shared<ZufyUI::Label>(L"实时同步");
-        syncLabel->SetFont(MakeFont(11.5f));
-        syncLabel->SetTextColor(secondary);
-        row->AddChild(syncLabel);
 
         statusCard_->SetContent(row);
         root_->AddChild(statusCard_);
@@ -4210,13 +4323,17 @@ namespace easypad
         }
 
         // 分屏 / 仅预览模式下，左侧内容稳定后自动重建右侧，无需手动触发。
-        if (previewCard_ && previewCard_->IsVisible() && splitApplyPending_
-            && splitDivider_ && splitDivider_->IsVisible())
+        if (previewCard_ && previewCard_->IsVisible() && previewLayoutPending_)
         {
-            // 窗口缩放/首次进入后在新宽度下按保存的比例重新应用显式宽度；
-            // 宽度变化后再走下一轮预览重建，保证折行按新宽度计算。
-            splitApplyPending_ = false;
-            ApplySplitRatio();
+            // 窗口缩放、分屏拖动或首次进入后：在新布局下按保存的比例重新应用显式宽度，
+            // 并按实际卡片宽度更新两侧留白；下一轮再按最终宽度重建预览，
+            // 保证折行与居中在不同屏幕尺寸下一致。
+            previewLayoutPending_ = false;
+            if (splitDivider_ && splitDivider_->IsVisible())
+            {
+                ApplySplitRatio();
+            }
+            UpdatePreviewMargins();
             previewNeedsRefresh_ = true;
             if (editor_)
             {
@@ -4407,9 +4524,6 @@ namespace easypad
         if (mode == 1)
         {
             ApplySplitRatio();
-            // 若此刻布局尚未完成（首次进入分屏），显式宽度拿不到有效可用宽度，
-            // 由内容定时器在新布局下重新应用一次
-            splitApplyPending_ = true;
         }
         else
         {
@@ -4426,6 +4540,12 @@ namespace easypad
             editorPane_->SetHorizontalStretchWeight(1.0f);
             previewCard_->SetHorizontalStretchWeight(1.0f);
             workspace_->InvalidateLayout();
+        }
+        if (showPreview)
+        {
+            // 视图切换后面板可见性与宽度都会变化：等布局完成后按实际宽度更新
+            // 分屏比例（首次进入时尚无有效宽度）与预览内容两侧留白
+            previewLayoutPending_ = true;
         }
 
         if (showPreview && previewCard_ && previewCard_->IsVisible())
@@ -4473,6 +4593,61 @@ namespace easypad
             offset += length + 1;   // 行间换行符
         }
         BeginTxtSourceEditing(previewLine);
+    }
+
+    void App::OnPreviewTableAppend(int tableId, int axis)
+    {
+        TextDocument* document = ActiveDocument();
+        if (document == nullptr || document->language != TextLanguage::MARKDOWN
+            || editor_ == nullptr || tableId < 0
+            || tableId >= static_cast<int>(previewTables_.size()))
+        {
+            return;
+        }
+        const PreviewTableGrid& preview = previewTables_[static_cast<std::size_t>(tableId)];
+        if (preview.sourceStart == std::string::npos
+            || preview.sourceEnd <= preview.sourceStart)
+        {
+            return;
+        }
+
+        // 表格位置必须与最近一次预览一致；源码已变化时等待下一次预览刷新，
+        // 避免把内容写到错误位置。
+        const std::string text = editor_->GetText();
+        ParsedTable table;
+        if (!parseMarkdownTableAt(text, preview.sourceStart + 1, table)
+            || table.start != preview.sourceStart
+            || table.end != preview.sourceEnd)
+        {
+            return;
+        }
+
+        TableGrid grid = buildTableGrid(table);
+        if (axis == 1)
+        {
+            // 新列沿用最后一列的对齐方式，分隔行格式与现有列保持一致
+            const TableAlignment inherited = grid.alignments.empty()
+                ? TableAlignment::DEFAULT
+                : grid.alignments.back();
+            insertTableGridColumn(grid, grid.columns);
+            if (!grid.alignments.empty())
+            {
+                grid.alignments.back() = inherited;
+            }
+        }
+        else
+        {
+            insertTableGridRow(grid, static_cast<int>(grid.cells.size()));
+        }
+
+        const std::string rebuilt = serializeTableGrid(grid, table.eol);
+        editor_->ReplaceTextRange(table.start, table.end, rebuilt);
+        document->text = editor_->GetText();
+        document->dirty = true;
+        BuildPreview(false);
+        RefreshTabStrip();
+        UpdateWindowTitle();
+        UpdateStatus();
     }
 
     void App::BeginTxtSourceEditing(int previewLine)
@@ -4789,10 +4964,6 @@ namespace easypad
                 label->SetTextColor(secondary);
             }
         }
-        if (statusSyncDot_)
-        {
-            statusSyncDot_->SetTextColor(theme.Get(ZufyUI::ThemeRole::Success));
-        }
     }
 
     void App::ApplyWindowBackdrop()
@@ -4909,6 +5080,14 @@ namespace easypad
         // 表格用等宽字体：单元格按等宽单元补齐空格，列宽与字符位置一一对应，
         // 换成比例字体后同一字符数的行宽会不同，网格线与文字就无法对齐。
         const ZufyUI::FontSpec tableFont = MakeFont(14.0f, false, false, fonts::Role::CODE);
+        // 预览表格按 Velora forest 主题排版：17px 正文字号、42px 最小行高、10/7 内边距。
+        const PreviewTableStyle tableStyle;
+        const ZufyUI::FontSpec tableCellFont = MakeFont(tableStyle.textSize, false, false,
+            fonts::Role::UI);
+        const ZufyUI::FontSpec tableHeaderFont = MakeFont(tableStyle.textSize, true, false,
+            fonts::Role::UI);
+        const ZufyUI::FontSpec tableCodeFont = MakeFont(tableStyle.codeSize, false, false,
+            fonts::Role::CODE);
 
         // 纯文本同样识别并渲染表格与代码块，无需预览/编辑切换即可直接查看结构化效果。
         // 预览中的表格表头与代码块使用中性浅灰（而非主题强调蓝灰），与常见 Markdown 预览保持一致。
@@ -5132,6 +5311,19 @@ namespace easypad
                 }
             }
 
+            // 相邻的有序 / 无序列表项之间补一个空行：行间距变为当前的两倍，
+            // 段落、标题与表格仍沿用原有间距。
+            if (line.style == PreviewLineStyle::LIST_ITEM
+                && lineIndex + 1 < static_cast<int>(model.lines.size())
+                && model.lines[lineIndex + 1].style == PreviewLineStyle::LIST_ITEM)
+            {
+                ZufyUI::TextRun blank;
+                blank.text = L" ";
+                blank.font = lineFont;
+                blank.color = textColor;
+                lines.push_back({ std::move(blank) });
+            }
+
             if (line.blockId >= 0 && static_cast<int>(lines.size()) > firstLineIndex)
             {
                 const int lastLineIndex = static_cast<int>(lines.size()) - 1;
@@ -5245,11 +5437,12 @@ namespace easypad
         }
         previewEdit_->SetRichLineBands(std::move(bands));
 
-        // 表格网格：把行列几何交给预览控件，用矢量线画出连续贯通的边框
+        // 表格：转换为结构化单元格，按 forest 主题绘制圆角、表头底色与悬停追加按钮
         std::vector<ZufyUI::RichTableGrid> grids;
         grids.reserve(model.tables.size());
-        for (const PreviewTableGrid& table : model.tables)
+        for (std::size_t tableIndex = 0; tableIndex < model.tables.size(); ++tableIndex)
         {
+            const PreviewTableGrid& table = model.tables[tableIndex];
             if (table.firstLine < 0
                 || table.firstLine >= static_cast<int>(firstOutputLine.size()))
             {
@@ -5269,12 +5462,117 @@ namespace easypad
             grid.rowCellChars = table.rowCellChars;
             grid.horizontal = table.horizontal;
             grid.vertical = table.vertical;
-            grid.lineColor = previewLine;
-            grid.headerFill = previewFill;
-            grid.lineWidth = 1.0f;
+            grid.lineColor = tableStyle.border;
+            grid.headerFill = tableStyle.headerBackground;
+            grid.lineWidth = tableStyle.lineWidth;
+            grid.bodyFont = tableCellFont;
+            grid.headerFont = tableHeaderFont;
+            grid.bodyFill = tableStyle.bodyBackground;
+            grid.headerTextColor = tableStyle.headerText;
+            grid.bodyTextColor = tableStyle.bodyText;
+            grid.cellPaddingX = tableStyle.cellPaddingX;
+            grid.cellPaddingY = tableStyle.cellPaddingY;
+            grid.rowMinHeight = tableStyle.minRowHeight;
+            grid.cornerRadius = tableStyle.cornerRadius;
+            grid.tableWidthRatio = tableStyle.tableWidthRatio;
+            grid.tableId = static_cast<int>(tableIndex);
+            grid.interactive = table.sourceStart != std::string::npos;
+            grid.appendButtonBg = tableStyle.appendBackground;
+            grid.appendButtonHoverBg = tableStyle.appendHoverBackground;
+            grid.appendButtonText = tableStyle.appendText;
+            grid.appendButtonExtent = tableStyle.appendButtonExtent;
+            grid.appendButtonInset = tableStyle.appendButtonInset;
+            grid.appendActivationBand = tableStyle.appendActivationBand;
+
+            const int columns = table.columnCount;
+            if (columns > 0 && table.rowCount > 0)
+            {
+                grid.cells.reserve(static_cast<std::size_t>(table.rowCount)
+                    * static_cast<std::size_t>(columns));
+                for (int row = 0; row < table.rowCount; ++row)
+                {
+                    const bool headerRow = row < table.headerRows;
+                    for (int column = 0; column < columns; ++column)
+                    {
+                        ZufyUI::RichTableCell target;
+                        const std::size_t cellIndex = static_cast<std::size_t>(row)
+                            * static_cast<std::size_t>(columns)
+                            + static_cast<std::size_t>(column);
+                        if (cellIndex >= table.cells.size())
+                        {
+                            target.covered = true;
+                            grid.cells.push_back(std::move(target));
+                            continue;
+                        }
+
+                        const PreviewTableCell& source = table.cells[cellIndex];
+                        target.covered = source.covered;
+                        target.hspan = source.hspan;
+                        target.vspan = source.vspan;
+                        if (!source.covered)
+                        {
+                            target.runs.reserve(source.runs.size());
+                            for (const PreviewRun& run : source.runs)
+                            {
+                                if (run.text.empty())
+                                {
+                                    continue;
+                                }
+                                ZufyUI::TextRun textRun;
+                                textRun.text = run.text;
+                                textRun.font = headerRow ? tableHeaderFont : tableCellFont;
+                                textRun.color = headerRow
+                                    ? tableStyle.headerText
+                                    : tableStyle.bodyText;
+                                if (run.style.strong)
+                                {
+                                    textRun.font.weight = DWRITE_FONT_WEIGHT_BOLD;
+                                }
+                                if (run.style.emphasis)
+                                {
+                                    textRun.font.style = DWRITE_FONT_STYLE_ITALIC;
+                                }
+                                if (run.style.code)
+                                {
+                                    textRun.font = tableCodeFont;
+                                    textRun.color = tableStyle.codeText;
+                                }
+                                if (run.style.link)
+                                {
+                                    textRun.color = tableStyle.headerText;
+                                    textRun.underline = true;
+                                }
+                                if (run.style.marker)
+                                {
+                                    textRun.color = tableStyle.mutedText;
+                                }
+                                target.runs.push_back(std::move(textRun));
+                            }
+                            switch (source.alignment)
+                            {
+                            case PreviewTableAlignment::CENTER:
+                                target.alignment = 0.5f;
+                                break;
+                            case PreviewTableAlignment::RIGHT:
+                                target.alignment = 1.0f;
+                                break;
+                            case PreviewTableAlignment::LEFT:
+                                target.alignment = 0.0f;
+                                break;
+                            default:
+                                // Velora：表头默认居中，正文默认左对齐
+                                target.alignment = headerRow ? 0.5f : 0.0f;
+                                break;
+                            }
+                        }
+                        grid.cells.push_back(std::move(target));
+                    }
+                }
+            }
             grids.push_back(std::move(grid));
         }
         previewEdit_->SetRichTableGrids(std::move(grids));
+        previewTables_ = model.tables;
 
         if (IsSplitScrollSyncActive())
         {

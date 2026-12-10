@@ -15,10 +15,15 @@ namespace easypad
     {
         std::filesystem::path AppDataDirectory()
         {
-            if (const wchar_t* appData = _wgetenv(L"APPDATA"))
+            wchar_t* value = nullptr;
+            std::size_t length = 0;
+            if (_wdupenv_s(&value, &length, L"APPDATA") == 0 && value != nullptr)
             {
-                return std::filesystem::path(appData) / L"EasyPad";
+                const std::filesystem::path directory = std::filesystem::path(value) / L"EasyPad";
+                std::free(value);
+                return directory;
             }
+            std::free(value);
             return std::filesystem::temp_directory_path() / L"EasyPad";
         }
 
@@ -108,7 +113,7 @@ namespace easypad
 
     void ThemeSystem::LoadSettings()
     {
-        activeId_ = "easypad-fresh";
+        activeId_ = kDefaultThemeId;
         followSystem_ = false;
         hasAccent_ = false;
         accent_ = 0;
@@ -288,7 +293,8 @@ namespace easypad
 
     std::string ThemeSystem::SystemDefaultId() const
     {
-        const std::string preferred = SystemPrefersDark() ? "tokyo-night" : "easypad-fresh";
+        // 跟随系统时：深色用深色主题，浅色回落到默认的 forest。
+        const std::string preferred = SystemPrefersDark() ? "tokyo-night" : kDefaultThemeId;
         if (IndexOf(preferred) >= 0)
         {
             return preferred;

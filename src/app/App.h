@@ -18,6 +18,7 @@
 #include "UiTheme.h"
 #include "ViewModeToggle.h"
 #include "core/MarkdownInsertService.h"
+#include "core/MarkdownPreview.h"
 #include "core/TextTypes.h"
 
 namespace easypad
@@ -135,6 +136,8 @@ namespace easypad
         void SetViewMode(int mode);
         void ApplyViewMode();
         void ApplySplitRatio();
+        /** @brief 按预览卡片实际宽度更新内容两侧留白，使内容居中且不过宽。 */
+        void UpdatePreviewMargins();
         /** @brief 当前是否处于「编辑 + 预览」分屏，可启用滚轮同步。 */
         bool IsSplitScrollSyncActive() const;
         /** @brief 任一侧滚轮：按共享进度同步两侧位置；返回 true 表示已接管消息。 */
@@ -143,6 +146,8 @@ namespace easypad
         void ApplySplitScrollRatio(float ratio);
         /** @brief 把预览位置对齐到编辑区当前滚动进度。 */
         void SyncPreviewToEditor();
+        /** @brief 预览表格追加按钮：axis 0=追加行，1=追加列。 */
+        void OnPreviewTableAppend(int tableId, int axis);
         /** @brief 屏幕坐标是否落在指定面板内（坐标换算为窗口 DIP）。 */
         bool IsPointInPane(const std::shared_ptr<ZufyUI::UIElement>& pane,
             POINT screenPoint) const;
@@ -244,8 +249,10 @@ namespace easypad
         std::shared_ptr<ZufyUI::UIElement> splitDivider_;
         std::shared_ptr<ZufyUI::Card> previewCard_;
         float splitRatio_ = 0.5f;
-        /** @brief 分屏显式宽度待在新布局下重新应用（首次进入分屏 / 窗口缩放后）。 */
-        bool splitApplyPending_ = false;
+        /** @brief 预览卡片当前内边距：仅预览模式收窄以扩大展示区。 */
+        float previewCardPadding_ = 18.0f;
+        /** @brief 分屏宽度与预览留白待在新布局下重新应用（视图切换 / 拖动 / 窗口缩放后）。 */
+        bool previewLayoutPending_ = false;
         /** @brief 分屏滚轮共享进度：用于累积小于一行的滚轮增量，避免高精度滚轮丢步。 */
         float splitScrollRatio_ = 0.0f;
         bool splitScrollRatioValid_ = false;
@@ -253,6 +260,8 @@ namespace easypad
         int splitSyncEditorTopLine_ = 0;
         float splitSyncPreviewOffset_ = 0.0f;
         std::shared_ptr<ZufyUI::TextEdit> previewEdit_;
+        /** @brief 最近一次预览构建的表格（源范围与单元格），供追加按钮回写源码。 */
+        std::vector<PreviewTableGrid> previewTables_;
         std::shared_ptr<ZufyUI::Card> problemsCard_;
         std::shared_ptr<ZufyUI::ListView> problemsList_;
         std::shared_ptr<ZufyUI::Label> problemsTitle_;
@@ -278,7 +287,6 @@ namespace easypad
         std::shared_ptr<ZufyUI::Label> statusWordsLabel_;
         std::shared_ptr<ZufyUI::Label> statusSelectionLabel_;
         std::shared_ptr<ZufyUI::Label> statusIssuesLabel_;
-        std::shared_ptr<ZufyUI::Label> statusSyncDot_;
 
         std::shared_ptr<ZufyUI::Button> newTextButton_;
         std::shared_ptr<ZufyUI::Button> newMarkdownButton_;

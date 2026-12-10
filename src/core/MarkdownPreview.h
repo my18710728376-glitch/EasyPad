@@ -62,6 +62,26 @@ namespace easypad
         std::vector<PreviewRun> runs;
     };
 
+    /** @brief 预览表格列的对齐方式（与源 Markdown 分隔行一致）。 */
+    enum class PreviewTableAlignment
+    {
+        DEFAULT,
+        LEFT,
+        CENTER,
+        RIGHT
+    };
+
+    /** @brief 预览表格的一个单元格（合并信息与内联样式由解析阶段给出）。 */
+    struct PreviewTableCell
+    {
+        std::vector<PreviewRun> runs;
+        PreviewTableAlignment alignment = PreviewTableAlignment::DEFAULT;
+        int hspan = 1;
+        int vspan = 1;
+        /** @brief 被左侧/上方合并单元格覆盖的占位槽位。 */
+        bool covered = false;
+    };
+
     /** @brief 预览表格的矢量网格描述：由界面按行列几何绘制连续边框。 */
     struct PreviewTableGrid
     {
@@ -84,6 +104,11 @@ namespace easypad
         std::vector<unsigned char> horizontal;
         /** @brief 竖线可见性，rowCount * (columnCount + 1)，按 row * (columnCount + 1) + boundary 索引。 */
         std::vector<unsigned char> vertical;
+        /** @brief 结构化单元格，大小 = rowCount * columnCount；供界面重绘表格与追加行列使用。 */
+        std::vector<PreviewTableCell> cells;
+        /** @brief 该表格在源文档中的字节范围（含末尾换行）；未定位时为 npos。 */
+        std::size_t sourceStart = std::string::npos;
+        std::size_t sourceEnd = std::string::npos;
     };
 
     /** @brief 完整的 Markdown 预览文档。 */
