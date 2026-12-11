@@ -117,6 +117,15 @@ namespace easypad
     /** @brief 删除 [firstColumn, lastColumn] 列，至少保留一列。 */
     bool eraseTableGridColumns(TableGrid& grid, int firstColumn, int lastColumn);
 
+    /**
+     * @brief 删除预览中选中的行与列。
+     * @details 行只作用于数据行（表头受保护），列至少保留一列；全列选中时整体拒绝，
+     *          避免只删一半造成用户预期外的结果。
+     * @return 是否真正修改了网格；无有效选择或全列选中时返回 false。
+     */
+    bool eraseTableGridSelection(TableGrid& grid, int firstRow, int lastRow,
+        int firstColumn, int lastColumn);
+
     /** @brief 合并矩形区域（含端点），保留左上角内容。 */
     bool mergeTableGridCells(TableGrid& grid, int firstRow, int firstColumn,
         int lastRow, int lastColumn);

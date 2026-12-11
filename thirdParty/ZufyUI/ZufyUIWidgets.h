@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "ZufyUI.h"
 #include "ZufyUIImages.h"
+#include "ZufyUITableSelection.h"
 
 namespace ZufyUI {
 
@@ -7823,6 +7824,16 @@ namespace ZufyUI {
         ZSignal<> SelectionChanged;
         ZSignal<int> Clicked;                      // 鼠标按下（携带字符位置，用于只读预览的点击定位）
         ZSignal<int, int> TableAppendRequested;    // 表格追加：tableId + 轴（0=行，1=列）
+        ZSignal<> TableDeleteRequested;            // Delete 键请求删除选中行列（由宿主确认并执行）
+
+        using TableSelection = ::ZufyUI::TableSelection;
+        const TableSelection& GetTableSelection() const { return tableSelection_; }
+        void ClearTableSelection() {
+            if (tableSelection_.Empty()) return;
+            tableSelection_ = TableSelection{};
+            tableDragging_ = false;
+            RequestRepaint();
+        }
 
         TextEdit() {
             width_ = DefaultWidth; height_ = DefaultHeight;
@@ -7869,11 +7880,14 @@ namespace ZufyUI {
             grids_.clear();
             hoverTableId_ = -1;
             hoverAppendAxis_ = -1;
+            tableSelection_ = TableSelection{};
+            tableDragging_ = false;
             std::wstring t;
             for (size_t i = 0; i < rich_.size(); ++i) { for (auto& r : rich_[i]) t += r.text; if (i + 1 < rich_.size()) t += L'\n'; }
             text_ = t;
             readOnly_ = true;                          // 富文本按只读处理
             cursorPos_ = selStart_ = selEnd_ = selAnchor_ = 0;
+            EnsureVisible_ = false;                    // 内容重建不沿用旧的“滚动到光标”请求
             RebuildLines(); InvalidateMetrics(); InvalidateLayout();
             ClearUndoHistory(); NotifyCursor(); RequestRepaint();
         }
@@ -7885,13 +7899,16 @@ namespace ZufyUI {
             grids_ = std::move(grids);
             hoverTableId_ = -1;
             hoverAppendAxis_ = -1;
+            tableSelection_ = TableSelection{};
+            tableDragging_ = false;
+            EnsureVisible_ = false;
             // 表格行强制不换行，影响布局 → 行缓存必须重建
             for (auto& e : lineCache_) { e.layout.Reset(); e.height = 0; e.width = 0; }
             metricsDirty_ = true;
             InvalidateLayout();
             RequestRepaint();
         }
-        void ClearRichText() { if (!rich_.empty()) { rich_.clear(); bands_.clear(); grids_.clear(); hoverTableId_ = -1; hoverAppendAxis_ = -1; RebuildLines(); InvalidateMetrics(); RequestRepaint(); } }
+        void ClearRichText() { if (!rich_.empty()) { rich_.clear(); bands_.clear(); grids_.clear(); hoverTableId_ = -1; hoverAppendAxis_ = -1; tableSelection_ = TableSelection{}; tableDragging_ = false; RebuildLines(); InvalidateMetrics(); RequestRepaint(); } }
         bool IsRich() const { return !rich_.empty(); }
 
         // ---------- 光标 / 选择（字符索引）----------
@@ -8407,6 +8424,23 @@ namespace ZufyUI {
                 TableAppendRequested(appendTableId, appendAxis);
                 return;
             }
+            if (readOnly_ && HasSelectableTable()) {
+                const TableSelectionHit hit = TableHitAtPoint(x, y);
+                if (hit.tableId >= 0) {
+                    const bool add = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                    BeginTableSelection(hit, add);
+                    tableDragging_ = true;
+                    tableDragRows_ = !hit.header;
+                    tableDragAnchorRow_ = hit.row;
+                    tableDragAnchorColumn_ = hit.column;
+                    // 预览无可见光标：只清文本选区，不把光标移到 0，否则会触发滚动到顶。
+                    selStart_ = selEnd_ = selAnchor_ = cursorPos_;
+                    ResetBlink();
+                    RequestRepaint();
+                    return;
+                }
+                ClearTableSelection();
+            }
             int pos = PosFromPoint(x, y);
             bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
             dragArm_ = (!shift && selStart_ != selEnd_ && pos >= selStart_ && pos < selEnd_);
@@ -8420,6 +8454,12 @@ namespace ZufyUI {
             Clicked(pos);
         }
         void OnMouseMove(float x, float y) override {
+            if (tableDragging_) {
+                if (GetWindow()) SetCursor(LoadCursor(nullptr, IDC_ARROW));
+                EnsureMetrics();
+                UpdateTableDrag(x, y);
+                return;
+            }
             if (GetWindow()) SetCursor(LoadCursor(nullptr, IDC_IBEAM));   // 只读也显示文本光标
             EnsureMetrics();
             int nextHoverTable = -1;
@@ -8498,11 +8538,27 @@ namespace ZufyUI {
             NotifyCursor(); RequestRepaint();
         }
         void OnMouseUp(float, float) override {
+            if (tableDragging_) {
+                tableDragging_ = false;
+                return;
+            }
             if (dragArm_ && !dragMoved_) {   // 点选区内没拖 → 折叠到点击处
                 cursorPos_ = dragClickPos_; selAnchor_ = dragClickPos_; selStart_ = selEnd_ = dragClickPos_;
                 SelectionChanged(); NotifyCursor(); RequestRepaint();
             }
             dragArm_ = false; dragging_ = false;
+        }
+        /** @brief 右键：在表格内时同步行列选择，然后交给窗口弹出上下文菜单。 */
+        bool OnContextMenu(float x, float y) override {
+            if (!readOnly_ || !HasSelectableTable()) return false;
+            EnsureMetrics();
+            const TableSelectionHit hit = TableHitAtPoint(x, y);
+            if (hit.tableId >= 0) {
+                if (!TableSelectionContains(tableSelection_, hit)) BeginTableSelection(hit, false);
+                return false;
+            }
+            ClearTableSelection();
+            return false;
         }
         bool dragArm_ = false, dragMoved_ = false;
         float dragStartX_ = 0, dragStartY_ = 0;
@@ -8524,10 +8580,12 @@ namespace ZufyUI {
             ClampScroll(); RequestRepaint();
             return true;
         }
-        void OnFocus() override { focused_ = true; showCursor_ = true; blinkTime_ = 0; EnsureVisible_ = true; RequestRepaint(); }
+        // 只读富文本不显示光标，也不启动光标闪烁动画；否则预览获得焦点后会持续触发主窗动画，
+        // 让同线程的右键菜单弹出层一直拿不到渲染机会（菜单窗口在但内容空白）。
+        void OnFocus() override { focused_ = true; showCursor_ = !readOnly_; blinkTime_ = 0; EnsureVisible_ = !readOnly_; RequestRepaint(); }
         void OnBlur() override { focused_ = false; showCursor_ = false; pendingHighSurrogate_ = 0; if (hasComposition_) { hasComposition_ = false; compositionText_.clear(); } RequestRepaint(); }
         void UpdateAnimation(float dt) override {
-            if (focused_ && blinkInterval_ > 0) {
+            if (!readOnly_ && focused_ && blinkInterval_ > 0) {
                 blinkTime_ += dt;
                 if (blinkTime_ >= blinkInterval_) { blinkTime_ = 0; showCursor_ = !showCursor_; RequestRepaint(); }   // 切换后必须重绘
             }
@@ -8540,7 +8598,7 @@ namespace ZufyUI {
             if (fabs(scrollX_ - targetScrollX_) > 0.3f) { scrollX_ += (targetScrollX_ - scrollX_) * min(1.0f, dt * 14.0f); RequestRepaint(); } else scrollX_ = targetScrollX_;
         }
         bool HasActiveAnimation() const override {
-            return (focused_ && blinkInterval_ > 0)
+            return (!readOnly_ && focused_ && blinkInterval_ > 0)
                 || fabs(scrollY_ - targetScrollY_) > 0.3f || fabs(scrollX_ - targetScrollX_) > 0.3f
                 || (vBar_ && vBar_->HasActiveAnimation()) || (hBar_ && hBar_->HasActiveAnimation());
         }
@@ -8559,7 +8617,16 @@ namespace ZufyUI {
         void OnKeyDown(WPARAM key, LPARAM) override {
             bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-            if (key == VK_ESCAPE) { if (Window* w = GetWindow()) w->FocusElement(nullptr); return; }   // Esc 退出焦点
+            if (key == VK_ESCAPE) {
+                if (!tableSelection_.Empty()) { ClearTableSelection(); return; }
+                if (Window* w = GetWindow()) w->FocusElement(nullptr);   // Esc 退出焦点
+                return;
+            }
+            // 预览表格：Delete 交给宿主做二次确认（无选中时也给提示）。
+            if (!ctrl && key == VK_DELETE && readOnly_ && HasSelectableTable()) {
+                TableDeleteRequested();
+                return;
+            }
             if (ctrl) {
                 switch (key) {
                 case 'A': SelectAll(); return;
@@ -8946,6 +9013,123 @@ namespace ZufyUI {
             }
             return -1;
         }
+        /** @brief 是否包含可选中删除的表格。 */
+        bool HasSelectableTable() const {
+            for (const RichTableGrid& g : grids_) {
+                if (!g.cells.empty() && g.interactive) return true;
+            }
+            return false;
+        }
+        const RichTableGrid* GridById(int tableId) const {
+            for (const RichTableGrid& g : grids_) {
+                if (g.tableId == tableId) return &g;
+            }
+            return nullptr;
+        }
+        TableSelectionHit TableHitAtPoint(float x, float y) {
+            const float originX = TableOriginX();
+            const float originY = TableOriginY();
+            for (const RichTableGrid& g : grids_) {
+                if (g.cells.empty() || !g.interactive) continue;
+                TableGeometry geo;
+                if (!BuildTableGeometry(g, originX, originY, geo)) continue;
+                if (x < geo.left || x > geo.right || y < geo.top || y > geo.bottom) continue;
+                int column = (int)(std::upper_bound(geo.xs.begin(), geo.xs.end(), x) - geo.xs.begin()) - 1;
+                int row = (int)(std::upper_bound(geo.ys.begin(), geo.ys.end(), y) - geo.ys.begin()) - 1;
+                const int columns = (int)geo.xs.size() - 1;
+                column = clamp(column, 0, columns - 1);
+                row = clamp(row, 0, g.rowCount - 1);
+                TableSelectionHit hit;
+                hit.tableId = g.tableId;
+                hit.row = row;
+                hit.column = column;
+                hit.header = row < g.headerRows;
+                return hit;
+            }
+            return TableSelectionHit{};
+        }
+        /** @brief 开始行/列选择；add=true 时保留另一轴并扩展当前轴（Ctrl 多选）。 */
+        void BeginTableSelection(const TableSelectionHit& hit, bool add) {
+            if (hit.tableId < 0) return;
+            tableSelection_ = ExtendTableSelection(tableSelection_, hit, add);
+            RequestRepaint();
+        }
+        /** @brief 拖拽选择：按起点轴扩展当前行/列范围，并夹在表格有效区域内。 */
+        void UpdateTableDrag(float x, float y) {
+            const RichTableGrid* g = GridById(tableSelection_.tableId);
+            if (!g) return;
+            TableGeometry geo;
+            if (!BuildTableGeometry(*g, TableOriginX(), TableOriginY(), geo)) return;
+            if (tableDragRows_) {
+                int row = (int)(std::upper_bound(geo.ys.begin(), geo.ys.end(), y) - geo.ys.begin()) - 1;
+                row = clamp(row, max(0, g->headerRows), max(0, g->rowCount - 1));
+                tableSelection_.firstRow = min(tableDragAnchorRow_, row);
+                tableSelection_.lastRow = max(tableDragAnchorRow_, row);
+            } else {
+                int column = (int)(std::upper_bound(geo.xs.begin(), geo.xs.end(), x) - geo.xs.begin()) - 1;
+                column = clamp(column, 0, (int)geo.xs.size() - 2);
+                tableSelection_.firstColumn = min(tableDragAnchorColumn_, column);
+                tableSelection_.lastColumn = max(tableDragAnchorColumn_, column);
+            }
+            RequestRepaint();
+        }
+        /** @brief 选中行列的底色（绘制在网格线之下）。 */
+        void DrawTableSelectionFill(ID2D1RenderTarget* rt, const RichTableGrid& g,
+            const TableGeometry& geo) {
+            if (tableSelection_.Empty() || tableSelection_.tableId != g.tableId) return;
+            const int columns = (int)geo.xs.size() - 1;
+            if (columns <= 0) return;
+            const Theme& theme = GetWindow() ? GetWindow()->GetTheme() : ThemeManager::AppTheme();
+            Color fill = theme.Get(ThemeRole::Accent);
+            fill.a = 0.16f;
+            ComPtr<ID2D1SolidColorBrush> brush;
+            if (tableSelection_.HasRows()) {
+                const int first = max(tableSelection_.firstRow, max(0, g.headerRows));
+                const int last = min(tableSelection_.lastRow, g.rowCount - 1);
+                for (int r = first; r <= last; ++r) {
+                    Fill(rt, D2D1::RectF(geo.left, geo.ys[(size_t)r], geo.right,
+                        geo.ys[(size_t)r + 1]), fill, brush);
+                }
+            }
+            if (tableSelection_.HasColumns()) {
+                const int first = max(tableSelection_.firstColumn, 0);
+                const int last = min(tableSelection_.lastColumn, columns - 1);
+                for (int c = first; c <= last; ++c) {
+                    Fill(rt, D2D1::RectF(geo.xs[(size_t)c], geo.top, geo.xs[(size_t)c + 1],
+                        geo.bottom), fill, brush);
+                }
+            }
+        }
+        /** @brief 选中标记：数据行左缘、列顶部各画一条强调色短线。 */
+        void DrawTableSelectionMarks(ID2D1RenderTarget* rt, const RichTableGrid& g,
+            const TableGeometry& geo) {
+            if (tableSelection_.Empty() || tableSelection_.tableId != g.tableId) return;
+            const int columns = (int)geo.xs.size() - 1;
+            if (columns <= 0) return;
+            const Theme& theme = GetWindow() ? GetWindow()->GetTheme() : ThemeManager::AppTheme();
+            ComPtr<ID2D1SolidColorBrush> brush;
+            const Color accent = theme.Get(ThemeRole::Accent);
+            if (tableSelection_.HasRows()) {
+                const int first = max(tableSelection_.firstRow, max(0, g.headerRows));
+                const int last = min(tableSelection_.lastRow, g.rowCount - 1);
+                for (int r = first; r <= last; ++r) {
+                    const float y0 = geo.ys[(size_t)r] + g.lineWidth;
+                    const float y1 = geo.ys[(size_t)r + 1] - g.lineWidth;
+                    if (y1 > y0) Fill(rt, D2D1::RectF(geo.left + g.lineWidth,
+                        y0, geo.left + g.lineWidth + 3.0f, y1), accent, brush);
+                }
+            }
+            if (tableSelection_.HasColumns()) {
+                const int first = max(tableSelection_.firstColumn, 0);
+                const int last = min(tableSelection_.lastColumn, columns - 1);
+                for (int c = first; c <= last; ++c) {
+                    const float x0 = geo.xs[(size_t)c] + g.lineWidth;
+                    const float x1 = geo.xs[(size_t)c + 1] - g.lineWidth;
+                    if (x1 > x0) Fill(rt, D2D1::RectF(x0, geo.top + g.lineWidth,
+                        x1, geo.top + g.lineWidth + 3.0f), accent, brush);
+                }
+            }
+        }
         /** @brief 绘制结构化表格：圆角背景、边框、单元格文字与悬停追加按钮。 */
         void DrawStructuredTables(ID2D1RenderTarget* rt, float originX, float originY) {
             for (const RichTableGrid& g : grids_) {
@@ -8976,6 +9160,7 @@ namespace ZufyUI {
                     Fill(rt, D2D1::RectF(geo.left, geo.top, geo.right, geo.ys[(size_t)headerCount]),
                         g.headerFill, fillBrush);
                 }
+                DrawTableSelectionFill(rt, g, geo);
                 if (clipped) rt->PopLayer();
 
                 ID2D1SolidColorBrush* lineBrush = BrushFor(rt, Argba(g.lineColor));
@@ -9000,6 +9185,7 @@ namespace ZufyUI {
                     // 外框圆角
                     rt->DrawRoundedRectangle(outer, lineBrush, g.lineWidth);
                 }
+                DrawTableSelectionMarks(rt, g, geo);
 
                 const int columns = (int)geo.xs.size() - 1;
                 for (int r = 0; r < g.rowCount; ++r) {
@@ -9396,6 +9582,12 @@ namespace ZufyUI {
         /** @brief 结构化表格的悬停状态：-1 表示未悬停，axis 0=行 1=列。 */
         int hoverTableId_ = -1;
         int hoverAppendAxis_ = -1;
+        /** @brief 表格行列选择与拖拽状态。 */
+        TableSelection tableSelection_;
+        bool tableDragging_ = false;
+        bool tableDragRows_ = false;
+        int tableDragAnchorRow_ = 0;
+        int tableDragAnchorColumn_ = 0;
         std::shared_ptr<ScrollBar> vBar_, hBar_;
         bool EnsureVisible_ = false;
         std::wstring compositionText_; bool hasComposition_ = false; int compositionCursorPos_ = 0;

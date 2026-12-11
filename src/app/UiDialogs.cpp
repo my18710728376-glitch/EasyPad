@@ -130,16 +130,6 @@ namespace easypad
             return fonts::make(size, bold, italic, role);
         }
 
-        constexpr int kAccent = 0x18BDB3;
-        constexpr int kAccentHover = 0x3ACDC4;
-        constexpr int kAccentPressed = 0x11A79E;
-        constexpr int kText = 0x263B50;
-        constexpr int kTextSecondary = 0x5F7A8C;
-        constexpr int kSurfaceAlt = 0xE8F5FA;
-        constexpr int kBackground = 0xF5FAFC;
-        constexpr int kBorder = 0xDFEDF3;
-        constexpr int kDivider = 0xE8F2F6;
-
         COLORREF ToColorRef(const ZufyUI::Color& color)
         {
             return RGB(

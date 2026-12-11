@@ -1,7 +1,6 @@
 #include "MarkdownPreview.h"
 
 #include <algorithm>
-#include <cctype>
 #include <cstdint>
 #include <string_view>
 #include <unordered_set>

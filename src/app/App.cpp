@@ -1,7 +1,6 @@
 #include "App.h"
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cwchar>
@@ -1736,6 +1735,29 @@ namespace easypad
             {
                 return false;
             }
+            if (vk == 'Z')
+            {
+                if (editor_)
+                {
+                    if (shift)
+                    {
+                        editor_->Redo();
+                    }
+                    else
+                    {
+                        editor_->Undo();
+                    }
+                }
+                return true;
+            }
+            if (vk == 'Y')
+            {
+                if (editor_)
+                {
+                    editor_->Redo();
+                }
+                return true;
+            }
             if (vk == 'S')
             {
                 SaveActiveDocument(false);
@@ -2345,6 +2367,9 @@ namespace easypad
         previewEdit_->Connect(previewEdit_->Clicked, [this](int pos) { OnPreviewClicked(pos); });
         previewEdit_->Connect(previewEdit_->TableAppendRequested,
             [this](int tableId, int axis) { OnPreviewTableAppend(tableId, axis); });
+        previewEdit_->Connect(previewEdit_->TableDeleteRequested,
+            [this]() { OnPreviewTableDelete(); });
+        previewEdit_->SetContextMenuFactory([this]() { return BuildPreviewTableMenu(); });
         previewCard_->SetContent(previewEdit_);
         workspace_->AddChild(previewCard_);
 
@@ -4641,10 +4666,153 @@ namespace easypad
         }
 
         const std::string rebuilt = serializeTableGrid(grid, table.eol);
+        const float previewOffset = previewEdit_ ? previewEdit_->GetScrollOffsetY() : 0.0f;
         editor_->ReplaceTextRange(table.start, table.end, rebuilt);
         document->text = editor_->GetText();
         document->dirty = true;
         BuildPreview(false);
+        if (previewEdit_)
+        {
+            // 表格在预览内操作：重建后保持预览当前位置，不跟随编辑区跳回顶部。
+            previewEdit_->SnapScrollOffsetY(previewOffset);
+        }
+        RefreshTabStrip();
+        UpdateWindowTitle();
+        UpdateStatus();
+    }
+
+    std::shared_ptr<ZufyUI::Menu> App::BuildPreviewTableMenu()
+    {
+        if (!previewEdit_)
+        {
+            return nullptr;
+        }
+        const ZufyUI::TextEdit::TableSelection selection = previewEdit_->GetTableSelection();
+        if (selection.Empty() || selection.tableId < 0
+            || selection.tableId >= static_cast<int>(previewTables_.size()))
+        {
+            return nullptr;
+        }
+        // 数量在二次确认里展示；菜单项保持短文本，避免窄菜单被省略号截断。
+        auto menu = std::make_shared<ZufyUI::Menu>();
+        menu->AddItem(L"删除选中行/列", [this]() { OnPreviewTableDelete(); });
+        return menu;
+    }
+
+    void App::OnPreviewTableDelete()
+    {
+        TextDocument* document = ActiveDocument();
+        if (document == nullptr || document->language != TextLanguage::MARKDOWN
+            || editor_ == nullptr || previewEdit_ == nullptr)
+        {
+            return;
+        }
+
+        const ZufyUI::TextEdit::TableSelection selection = previewEdit_->GetTableSelection();
+        if (selection.Empty())
+        {
+            ShowMessage(L"删除表格行列", L"请先点击或拖拽选择要删除的行或列。",
+                ZufyUI::MessageBox::Icon::Info);
+            return;
+        }
+        if (selection.tableId < 0
+            || selection.tableId >= static_cast<int>(previewTables_.size()))
+        {
+            return;
+        }
+        const PreviewTableGrid& preview = previewTables_[static_cast<std::size_t>(selection.tableId)];
+        if (preview.sourceStart == std::string::npos || preview.sourceEnd <= preview.sourceStart)
+        {
+            return;
+        }
+
+        // 行只允许删除数据行；列始终保留至少一列。
+        const int headerRows = std::max(1, preview.headerRows);
+        int firstRow = -1;
+        int lastRow = -1;
+        int rowCount = 0;
+        if (selection.HasRows())
+        {
+            firstRow = std::max(selection.firstRow, headerRows);
+            lastRow = std::min(selection.lastRow, preview.rowCount - 1);
+            rowCount = lastRow >= firstRow ? lastRow - firstRow + 1 : 0;
+        }
+        int firstColumn = -1;
+        int lastColumn = -1;
+        int columnCount = 0;
+        if (selection.HasColumns())
+        {
+            firstColumn = std::max(0, selection.firstColumn);
+            lastColumn = std::min(selection.lastColumn, preview.columnCount - 1);
+            columnCount = lastColumn >= firstColumn ? lastColumn - firstColumn + 1 : 0;
+        }
+        if (rowCount <= 0 && columnCount <= 0)
+        {
+            ShowMessage(L"删除表格行列", L"表头行不可删除，请选择数据行。",
+                ZufyUI::MessageBox::Icon::Info);
+            return;
+        }
+        if (columnCount > 0 && columnCount >= preview.columnCount)
+        {
+            ShowMessage(L"删除表格行列", L"表格至少保留一列，无法删除全部列。\n请先取消部分列的选择。",
+                ZufyUI::MessageBox::Icon::Warning);
+            return;
+        }
+
+        std::wstring detail;
+        if (rowCount > 0 && columnCount > 0)
+        {
+            detail = L"将删除 " + std::to_wstring(rowCount) + L" 行、"
+                + std::to_wstring(columnCount) + L" 列。";
+        }
+        else if (rowCount > 0)
+        {
+            detail = L"将删除 " + std::to_wstring(rowCount) + L" 行。";
+        }
+        else
+        {
+            detail = L"将删除 " + std::to_wstring(columnCount) + L" 列。";
+        }
+        const ZufyUI::FastButton answer = ShowMessage(L"删除表格行列",
+            detail + L"\n\n删除后可通过 Ctrl+Z 撤销，是否继续？",
+            ZufyUI::MessageBox::Icon::Warning,
+            ZufyUI::FastButton::Yes | ZufyUI::FastButton::No);
+        if (!ZufyUI::HasFlag(answer, ZufyUI::FastButton::Yes))
+        {
+            return;
+        }
+
+        // 预览位置必须与源码一致，避免源码已变化时删错区域。
+        const std::string text = editor_->GetText();
+        ParsedTable table;
+        if (!parseMarkdownTableAt(text, preview.sourceStart + 1, table)
+            || table.start != preview.sourceStart
+            || table.end != preview.sourceEnd)
+        {
+            ShowMessage(L"删除表格行列", L"表格内容已变化，请重试。",
+                ZufyUI::MessageBox::Icon::Info);
+            return;
+        }
+
+        TableGrid grid = buildTableGrid(table);
+        if (!eraseTableGridSelection(grid,
+            rowCount > 0 ? firstRow : -1, rowCount > 0 ? lastRow : -1,
+            columnCount > 0 ? firstColumn : -1, columnCount > 0 ? lastColumn : -1))
+        {
+            ShowMessage(L"删除表格行列", L"所选行列无法删除。",
+                ZufyUI::MessageBox::Icon::Warning);
+            return;
+        }
+
+        const std::string rebuilt = serializeTableGrid(grid, table.eol);
+        const float previewOffset = previewEdit_->GetScrollOffsetY();
+        editor_->ReplaceTextRange(table.start, table.end, rebuilt);
+        document->text = editor_->GetText();
+        document->dirty = true;
+        previewEdit_->ClearTableSelection();
+        BuildPreview(false);
+        // 删除行列后保持预览滚动位置；分屏同步不应把预览拉回编辑区顶部。
+        previewEdit_->SnapScrollOffsetY(previewOffset);
         RefreshTabStrip();
         UpdateWindowTitle();
         UpdateStatus();
@@ -4707,17 +4875,6 @@ namespace easypad
         }
         viewModeToggle_->SetAvailable(isMarkdown);
         viewModeToggle_->SetMode(isMarkdown && document != nullptr ? document->viewMode : 0);
-    }
-
-    void App::ToggleEditorPreview()
-    {
-        TextDocument* document = ActiveDocument();
-        if (document == nullptr || document->language != TextLanguage::MARKDOWN)
-        {
-            return;
-        }
-
-        SetViewMode(document->viewMode == 2 ? 0 : 2);
     }
 
     void App::ApplyThemeById(const std::string& id, bool save)
@@ -5942,25 +6099,6 @@ namespace easypad
             return;
         }
         ApplyTableGrid(table, grid);
-    }
-
-    void App::TableSetColumnAlignment(TableAlignment alignment)
-    {
-        ParsedTable table;
-        if (!LoadTableAtCaret(table))
-        {
-            ShowMessage(L"表格编辑", L"请先将光标放在 Markdown 表格内。",
-                ZufyUI::MessageBox::Icon::Info);
-            return;
-        }
-        const std::size_t column = static_cast<std::size_t>(table.caretColumn);
-        if (column >= table.alignments.size())
-        {
-            return;
-        }
-        std::vector<TableAlignment> alignments = table.alignments;
-        alignments[column] = alignment;
-        ApplyTableEdit(table, table.rows, std::move(alignments));
     }
 
     void App::TableSetAllAlignment(TableAlignment alignment)

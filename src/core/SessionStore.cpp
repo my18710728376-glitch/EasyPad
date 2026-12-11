@@ -1,6 +1,5 @@
 #include "SessionStore.h"
 
-#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <system_error>

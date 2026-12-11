@@ -1,7 +1,5 @@
 #pragma once
 
-#include <memory>
-
 #include "ZufyUI.h"
 #include "ZufyUIWidgets.h"
 #include "ZufyUIWindowTool.h"

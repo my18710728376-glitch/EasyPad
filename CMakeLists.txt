@@ -63,6 +63,7 @@ if(EASYPAD_BUILD_TESTS)
     )
     target_include_directories(easypad_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/app
+        ${CMAKE_CURRENT_SOURCE_DIR}/thirdParty/ZufyUI
         ${CMAKE_CURRENT_SOURCE_DIR}/thirdParty/Catch2/single_include
     )
     target_link_libraries(easypad_tests PRIVATE easypad_core advapi32)

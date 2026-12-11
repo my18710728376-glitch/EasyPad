@@ -929,6 +929,40 @@ namespace easypad
         return true;
     }
 
+    bool eraseTableGridSelection(TableGrid& grid, int firstRow, int lastRow,
+        int firstColumn, int lastColumn)
+    {
+        const int rowCount = static_cast<int>(grid.cells.size());
+        // 行选择只对数据行生效；列选择要求网格至少有一列。
+        const bool wantsRows = firstRow <= lastRow && lastRow >= 1 && firstRow < rowCount;
+        const bool wantsColumns = firstColumn >= 0 && lastColumn >= firstColumn
+            && grid.columns > 0;
+        if (!wantsRows && !wantsColumns)
+        {
+            return false;
+        }
+        if (wantsColumns)
+        {
+            const int clampedFirst = std::clamp(firstColumn, 0, grid.columns - 1);
+            const int clampedLast = std::clamp(lastColumn, 0, grid.columns - 1);
+            if (clampedLast - clampedFirst + 1 >= grid.columns)
+            {
+                return false;   // 表格至少保留一列，整次删除拒绝
+            }
+        }
+
+        bool changed = false;
+        if (wantsRows)
+        {
+            changed = eraseTableGridRows(grid, firstRow, lastRow) || changed;
+        }
+        if (wantsColumns)
+        {
+            changed = eraseTableGridColumns(grid, firstColumn, lastColumn) || changed;
+        }
+        return changed;
+    }
+
     bool mergeTableGridCells(TableGrid& grid, int firstRow, int firstColumn,
         int lastRow, int lastColumn)
     {

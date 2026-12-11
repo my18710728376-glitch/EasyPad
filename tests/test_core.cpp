@@ -13,6 +13,7 @@
 
 #include "BuiltinThemes.h"
 #include "ThemeSystem.h"
+#include "ZufyUITableSelection.h"
 #include "core/DiffService.h"
 #include "core/JsonService.h"
 #include "core/MarkdownInsertService.h"
@@ -578,6 +579,213 @@ TEST_CASE("表格网格：跨行合并与删除行列", "[table]")
     REQUIRE(eraseTableGridColumns(roundTrip, 1, 1));
     REQUIRE(roundTrip.columns == 1);
     REQUIRE(roundTrip.cells[0][0].text == "A");
+}
+
+TEST_CASE("表格网格：选中行列删除与边界", "[table]")
+{
+    using namespace easypad;
+
+    const auto buildGrid = []()
+    {
+        ParsedTable parsed;
+        const std::string source =
+            "| A | B | C |\n"
+            "| --- | --- | --- |\n"
+            "| 1 | 2 | 3 |\n"
+            "| 4 | 5 | 6 |\n";
+        REQUIRE(parseMarkdownTableAt(source, source.find('1'), parsed));
+        return buildTableGrid(parsed);
+    };
+
+    // 单行删除
+    TableGrid singleRow = buildGrid();
+    REQUIRE(eraseTableGridSelection(singleRow, 1, 1, -1, -1));
+    REQUIRE(singleRow.cells.size() == 2);
+    REQUIRE(singleRow.cells[1][0].text == "4");
+
+    // 多行删除：删掉全部数据行后仅保留表头，序列化仍是合法表格
+    TableGrid allRows = buildGrid();
+    REQUIRE(eraseTableGridSelection(allRows, 1, 2, -1, -1));
+    REQUIRE(allRows.cells.size() == 1);
+    const std::string headerOnly = serializeTableGrid(allRows, "\n");
+    ParsedTable reparsed;
+    REQUIRE(parseMarkdownTableAt(headerOnly, 0, reparsed));
+    const PreviewDocument preview = buildMarkdownPreview(headerOnly);
+    REQUIRE(preview.tables.size() == 1);
+    REQUIRE(preview.tables.front().rowCount == 1);
+    REQUIRE(preview.tables.front().columnCount == 3);
+    // 空表（只剩表头）再次删除行应无改动，不产生非法表格
+    REQUIRE_FALSE(eraseTableGridSelection(allRows, 1, 1, -1, -1));
+    REQUIRE(serializeTableGrid(allRows, "\n") == headerOnly);
+
+    // 多列删除
+    TableGrid columns = buildGrid();
+    REQUIRE(eraseTableGridSelection(columns, -1, -1, 1, 2));
+    REQUIRE(columns.columns == 1);
+    REQUIRE(columns.cells[0][0].text == "A");
+    REQUIRE(columns.cells[2][0].text == "4");
+
+    // 混合删除：同时删第 1 行与第 1 列
+    TableGrid mixed = buildGrid();
+    REQUIRE(eraseTableGridSelection(mixed, 1, 1, 1, 1));
+    REQUIRE(mixed.cells.size() == 2);
+    REQUIRE(mixed.columns == 2);
+    REQUIRE(mixed.cells[0][0].text == "A");
+    REQUIRE(mixed.cells[0][1].text == "C");
+    REQUIRE(mixed.cells[1][0].text == "4");
+    REQUIRE(mixed.cells[1][1].text == "6");
+
+    // 边界：表头行不可删、全部列选中被拒绝且不修改网格
+    TableGrid headerOnlySelection = buildGrid();
+    REQUIRE_FALSE(eraseTableGridSelection(headerOnlySelection, 0, 0, -1, -1));
+    REQUIRE(headerOnlySelection.cells.size() == 3);
+
+    TableGrid allColumns = buildGrid();
+    REQUIRE_FALSE(eraseTableGridSelection(allColumns, -1, -1, 0, 2));
+    REQUIRE(allColumns.columns == 3);
+    REQUIRE(allColumns.cells.size() == 3);
+
+    // 混合选择中包含全部列时整体拒绝，避免只删行造成误解
+    TableGrid mixedAllColumns = buildGrid();
+    REQUIRE_FALSE(eraseTableGridSelection(mixedAllColumns, 1, 1, 0, 2));
+    REQUIRE(mixedAllColumns.cells.size() == 3);
+    REQUIRE(mixedAllColumns.columns == 3);
+}
+
+TEST_CASE("表格网格：大量数据删除保持结构", "[table]")
+{
+    using namespace easypad;
+
+    // 200 行数据 × 8 列，验证批量删除后行号/列号与序列化仍然有效。
+    std::string markdown = "|";
+    for (int column = 0; column < 8; ++column)
+    {
+        markdown += " C" + std::to_string(column) + " |";
+    }
+    markdown += "\n|";
+    for (int column = 0; column < 8; ++column)
+    {
+        markdown += " --- |";
+    }
+    markdown += "\n";
+    for (int row = 0; row < 200; ++row)
+    {
+        markdown += "|";
+        for (int column = 0; column < 8; ++column)
+        {
+            markdown += " r" + std::to_string(row) + "c" + std::to_string(column) + " |";
+        }
+        markdown += "\n";
+    }
+
+    ParsedTable parsed;
+    REQUIRE(parseMarkdownTableAt(markdown, markdown.find("r0c0"), parsed));
+    TableGrid grid = buildTableGrid(parsed);
+    REQUIRE(grid.columns == 8);
+    REQUIRE(grid.cells.size() == 201);
+
+    REQUIRE(eraseTableGridSelection(grid, 100, 150, -1, -1));
+    REQUIRE(grid.cells.size() == 150);
+    REQUIRE(grid.cells[100][0].text == "r150c0");
+
+    REQUIRE(eraseTableGridSelection(grid, -1, -1, 2, 4));
+    REQUIRE(grid.columns == 5);
+    REQUIRE(grid.cells[0][2].text == "C5");
+
+    const std::string rebuilt = serializeTableGrid(grid, "\n");
+    ParsedTable reparsed;
+    REQUIRE(parseMarkdownTableAt(rebuilt, rebuilt.find("r0c0"), reparsed));
+    const PreviewDocument preview = buildMarkdownPreview(rebuilt);
+    REQUIRE(preview.tables.size() == 1);
+    REQUIRE(preview.tables.front().rowCount == 150);
+    REQUIRE(preview.tables.front().columnCount == 5);
+}
+
+TEST_CASE("表格选择：右键菜单触发的行/列选择状态", "[table][contextmenu]")
+{
+    using namespace ZufyUI;
+
+    const auto bodyHit = [](int row, int column)
+    {
+        TableSelectionHit hit;
+        hit.tableId = 0;
+        hit.row = row;
+        hit.column = column;
+        return hit;
+    };
+    const auto headerHit = [](int column)
+    {
+        TableSelectionHit hit;
+        hit.tableId = 0;
+        hit.row = 0;
+        hit.column = column;
+        hit.header = true;
+        return hit;
+    };
+
+    // 单行、单列：右键应能拿到非空选择并弹菜单。
+    const TableSelection singleRow = ExtendTableSelection(TableSelection{}, bodyHit(2, 1), false);
+    CHECK(singleRow.HasRows());
+    CHECK_FALSE(singleRow.HasColumns());
+    CHECK(singleRow.firstRow == 2);
+    CHECK(singleRow.lastRow == 2);
+    CHECK_FALSE(singleRow.Empty());
+
+    const TableSelection singleColumn = ExtendTableSelection(TableSelection{}, headerHit(1), false);
+    CHECK_FALSE(singleColumn.HasRows());
+    CHECK(singleColumn.HasColumns());
+    CHECK(singleColumn.firstColumn == 1);
+    CHECK(singleColumn.lastColumn == 1);
+    CHECK_FALSE(singleColumn.Empty());
+
+    // 多行：拖拽/追加同轴扩展为连续范围。
+    TableSelection multiRow = ExtendTableSelection(singleRow, bodyHit(4, 1), true);
+    CHECK(multiRow.firstRow == 2);
+    CHECK(multiRow.lastRow == 4);
+    CHECK_FALSE(multiRow.HasColumns());
+
+    // 多列：Ctrl 追加列扩展为连续范围。
+    TableSelection multiColumn = ExtendTableSelection(singleColumn, headerHit(3), true);
+    CHECK(multiColumn.firstColumn == 1);
+    CHECK(multiColumn.lastColumn == 3);
+    CHECK_FALSE(multiColumn.HasRows());
+
+    // 混合：行选择上 Ctrl 追加列，两个轴同时保留。
+    const TableSelection mixed = ExtendTableSelection(multiRow, headerHit(2), true);
+    CHECK(mixed.HasRows());
+    CHECK(mixed.HasColumns());
+    CHECK(mixed.firstRow == 2);
+    CHECK(mixed.lastRow == 4);
+    CHECK(mixed.firstColumn == 2);
+    CHECK(mixed.lastColumn == 2);
+
+    // 混合：列选择上 Ctrl 追加行。
+    const TableSelection mixedReverse = ExtendTableSelection(multiColumn, bodyHit(1, 0), true);
+    CHECK(mixedReverse.HasRows());
+    CHECK(mixedReverse.HasColumns());
+    CHECK(mixedReverse.firstRow == 1);
+    CHECK(mixedReverse.lastRow == 1);
+    CHECK(mixedReverse.firstColumn == 1);
+    CHECK(mixedReverse.lastColumn == 3);
+
+    // 跨表 Ctrl 追加应重置到新表，避免删错表。
+    TableSelectionHit otherTable = bodyHit(1, 1);
+    otherTable.tableId = 1;
+    const TableSelection crossTable = ExtendTableSelection(mixed, otherTable, true);
+    CHECK(crossTable.tableId == 1);
+    CHECK(crossTable.HasRows());
+    CHECK_FALSE(crossTable.HasColumns());
+
+    // 右键点是否已在选区内：决定保留多选还是重新定位。
+    CHECK(TableSelectionContains(mixed, bodyHit(3, 0)));
+    CHECK(TableSelectionContains(mixed, headerHit(2)));
+    CHECK_FALSE(TableSelectionContains(mixed, bodyHit(0, 0)));
+    CHECK_FALSE(TableSelectionContains(mixed, headerHit(0)));
+    TableSelectionHit outsideTable = bodyHit(3, 2);
+    outsideTable.tableId = 2;
+    CHECK_FALSE(TableSelectionContains(mixed, outsideTable));
+    CHECK(TableSelection{}.Empty());
+    CHECK_FALSE(TableSelectionContains(TableSelection{}, bodyHit(1, 1)));
 }
 
 TEST_CASE("表格：按文本选区定位行列矩形", "[table]")

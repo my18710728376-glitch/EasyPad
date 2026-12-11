@@ -148,13 +148,16 @@ namespace easypad
         void SyncPreviewToEditor();
         /** @brief 预览表格追加按钮：axis 0=追加行，1=追加列。 */
         void OnPreviewTableAppend(int tableId, int axis);
+        /** @brief 删除预览表格中选中的行/列：二次确认后写回源码并重渲染。 */
+        void OnPreviewTableDelete();
+        /** @brief 预览表格右键菜单：有选中行列时提供删除入口。 */
+        std::shared_ptr<ZufyUI::Menu> BuildPreviewTableMenu();
         /** @brief 屏幕坐标是否落在指定面板内（坐标换算为窗口 DIP）。 */
         bool IsPointInPane(const std::shared_ptr<ZufyUI::UIElement>& pane,
             POINT screenPoint) const;
         /** @brief 切换视图模式时重置分屏滚轮同步状态，避免跨模式残留。 */
         void ResetSplitScrollSync();
         void UpdateViewModeToggle();
-        void ToggleEditorPreview();
         /** @brief 重建右侧预览；syncFromEditor=false 时复用已同步的文档文本。 */
         void BuildPreview(bool syncFromEditor = true);
         /** @brief 纯文本渲染视图被点击：切换到该处的源码编辑（同一区域，无分栏）。 */
@@ -184,7 +187,6 @@ namespace easypad
         void TableDeleteColumn();
         void TableMergeCells();
         void TableSplitCell();
-        void TableSetColumnAlignment(TableAlignment alignment);
         void TableSetAllAlignment(TableAlignment alignment);
         std::string CurrentEol() const;
 

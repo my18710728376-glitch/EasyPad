@@ -4,7 +4,7 @@
 
 界面使用 Direct2D / DirectComposition 绘制，编辑核心由 Scintilla 5 + Lexilla 提供；核心业务逻辑与 UI 解耦为独立的 `easypad_core` 静态库，可单独构建和测试。
 
-当前版本：**1.2.0**
+当前版本：**1.2.1**
 
 ---
 
@@ -160,9 +160,10 @@ ctest --test-dir build/msvc --output-on-failure
 - 默认主题为 Forest，自动换行关闭，空格 / Tab 标记关闭，问题面板隐藏；
 - 新建文件默认 UTF-8 + CRLF，缩进为 2 个空格；
 - 打开已有文件时自动识别编码与换行风格，保存时沿用原格式；
-- 主题、空白字符显示等运行时选项通过菜单切换，仅对当前会话生效。
+- 主题选择通过「设置 → 主题预览中心…」切换并持久化到 `%APPDATA%\EasyPad\settings.json`；自动换行、空白字符显示等运行时选项仅对当前会话生效。
+- 已打开的标签、未保存内容与视图状态保存在 `%APPDATA%\EasyPad\session.json`，下次启动自动恢复。
 
-需要持久化配置时，可参考 [5.4 配置文件说明](#54-配置文件说明) 在应用层扩展。
+持久化位置与格式见 [5.4 配置文件说明](#54-配置文件说明)。
 
 ### 2.5 运行
 
@@ -235,6 +236,7 @@ ctest --test-dir build/msvc --output-on-failure
 - 仅预览模式下左右各留约两个标签页宽度的空白，中间展示区占满剩余宽度；状态栏信息统一右对齐并移除实时同步字段；纵向滚动条固定在界面最右侧，支持鼠标 / 触控拖动滑块实时滚动。
 - 支持标题、段落、粗体、斜体、删除线、行内代码、链接、引用、代码块、表格、分隔线、任务列表；有序 / 无序列表项之间保留双倍行间距。
 - 表格预览：表头与数据行共用同一组列边界，网格线连续贯通；列宽按该列最宽内容统一并补齐整格，中文按 2 格计算；保留源码中的对齐方式与内联样式；悬停表格可点击右侧「加列」或底部「加行」按钮，直接向 Markdown 源码追加行列，新增列继承最后一列对齐方式。
+- 表格选中与删除：点击数据行选中整行，点击表头选中整列，拖拽可多选；`Ctrl` 追加另一轴，支持行 + 列混合选择，`Esc` 清除。选中区域高亮并在行左缘 / 列顶部显示强调色标记；右键菜单「删除选中行/列」或 `Delete` 键删除，二次确认显示将删除的行 / 列数量，删除后可用 `Ctrl+Z` 撤销。表头行受保护，表格至少保留一列。
 - 纯文本同样自动识别并渲染表格与代码块（无预览切换按钮、无分栏）。
 - 预览不渲染原始 HTML，避免注入与样式污染。
 - 列表编辑：
@@ -577,7 +579,7 @@ const std::size_t words = easypad::text::countWords(text);
 
 ### 5.1 运行时配置
 
-当前版本不读写外部配置文件，以下选项仅对当前会话生效，退出后恢复默认。
+主题选择会写入 `%APPDATA%\EasyPad\settings.json` 并在下次启动恢复；其余运行时选项仅对当前会话生效，退出后恢复默认。
 
 | 配置项 | 入口 | 可选值 | 默认值 | 说明 |
 |---|---|---|---|---|
@@ -606,7 +608,7 @@ const std::size_t words = easypad::text::countWords(text);
 | JSON / YAML 自动校验延迟 | 约 340ms（90ms + 250ms） | `App::OnTextModified` / `App::OnContentTimer` |
 | 新建文件编码 | UTF-8 | `App::NewDocument` |
 | 新建文件换行 | CRLF | `App::NewDocument` |
-| 默认主题 | Forest | `ThemeConfig::kDefaultThemeId` |
+| 默认主题 | Forest | `easypad::kDefaultThemeId`（`src/app/BuiltinThemes.h`） |
 | 默认空白字符显示 | 关闭 | `App::showWhitespace_` |
 
 ### 5.3 构建配置
@@ -630,12 +632,14 @@ const std::size_t words = easypad::text::countWords(text);
 
 ### 5.4 配置文件说明
 
-当前版本没有 `.ini`、`.json` 或注册表形式的持久化配置。若需要记住主题或空白字符开关，可在 `App::CreateWindowAndUi` 中读取自定义配置，并调用：
+运行时数据保存在 `%APPDATA%\EasyPad\` 下：
 
-```cpp
-ApplyEditorTheme(EditorThemeId::DARK);
-SetWhitespaceVisible(true);
-```
+| 文件 | 内容 | 写入时机 |
+|---|---|---|
+| `settings.json` | 主题 ID、是否跟随系统明暗、自定义强调色 | 主题预览中心点击「确定」或切换主题时 |
+| `session.json` | 打开的标签、未保存文本、光标、视图模式与活动标签 | 退出应用时；启动时自动恢复 |
+
+自动换行、空白字符显示等选项仍只保存在内存中，不写入配置文件。删除 `settings.json` 或 `session.json` 即可分别恢复默认主题 / 空会话。
 
 ---
 
@@ -659,9 +663,9 @@ Get-Process EasyPad -ErrorAction SilentlyContinue | Stop-Process -Force
 
 然后重新构建。
 
-### Q4：为什么重启后主题和空白字符设置恢复默认？
+### Q4：为什么重启后空白字符 / 自动换行设置恢复默认？
 
-当前版本没有持久化配置，运行时选项仅保存在内存中。参见 [5.4 配置文件说明](#54-配置文件说明)。
+主题选择会持久化到 `%APPDATA%\EasyPad\settings.json`，重启后保留；自动换行、空白字符显示等选项仅保存在内存中，重启后恢复默认。参见 [5.4 配置文件说明](#54-配置文件说明)。
 
 ### Q5：打开文件提示「文件包含二进制内容」？
 
