@@ -214,6 +214,8 @@ namespace easypad
         SendMessageW(sciWindow_, SCI_SETEXTRADESCENT, 2, 0);
         SendMessageW(sciWindow_, SCI_SETWRAPVISUALFLAGS, SC_WRAPVISUALFLAG_END, 0);
         SendMessageW(sciWindow_, SCI_SETSCROLLWIDTHTRACKING, TRUE, 0);
+        // 纵向滚动条改由 ZufyUI 绘制，与预览侧保持一致的宽度/颜色/圆角与交互。
+        SendMessageW(sciWindow_, SCI_SETVSCROLLBAR, FALSE, 0);
         SendMessageW(sciWindow_, SCI_SETINDICATORCURRENT, 0, 0);
         SendMessageW(sciWindow_, SCI_INDICSETSTYLE, 0, INDIC_SQUIGGLE);
         SendMessageW(sciWindow_, SCI_INDICSETUNDER, 0, TRUE);
@@ -1399,6 +1401,17 @@ namespace easypad
             static_cast<WPARAM>(std::max(0, line)), 0);
     }
 
+    float EditorHost::GetLineHeightPx() const
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return 0.0f;
+        }
+        const int height = static_cast<int>(
+            SendMessageW(sciWindow_, SCI_TEXTHEIGHT, 0, 0));
+        return static_cast<float>(std::max(1, height));
+    }
+
     int EditorHost::GetWheelStepLines() const
     {
         UINT lines = 3;
@@ -1549,6 +1562,11 @@ namespace easypad
                     && callbacks_.onSelectionChanged)
                 {
                     callbacks_.onSelectionChanged();
+                }
+                if (!loading_ && (notification->updated & SC_UPDATE_V_SCROLL) != 0
+                    && callbacks_.onScroll)
+                {
+                    callbacks_.onScroll();
                 }
                 break;
             case SCN_KEY:

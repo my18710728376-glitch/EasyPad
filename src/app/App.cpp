@@ -1054,6 +1054,106 @@ namespace easypad
         float scrollBarRight_ = 0.0f;
     };
 
+    /** @brief 编辑器纵向滚动条：每帧从 Scintilla 拉取行范围，交互与预览滚动条一致。 */
+    class EditorScrollBar final : public ZufyUI::ScrollBar
+    {
+    public:
+        using RefreshHandler = std::function<void()>;
+
+        EditorScrollBar() : ZufyUI::ScrollBar(true)
+        {
+            SetBarWidth(8.0f);
+            SetMinLength(20.0f);
+            SetHitExtra(4.0f);
+            SetAutoShrink(true);
+            SetIdleDelay(2.0f);
+        }
+
+        void SetRefreshHandler(RefreshHandler handler) { refresh_ = std::move(handler); }
+
+        void UpdateAnimation(float deltaTime) override
+        {
+            if (refresh_)
+            {
+                refresh_();
+            }
+            ZufyUI::ScrollBar::UpdateAnimation(deltaTime);
+        }
+
+    private:
+        RefreshHandler refresh_;
+    };
+
+    /** @brief 大纲侧边栏：驱动宽度展开/收起，并每帧回调刷新当前章节。 */
+    class OutlineSidebar final : public ZufyUI::Card
+    {
+    public:
+        std::function<void()> onFrame;
+        std::function<void()> onWidthChanged;
+
+        void AnimateWidthTo(float target, bool hideWhenDone)
+        {
+            targetWidth_ = std::max(0.0f, target);
+            hideWhenDone_ = hideWhenDone;
+            animating_ = true;
+            if (targetWidth_ > 0.0f)
+            {
+                SetVisible(true);
+            }
+            RequestRepaint();
+        }
+
+        bool IsAnimating() const { return animating_; }
+
+        void UpdateAnimation(float deltaTime) override
+        {
+            bool needsFrame = false;
+            if (animating_)
+            {
+                const float current = GetWidth();
+                const float remaining = targetWidth_ - current;
+                if (std::abs(remaining) <= 0.5f)
+                {
+                    SetWidth(targetWidth_);
+                    animating_ = false;
+                    if (hideWhenDone_ && targetWidth_ <= 0.0f)
+                    {
+                        SetVisible(false);
+                    }
+                    if (onWidthChanged)
+                    {
+                        onWidthChanged();
+                    }
+                }
+                else
+                {
+                    const float factor = std::min(1.0f, std::max(0.0f, deltaTime) * 16.0f);
+                    SetWidth(current + remaining * factor);
+                    needsFrame = true;
+                    if (onWidthChanged)
+                    {
+                        onWidthChanged();
+                    }
+                }
+            }
+            if (onFrame)
+            {
+                onFrame();
+            }
+            if (needsFrame)
+            {
+                RequestRepaint();
+            }
+            ZufyUI::Card::UpdateAnimation(deltaTime);
+        }
+
+    private:
+        float targetWidth_ = 0.0f;
+        bool hideWhenDone_ = false;
+        bool animating_ = false;
+        bool fading_ = false;
+    };
+
     /**
      * @brief 标签栏行容器：在 RowBox 布局之上提供「左右拖动排序」能力。
      *
@@ -1701,12 +1801,13 @@ namespace easypad
                 }
                 return true;
             }
-            if (message == WM_SIZE && previewCard_ && previewCard_->IsVisible())
+            if (message == WM_SIZE && ((previewCard_ && previewCard_->IsVisible())
+                || (outlineSidebar_ && outlineSidebarVisible_)))
             {
                 // 预览折行、分屏比例与两侧留白都依赖实际宽度：窗口缩放后按新布局重新计算，
                 // 再在下一轮按最终宽度重建预览。
                 previewLayoutPending_ = true;
-                previewNeedsRefresh_ = true;
+                previewNeedsRefresh_ = previewCard_ && previewCard_->IsVisible();
                 if (editor_)
                 {
                     editor_->ArmContentTimer(200);
@@ -1800,6 +1901,7 @@ namespace easypad
         window_.SetCustomTitleBar(titleBar_);
 
         themeSystem_.Load();
+        wrap_ = themeSystem_.WordWrap();
         const ThemeConfig startupTheme = themeSystem_.Resolved();
         ZufyUI::ThemeManager::SetAppTheme(BuildChromeTheme(startupTheme));
         SetUiPalette(BuildUiPalette(startupTheme));
@@ -1839,6 +1941,7 @@ namespace easypad
         callbacks.onSelectionChanged = [this]() { UpdateCursorStatus(); };
         callbacks.onContentTimer = [this]() { OnContentTimer(); };
         callbacks.onValidationTimer = [this]() { OnValidationTimer(); };
+        callbacks.onScroll = [this]() { UpdateEditorScrollBar(); };
         callbacks.onShortcut = [this](int key, int modifiers) { return OnEditorShortcut(key, modifiers); };
         callbacks.onWheel = [this](int delta, POINT screenPoint)
         {
@@ -2093,6 +2196,25 @@ namespace easypad
         menuBar_->AddMenu(L"格式(O)", formatMenu);
 
         auto viewMenu = std::make_shared<ZufyUI::Menu>();
+        outlineSidebarMenuItem_ = std::make_shared<ZufyUI::MenuItem>();
+        outlineSidebarMenuItem_->type = ZufyUI::MenuItem::Type::Normal;
+        outlineSidebarMenuItem_->text = L"显示大纲侧边栏";
+        outlineSidebarMenuItem_->checkable = true;
+        outlineSidebarMenuItem_->checked = outlineSidebarVisible_;
+        outlineSidebarMenuItem_->Clicked.connect([this]()
+        {
+            SetOutlineSidebarVisible(outlineSidebarMenuItem_ && outlineSidebarMenuItem_->checked);
+        });
+        viewMenu->items.push_back(outlineSidebarMenuItem_);
+        // 菜单打开时以实际状态为准：关闭按钮隐藏后选项仍保持同步。
+        viewMenu->onOpening = [this](ZufyUI::Menu&)
+        {
+            if (outlineSidebarMenuItem_)
+            {
+                outlineSidebarMenuItem_->checked = outlineSidebarVisible_;
+            }
+        };
+        viewMenu->AddSeparator();
         viewMenu->AddCheckItemCb(L"自动换行          Alt+Z", wrap_, [this](bool on)
         {
             wrap_ = on;
@@ -2100,6 +2222,7 @@ namespace easypad
             {
                 editor_->SetWrap(wrap_);
             }
+            themeSystem_.SetWordWrap(wrap_, true);
         });
         viewMenu->AddCheckItemCb(L"显示空格与 Tab 标记", showWhitespace_, [this](bool on)
         {
@@ -2322,8 +2445,8 @@ namespace easypad
 
         workspace_ = std::make_shared<ZufyUI::RowBox>();
         workspace_->SetSpacing(8.0f);
-        workspace_->SetMargin(ZufyUI::Thickness(12, 0, 12, 8));
         workspace_->SetFillHeight(true);
+        workspace_->SetHorizontalStretchWeight(1.0f);
         workspace_->SetVerticalStretchWeight(1.0f);
 
         editorPane_ = std::make_shared<ZufyUI::Card>();
@@ -2337,7 +2460,40 @@ namespace easypad
         editorPane_->SetHorizontalStretchWeight(1.0f);
         editor_->GetView()->SetFillWidth(true);
         editor_->GetView()->SetFillHeight(true);
-        editorPane_->SetContent(editor_->GetView());
+        // 编辑器右侧留出独立条带放自定义滚动条：Scintilla 是浮动的顶层窗口，
+        // 画在其上的 ZufyUI 元素会被 airspace 遮住，因此滚动条必须与编辑视图并排。
+        auto editorScroll = std::make_shared<EditorScrollBar>();
+        editorScroll->SetWidth(12.0f);
+        editorScroll->SetFillHeight(true);
+        editorScroll->SetVisible(false);
+        editorScroll_ = editorScroll;
+        editorScroll->ValueChanged = [this](float value, bool)
+        {
+            if (!editor_)
+            {
+                return;
+            }
+            const float dpi = window_.GetDpiScale() > 0.0f ? window_.GetDpiScale() : 96.0f;
+            const float lineHeight = editor_->GetLineHeightPx() * 96.0f / dpi;
+            if (lineHeight <= 0.0f)
+            {
+                return;
+            }
+            editor_->SetTopVisibleLine(
+                static_cast<int>(std::lround(value / lineHeight)));
+            if (IsSplitScrollSyncActive())
+            {
+                SyncPreviewToEditor();
+            }
+        };
+        editorScroll->SetRefreshHandler([this]() { UpdateEditorScrollBar(); });
+        auto editorRow = std::make_shared<ZufyUI::RowBox>();
+        editorRow->SetSpacing(0.0f);
+        editorRow->SetFillWidth(true);
+        editorRow->SetFillHeight(true);
+        editorRow->AddChild(editor_->GetView());
+        editorRow->AddChild(editorScroll);
+        editorPane_->SetContent(editorRow);
         workspace_->AddChild(editorPane_);
 
         previewCard_ = std::make_shared<ZufyUI::Card>();
@@ -2361,6 +2517,7 @@ namespace easypad
         previewEdit_->SetSelectionColor(theme.Get(ZufyUI::ThemeRole::Selection));
         previewEdit_->SetBorderColor(theme.Get(ZufyUI::ThemeRole::Surface));
         previewEdit_->SetCornerRadius(0.0f);
+        previewEdit_->SetScrollBarWidth(8.0f);
         previewEdit_->SetFillWidth(true);
         previewEdit_->SetFillHeight(true);
         previewEdit_->SetVerticalStretchWeight(1.0f);
@@ -2381,15 +2538,17 @@ namespace easypad
         divider->SetRatioHandler([this](float x)
         {
             const ZufyUI::Rect rect = workspace_->GetArrangedRect();
+            const float workspaceWidth = workspace_->GetWidth() > 0.0f
+                ? workspace_->GetWidth() : rect.width;
             const float spacing = workspace_->GetSpacing();
             const float dividerWidth = splitDivider_->GetWidth() > 0.0f
                 ? splitDivider_->GetWidth() : 10.0f;
-            if (rect.width <= 0.0f)
+            if (workspaceWidth <= 0.0f)
             {
                 return;
             }
             // 可用宽度：去掉两侧 spacing 与分隔条自身宽度
-            const float usable = rect.width - spacing * 2.0f - dividerWidth;
+            const float usable = workspaceWidth - spacing * 2.0f - dividerWidth;
             if (usable <= 0.0f)
             {
                 return;
@@ -2422,7 +2581,150 @@ namespace easypad
         splitDivider_->SetVisible(false);
         ApplySplitRatio();
 
-        root_->AddChild(workspace_);
+        // 工作区与大纲侧边栏并排：侧边栏与编辑卡片同高，宽度随窗口响应式调整。
+        workspaceRow_ = std::make_shared<ZufyUI::RowBox>();
+        workspaceRow_->SetSpacing(8.0f);
+        workspaceRow_->SetFillWidth(true);
+        workspaceRow_->SetFillHeight(true);
+        workspaceRow_->SetHorizontalStretchWeight(1.0f);
+        workspaceRow_->SetVerticalStretchWeight(1.0f);
+        workspaceRow_->SetMargin(ZufyUI::Thickness(12, 0, 12, 8));
+        workspace_->SetMargin(ZufyUI::Thickness(0, 0, 0, 0));
+
+        auto sidebar = std::make_shared<OutlineSidebar>();
+        outlineSidebar_ = sidebar;
+        sidebar->SetWidth(200.0f);
+        sidebar->SetFillHeight(true);
+        sidebar->SetCornerRadius(12.0f);
+        sidebar->SetShadow(true);
+        sidebar->SetPadding(10.0f);
+        sidebar->SetBackgroundColor(theme.Get(ZufyUI::ThemeRole::Surface));
+        sidebar->SetBorderColor(theme.Get(ZufyUI::ThemeRole::Border));
+        sidebar->onWidthChanged = [this]() { ApplySplitRatio(); };
+        sidebar->onFrame = [this]() { UpdateOutlineHighlight(); };
+
+        outlineTitle_ = std::make_shared<ZufyUI::Label>(L"大纲");
+        outlineTitle_->SetFont(MakeFont(12.0f, true));
+        outlineTitle_->SetTextColor(theme.Get(ZufyUI::ThemeRole::TextSecondary));
+        outlineTitle_->SetHeight(24.0f);
+        outlineTitle_->SetFillWidth(true);
+        outlineTitle_->SetHorizontalStretchWeight(1.0f);
+
+        outlineCollapseAllButton_ = std::make_shared<ZufyUI::Button>(L"收起");
+        outlineCollapseAllButton_->SetAutoSizeToText(false);
+        outlineCollapseAllButton_->SetWidth(44.0f);
+        outlineCollapseAllButton_->SetHeight(22.0f);
+        outlineCollapseAllButton_->SetCornerRadius(6.0f);
+        outlineCollapseAllButton_->SetPadding(0.0f);
+        outlineCollapseAllButton_->SetFont(MakeFont(11.0f, false, false, fonts::Role::UI));
+        outlineCollapseAllButton_->Connect(outlineCollapseAllButton_->Clicked, [this]()
+        {
+            bool anyExpanded = false;
+            for (std::size_t i = 0; i < outlineEntries_.size(); ++i)
+            {
+                if (outlineChildCount_.size() > i && outlineChildCount_[i] > 0
+                    && !IsOutlineCollapsed(static_cast<int>(i)))
+                {
+                    anyExpanded = true;
+                    break;
+                }
+            }
+            SetAllOutlineCollapsed(anyExpanded);
+        });
+
+        outlineCloseButton_ = std::make_shared<ZufyUI::Button>(L"×");
+        outlineCloseButton_->SetAutoSizeToText(false);
+        outlineCloseButton_->SetWidth(24.0f);
+        outlineCloseButton_->SetHeight(22.0f);
+        outlineCloseButton_->SetCornerRadius(6.0f);
+        outlineCloseButton_->SetPadding(0.0f);
+        outlineCloseButton_->SetFont(MakeFont(14.0f, false, false, fonts::Role::UI));
+        outlineCloseButton_->Connect(outlineCloseButton_->Clicked, [this]()
+        {
+            SetOutlineSidebarVisible(false);
+        });
+
+        auto outlineHeader = std::make_shared<ZufyUI::RowBox>();
+        outlineHeader->SetSpacing(4.0f);
+        outlineHeader->SetHeight(24.0f);
+        outlineHeader->AddChild(outlineTitle_);
+        outlineHeader->AddChild(outlineCollapseAllButton_);
+        outlineHeader->AddChild(outlineCloseButton_);
+
+        outlineList_ = std::make_shared<ZufyUI::ColumnBox>();
+        outlineList_->SetSpacing(2.0f);
+
+        outlineScroll_ = std::make_shared<ZufyUI::ScrollViewer>();
+        outlineScroll_->SetContent(outlineList_);
+        outlineScroll_->SetVerticalScrollEnabled(true);
+        outlineScroll_->SetHorizontalScrollEnabled(false);
+        outlineScroll_->SetHorizontalScrollBarVisibility(
+            ZufyUI::ScrollViewer::ScrollBarVisibility::Hidden);
+        outlineScroll_->SetScrollBarWidth(6.0f);
+        outlineScroll_->SetFillHeight(true);
+        outlineScroll_->SetVerticalStretchWeight(1.0f);
+
+        auto outlineColumn = std::make_shared<ZufyUI::ColumnBox>();
+        outlineColumn->SetSpacing(6.0f);
+        outlineColumn->SetFillHeight(true);
+        outlineColumn->AddChild(outlineHeader);
+        outlineColumn->AddChild(outlineScroll_);
+        sidebar->SetContent(outlineColumn);
+
+        workspaceRow_->AddChild(workspace_);
+        workspaceRow_->AddChild(outlineSidebar_);
+        root_->AddChild(workspaceRow_);
+
+        SetOutlineSidebarVisible(outlineSidebarVisible_, false);
+        StyleOutlineButtons();
+        ApplyScrollBarPalette();
+        ApplySplitRatio();
+    }
+
+    void App::SyncOutlineWorkspaceWidth()
+    {
+        if (!workspace_)
+        {
+            return;
+        }
+        const bool sideVisible = outlineSidebar_ && outlineSidebarVisible_
+            && outlineSidebar_->IsVisible();
+        if (!sideVisible)
+        {
+            // 侧边栏隐藏后交还权重布局，工作区占满整行。
+            if (workspace_->GetWidth() > 0.0f)
+            {
+                workspace_->SetWidth(0.0f);
+            }
+            return;
+        }
+        float rowWidth = workspaceRow_ ? workspaceRow_->GetArrangedRect().width : 0.0f;
+        if (rowWidth <= 1.0f && root_)
+        {
+            // 首帧布局前：用根布局宽度估算，保证工作区显式宽度一开始就正确。
+            const ZufyUI::Thickness rowMargin = workspaceRow_
+                ? workspaceRow_->GetMargin() : ZufyUI::Thickness(12, 0, 12, 8);
+            rowWidth = root_->GetArrangedRect().width - rowMargin.left - rowMargin.right;
+        }
+        if (rowWidth <= 1.0f)
+        {
+            return;
+        }
+        if (outlineSidebar_ && !static_cast<OutlineSidebar*>(outlineSidebar_.get())->IsAnimating())
+        {
+            const float target = OutlineSidebarTargetWidth();
+            if (std::abs(outlineSidebar_->GetWidth() - target) > 0.5f)
+            {
+                outlineSidebar_->SetWidth(target);
+            }
+        }
+        const float spacing = workspaceRow_ ? workspaceRow_->GetSpacing() : 8.0f;
+        const float wsWidth = std::max(280.0f,
+            rowWidth - spacing * 2.0f - outlineSidebar_->GetWidth());
+        if (std::abs(workspace_->GetWidth() - wsWidth) > 0.5f)
+        {
+            workspace_->SetWidth(wsWidth);
+        }
     }
 
     void App::ApplySplitRatio()
@@ -2431,17 +2733,25 @@ namespace easypad
         {
             return;
         }
+        SyncOutlineWorkspaceWidth();
+        // 只有分屏才使用显式宽度；单栏/仅预览由权重布局占满，避免残留比例把内容压窄。
+        if (!splitDivider_ || !splitDivider_->IsVisible())
+        {
+            return;
+        }
         const ZufyUI::Rect rect = workspace_->GetArrangedRect();
+        const float workspaceWidth = workspace_->GetWidth() > 0.0f
+            ? workspace_->GetWidth() : rect.width;
         const float spacing = workspace_->GetSpacing();
-        const float dividerWidth = splitDivider_ && splitDivider_->GetWidth() > 0.0f
+        const float dividerWidth = splitDivider_->GetWidth() > 0.0f
             ? splitDivider_->GetWidth() : 10.0f;
         const float ratio = std::max(0.05f, std::min(0.95f, splitRatio_));
-        if (rect.width > spacing * 2.0f + dividerWidth)
+        if (workspaceWidth > spacing * 2.0f + dividerWidth)
         {
             // 分屏下使用显式宽度：RowBox 的权重只分配 leftover（扣除各面板内容期望宽度
             // 后的剩余空间），按权重换算比例会让分界线偏离鼠标且存在死区；
             // 显式宽度让 splitRatio_ 成为唯一事实来源，窗口缩放后由定时器重新应用。
-            const float usable = rect.width - spacing * 2.0f - dividerWidth;
+            const float usable = workspaceWidth - spacing * 2.0f - dividerWidth;
             float editorWidth = usable * ratio;
             if (usable >= 560.0f)
             {
@@ -4377,6 +4687,12 @@ namespace easypad
                 OutputDebugStringW(L"EasyPad: preview refresh failed, keeping last good frame.\n");
             }
         }
+
+        UpdateEditorScrollBar();
+        // 窗口缩放后工作区显式宽需要跟着新行宽重算（侧边栏可见时尤其重要）。
+        SyncOutlineWorkspaceWidth();
+        // 编辑模式下预览不刷新，但源码标题可能变化：随内容防抖同步大纲。
+        RefreshOutline();
     }
 
     void App::OnValidationTimer()
@@ -4592,6 +4908,8 @@ namespace easypad
 
         // 模式/标签切换后旧进度不再可信，预览重建时会按编辑区重新对齐并刷新。
         ResetSplitScrollSync();
+        RefreshOutline();
+        UpdateEditorScrollBar();
         UpdateViewModeToggle();
     }
 
@@ -5076,7 +5394,16 @@ namespace easypad
             previewEdit_->SetTextColor(theme.Get(ZufyUI::ThemeRole::Text));
             previewEdit_->SetSelectionColor(theme.Get(ZufyUI::ThemeRole::Selection));
             previewEdit_->SetBorderColor(surface);
+            ApplyScrollBarPalette();
         }
+        if (outlineSidebar_)
+        {
+            outlineSidebar_->SetBackgroundColor(surface);
+            outlineSidebar_->SetBorderColor(border);
+        }
+        // 主题变化后同步大纲标题栏、展开箭头与条目的配色。
+        StyleOutlineButtons();
+        RefreshOutline();
         if (problemsCard_)
         {
             problemsCard_->SetBackgroundColor(surface);
@@ -5741,7 +6068,610 @@ namespace easypad
         {
             previewEdit_->SetScrollOffsetY(previousOffset);
         }
+
+        // 右侧悬浮大纲：层级与标题文本来自预览模型，渲染行用于跳转，
+        // 源码行用于分屏时把编辑区顶部同步到同一标题。
+        const std::vector<MarkdownHeading> sourceHeadings =
+            extractMarkdownHeadings(document->text);
+        std::vector<OutlineEntry> outline;
+        std::size_t sourceCursor = 0;
+        for (std::size_t i = 0; i < model.lines.size(); ++i)
+        {
+            const PreviewLine& line = model.lines[i];
+            int level = 0;
+            switch (line.style)
+            {
+            case PreviewLineStyle::HEADING_1: level = 1; break;
+            case PreviewLineStyle::HEADING_2: level = 2; break;
+            case PreviewLineStyle::HEADING_3: level = 3; break;
+            case PreviewLineStyle::HEADING_4: level = 4; break;
+            case PreviewLineStyle::HEADING_5: level = 5; break;
+            case PreviewLineStyle::HEADING_6: level = 6; break;
+            default: continue;
+            }
+
+            OutlineEntry entry;
+            entry.level = level;
+            for (const PreviewRun& run : line.runs)
+            {
+                entry.text += run.text;
+            }
+            entry.previewLine = firstOutputLine[i] >= 0 ? firstOutputLine[i] : 0;
+            entry.sourceLine = -1;
+            if (sourceCursor < sourceHeadings.size())
+            {
+                entry.sourceLine = sourceHeadings[sourceCursor].line;
+                ++sourceCursor;
+            }
+            if (entry.text.empty() && entry.sourceLine >= 0)
+            {
+                for (const MarkdownHeading& heading : sourceHeadings)
+                {
+                    if (heading.line == entry.sourceLine)
+                    {
+                        entry.text = heading.text;
+                        break;
+                    }
+                }
+            }
+            outline.push_back(std::move(entry));
+        }
+        outlineEntries_ = std::move(outline);
+        outlineDocumentIndex_ = activeIndex_;
+        outlineCurrentIndex_ = -2;
+        RefreshOutline();
+
         previewNeedsRefresh_ = false;
+    }
+
+    void App::RebuildOutlineFromSource()
+    {
+        outlineEntries_.clear();
+        outlineDocumentIndex_ = activeIndex_;
+        const TextDocument* document = ActiveDocument();
+        if (!document)
+        {
+            return;
+        }
+        for (const MarkdownHeading& heading : extractMarkdownHeadings(document->text))
+        {
+            OutlineEntry entry;
+            entry.level = heading.level;
+            entry.text = heading.text;
+            entry.sourceLine = heading.line;
+            entry.previewLine = -1;
+            outlineEntries_.push_back(std::move(entry));
+        }
+    }
+
+    bool App::IsOutlineCollapsed(int index) const
+    {
+        if (index < 0 || index >= static_cast<int>(outlineEntries_.size()))
+        {
+            return false;
+        }
+        const OutlineEntry& entry = outlineEntries_[static_cast<std::size_t>(index)];
+        return outlineCollapsed_.count(
+            std::to_wstring(entry.sourceLine) + L"|" + entry.text) > 0;
+    }
+
+    int App::ResolveVisibleOutlineEntry(int index) const
+    {
+        while (index >= 0 && index < static_cast<int>(outlineEntryVisible_.size())
+            && !outlineEntryVisible_[static_cast<std::size_t>(index)])
+        {
+            index = index < static_cast<int>(outlineParent_.size())
+                ? outlineParent_[static_cast<std::size_t>(index)] : -1;
+        }
+        return index >= 0 && index < static_cast<int>(outlineEntryVisible_.size())
+            ? index : -1;
+    }
+
+    float App::OutlineSidebarTargetWidth() const
+    {
+        float total = workspaceRow_ ? workspaceRow_->GetArrangedRect().width : 0.0f;
+        if (total <= 0.0f && workspace_)
+        {
+            total = workspace_->GetArrangedRect().width + 200.0f;
+        }
+        if (total <= 0.0f)
+        {
+            total = 1000.0f;
+        }
+        return std::max(160.0f, std::min(240.0f, total * 0.18f));
+    }
+
+    void App::RefreshOutline()
+    {
+        if (!outlineSidebar_ || !outlineList_)
+        {
+            return;
+        }
+
+        const bool previewVisible = previewCard_ && previewCard_->IsVisible();
+        if (outlineDocumentIndex_ != activeIndex_ || !previewVisible)
+        {
+            RebuildOutlineFromSource();
+        }
+        if (!outlineSidebarVisible_)
+        {
+            return;
+        }
+        outlineSidebar_->SetVisible(true);
+
+        // 标题树：父级为最近一个层级更小的标题，供缩进与折叠使用。
+        const std::size_t count = outlineEntries_.size();
+        outlineParent_.assign(count, -1);
+        outlineChildCount_.assign(count, 0);
+        std::vector<int> stack;
+        stack.reserve(8);
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            while (!stack.empty()
+                && outlineEntries_[static_cast<std::size_t>(stack.back())].level
+                    >= outlineEntries_[i].level)
+            {
+                stack.pop_back();
+            }
+            if (!stack.empty())
+            {
+                outlineParent_[i] = stack.back();
+                ++outlineChildCount_[static_cast<std::size_t>(stack.back())];
+            }
+            stack.push_back(static_cast<int>(i));
+        }
+
+        std::wstring signature;
+        for (const OutlineEntry& entry : outlineEntries_)
+        {
+            signature += std::to_wstring(entry.level);
+            signature += L'|';
+            signature += entry.text;
+            signature += L'|';
+            signature += std::to_wstring(entry.previewLine);
+            signature += L'|';
+            signature += std::to_wstring(entry.sourceLine);
+            signature += L'\n';
+        }
+        if (signature != outlineSignature_ || !outlineRowsValid_)
+        {
+            outlineSignature_ = std::move(signature);
+            outlinePinnedIndex_ = -1;
+            RebuildOutlineRows();
+        }
+        else
+        {
+            StyleOutlineButtons();
+        }
+        UpdateOutlineHighlight();
+    }
+
+    void App::RebuildOutlineRows()
+    {
+        if (!outlineList_)
+        {
+            return;
+        }
+        outlineList_->ClearChildren();
+        outlineButtons_.clear();
+        outlineExpanders_.clear();
+        outlineRowEntries_.clear();
+
+        const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
+        if (outlineEntries_.empty())
+        {
+            auto empty = std::make_shared<ZufyUI::Label>(L"当前文档没有标题");
+            empty->SetFont(MakeFont(11.5f, false, false, fonts::Role::UI));
+            empty->SetTextColor(theme.Get(ZufyUI::ThemeRole::TextSecondary));
+            empty->SetHeight(48.0f);
+            empty->SetAlignment(ZufyUI::Label::HAlign::Left, ZufyUI::Label::VAlign::Center);
+            outlineList_->AddChild(empty);
+            if (outlineCollapseAllButton_)
+            {
+                outlineCollapseAllButton_->SetVisible(false);
+            }
+            outlineRowsValid_ = true;
+            outlineCurrentIndex_ = -1;
+            return;
+        }
+
+        // 重新计算可见性：任一祖先折叠时该条目不渲染。
+        outlineEntryVisible_.assign(outlineEntries_.size(), true);
+        for (std::size_t i = 0; i < outlineEntries_.size(); ++i)
+        {
+            for (int p = outlineParent_[i]; p >= 0;
+                p = outlineParent_[static_cast<std::size_t>(p)])
+            {
+                if (IsOutlineCollapsed(p))
+                {
+                    outlineEntryVisible_[i] = false;
+                    break;
+                }
+            }
+        }
+
+        bool hasChildren = false;
+        bool allCollapsed = true;
+        for (std::size_t i = 0; i < outlineEntries_.size(); ++i)
+        {
+            if (outlineChildCount_[i] <= 0)
+            {
+                continue;
+            }
+            hasChildren = true;
+            if (!IsOutlineCollapsed(static_cast<int>(i)))
+            {
+                allCollapsed = false;
+            }
+        }
+
+        for (std::size_t i = 0; i < outlineEntries_.size(); ++i)
+        {
+            if (!outlineEntryVisible_[i])
+            {
+                continue;
+            }
+            const OutlineEntry& entry = outlineEntries_[i];
+            const float rowHeight = entry.level <= 2 ? 28.0f : 24.0f;
+
+            auto row = std::make_shared<ZufyUI::RowBox>();
+            row->SetSpacing(3.0f);
+            row->SetFillWidth(true);
+            row->SetHeight(rowHeight);
+
+            auto indent = std::make_shared<ZufyUI::Label>(L"");
+            indent->SetWidth(static_cast<float>(std::max(0, entry.level - 1)) * 10.0f);
+            indent->SetHeight(1.0f);
+            row->AddChild(indent);
+
+            std::shared_ptr<ZufyUI::Button> expander;
+            if (outlineChildCount_[i] > 0)
+            {
+                expander = std::make_shared<ZufyUI::Button>(
+                    IsOutlineCollapsed(static_cast<int>(i)) ? L"▸" : L"▾");
+                expander->SetAutoSizeToText(false);
+                expander->SetWidth(16.0f);
+                expander->SetHeight(rowHeight);
+                expander->SetCornerRadius(4.0f);
+                expander->SetPadding(0.0f);
+                expander->SetFont(MakeFont(10.0f, false, false, fonts::Role::UI));
+                const int index = static_cast<int>(i);
+                expander->Connect(expander->Clicked, [this, index]()
+                {
+                    ToggleOutlineExpanded(index);
+                });
+            }
+            else
+            {
+                auto spacer = std::make_shared<ZufyUI::Label>(L"");
+                spacer->SetWidth(16.0f);
+                spacer->SetHeight(1.0f);
+                row->AddChild(spacer);
+            }
+            if (expander)
+            {
+                row->AddChild(expander);
+            }
+
+            auto button = std::make_shared<ZufyUI::Button>(entry.text);
+            button->SetAutoSizeToText(false);
+            button->SetFillWidth(true);
+            button->SetHorizontalStretchWeight(1.0f);
+            button->SetHeight(rowHeight);
+            button->SetCornerRadius(6.0f);
+            button->SetPadding(6.0f);
+            button->SetTextAlignment(ZufyUI::Label::HAlign::Left);
+            button->SetFont(MakeFont(entry.level <= 2 ? 12.5f : 12.0f,
+                entry.level == 1, false, fonts::Role::UI));
+            button->SetToolTip(entry.text);
+            const int index = static_cast<int>(i);
+            button->Connect(button->Clicked, [this, index]()
+            {
+                OnOutlineHeadingClicked(index);
+            });
+            row->AddChild(button);
+
+            outlineList_->AddChild(row);
+            outlineRowEntries_.push_back(static_cast<int>(i));
+            outlineButtons_.push_back(std::move(button));
+            outlineExpanders_.push_back(std::move(expander));
+        }
+
+        if (outlineCollapseAllButton_)
+        {
+            outlineCollapseAllButton_->SetVisible(hasChildren);
+            outlineCollapseAllButton_->SetText(allCollapsed ? L"展开" : L"收起");
+        }
+        outlineRowsValid_ = true;
+        outlinePinnedIndex_ = -1;
+        outlineCurrentIndex_ = -2;
+        StyleOutlineButtons();
+    }
+
+    void App::ToggleOutlineExpanded(int index)
+    {
+        if (index < 0 || index >= static_cast<int>(outlineEntries_.size())
+            || index >= static_cast<int>(outlineChildCount_.size())
+            || outlineChildCount_[static_cast<std::size_t>(index)] <= 0)
+        {
+            return;
+        }
+        const OutlineEntry& entry = outlineEntries_[static_cast<std::size_t>(index)];
+        const std::wstring key = std::to_wstring(entry.sourceLine) + L"|" + entry.text;
+        if (outlineCollapsed_.erase(key) == 0)
+        {
+            outlineCollapsed_.insert(key);
+        }
+        RebuildOutlineRows();
+        UpdateOutlineHighlight();
+    }
+
+    void App::SetAllOutlineCollapsed(bool collapse)
+    {
+        for (std::size_t i = 0; i < outlineEntries_.size(); ++i)
+        {
+            if (i >= outlineChildCount_.size() || outlineChildCount_[i] <= 0)
+            {
+                continue;
+            }
+            const OutlineEntry& entry = outlineEntries_[i];
+            const std::wstring key = std::to_wstring(entry.sourceLine) + L"|" + entry.text;
+            if (collapse)
+            {
+                outlineCollapsed_.insert(key);
+            }
+            else
+            {
+                outlineCollapsed_.erase(key);
+            }
+        }
+        RebuildOutlineRows();
+        UpdateOutlineHighlight();
+    }
+
+    void App::StyleOutlineButtons()
+    {
+        const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
+        const ZufyUI::Color surface = theme.Get(ZufyUI::ThemeRole::Surface);
+        const ZufyUI::Color text = theme.Get(ZufyUI::ThemeRole::Text);
+        const ZufyUI::Color secondary = theme.Get(ZufyUI::ThemeRole::TextSecondary);
+        const ZufyUI::Color accent = theme.Get(ZufyUI::ThemeRole::Accent);
+        auto mix = [](const ZufyUI::Color& a, const ZufyUI::Color& b, float t)
+        {
+            return ZufyUI::Color(
+                a.r + (b.r - a.r) * t,
+                a.g + (b.g - a.g) * t,
+                a.b + (b.b - a.b) * t,
+                a.a + (b.a - a.a) * t);
+        };
+        const ZufyUI::Color transparent(0.0f, 0.0f, 0.0f, 0.0f);
+        const ZufyUI::Color hover = mix(surface, text, 0.10f);
+        const ZufyUI::Color pressed = mix(surface, text, 0.16f);
+
+        if (outlineTitle_)
+        {
+            outlineTitle_->SetTextColor(secondary);
+        }
+        for (const auto& headerButton : { outlineCollapseAllButton_, outlineCloseButton_ })
+        {
+            if (headerButton)
+            {
+                headerButton->SetColors(transparent, hover, pressed);
+                headerButton->SetTextColor(secondary);
+            }
+        }
+
+        for (std::size_t row = 0; row < outlineButtons_.size(); ++row)
+        {
+            const bool current = row < outlineRowEntries_.size()
+                && outlineRowEntries_[row] == outlineCurrentIndex_;
+            const ZufyUI::Color normal = current
+                ? ZufyUI::Color(accent.r, accent.g, accent.b, 0.14f) : transparent;
+            const ZufyUI::Color rowHover = current
+                ? ZufyUI::Color(accent.r, accent.g, accent.b, 0.22f) : hover;
+            const ZufyUI::Color rowPressed = current
+                ? ZufyUI::Color(accent.r, accent.g, accent.b, 0.30f) : pressed;
+            outlineButtons_[row]->SetColors(normal, rowHover, rowPressed);
+            outlineButtons_[row]->SetTextColor(current ? accent : secondary);
+
+            if (row < outlineExpanders_.size() && outlineExpanders_[row])
+            {
+                outlineExpanders_[row]->SetColors(transparent, hover, pressed);
+                outlineExpanders_[row]->SetTextColor(current ? accent : secondary);
+            }
+        }
+    }
+
+    void App::UpdateOutlineHighlight()
+    {
+        if (!outlineSidebar_ || !outlineSidebar_->IsVisible() || outlineEntries_.empty()
+            || outlineRowEntries_.empty())
+        {
+            return;
+        }
+        const bool previewVisible = previewCard_ && previewCard_->IsVisible() && previewEdit_;
+        // 点击的章节若已到文档末尾、无法滚动到顶部，保持点击项高亮直到用户再次滚动。
+        if (outlinePinnedIndex_ >= 0 && previewVisible)
+        {
+            if (std::abs(previewEdit_->GetScrollOffsetY() - outlinePinnedOffset_) < 0.5f)
+            {
+                const int pinned = ResolveVisibleOutlineEntry(outlinePinnedIndex_);
+                if (pinned != outlineCurrentIndex_)
+                {
+                    outlineCurrentIndex_ = pinned;
+                    StyleOutlineButtons();
+                }
+                return;
+            }
+            outlinePinnedIndex_ = -1;
+        }
+
+        int current = -1;
+        if (previewVisible)
+        {
+            const int topLine = previewEdit_->GetTopVisibleLineIndex();
+            for (std::size_t i = 0; i < outlineEntries_.size(); ++i)
+            {
+                if (outlineEntries_[i].previewLine >= 0 && outlineEntries_[i].previewLine <= topLine)
+                {
+                    current = static_cast<int>(i);
+                }
+                else if (outlineEntries_[i].previewLine > topLine)
+                {
+                    break;
+                }
+            }
+        }
+        else if (editor_)
+        {
+            const int topLine = editor_->GetTopVisibleLine();
+            for (std::size_t i = 0; i < outlineEntries_.size(); ++i)
+            {
+                if (outlineEntries_[i].sourceLine <= topLine)
+                {
+                    current = static_cast<int>(i);
+                }
+                else
+                {
+                    break;
+                }
+            }
+        }
+        current = ResolveVisibleOutlineEntry(current);
+        if (current == outlineCurrentIndex_)
+        {
+            return;
+        }
+        outlineCurrentIndex_ = current;
+        StyleOutlineButtons();
+    }
+
+    void App::OnOutlineHeadingClicked(int index)
+    {
+        if (index < 0 || index >= static_cast<int>(outlineEntries_.size()))
+        {
+            return;
+        }
+        const OutlineEntry& entry = outlineEntries_[static_cast<std::size_t>(index)];
+        if (editor_ && entry.sourceLine >= 0)
+        {
+            editor_->SetTopVisibleLine(entry.sourceLine);
+        }
+        if (previewEdit_ && previewCard_ && previewCard_->IsVisible() && entry.previewLine >= 0)
+        {
+            // 顶部精确对齐标题行：偏移早一像素都会被判定为上一个章节。
+            previewEdit_->SnapScrollOffsetY(
+                previewEdit_->GetLineTopOffsetY(entry.previewLine));
+            outlinePinnedIndex_ = index;
+            outlinePinnedOffset_ = previewEdit_->GetScrollOffsetY();
+        }
+        else
+        {
+            outlinePinnedIndex_ = -1;
+        }
+        splitScrollRatioValid_ = false;
+        UpdateOutlineHighlight();
+    }
+
+    void App::SetOutlineSidebarVisible(bool visible, bool animate)
+    {
+        outlineSidebarVisible_ = visible;
+        if (outlineSidebarMenuItem_)
+        {
+            outlineSidebarMenuItem_->checked = visible;
+        }
+        if (!outlineSidebar_)
+        {
+            return;
+        }
+        auto* sidebar = static_cast<OutlineSidebar*>(outlineSidebar_.get());
+        if (visible)
+        {
+            RefreshOutline();
+            const float target = OutlineSidebarTargetWidth();
+            if (animate)
+            {
+                if (!sidebar->IsVisible() || sidebar->GetWidth() <= 1.0f)
+                {
+                    sidebar->SetWidth(0.0f);
+                    sidebar->SetVisible(true);
+                    ApplySplitRatio();
+                }
+                sidebar->AnimateWidthTo(target, false);
+            }
+            else
+            {
+                sidebar->SetVisible(true);
+                sidebar->SetWidth(target);
+                ApplySplitRatio();
+            }
+        }
+        else if (animate && sidebar->IsVisible())
+        {
+            // 点击关闭后先快速收拢宽度，动画结束再真正隐藏。
+            sidebar->AnimateWidthTo(0.0f, true);
+        }
+        else
+        {
+            sidebar->SetWidth(0.0f);
+            sidebar->SetVisible(false);
+            ApplySplitRatio();
+        }
+    }
+
+    void App::UpdateEditorScrollBar()
+    {
+        if (!editorScroll_ || !editor_)
+        {
+            return;
+        }
+        const float dpi = window_.GetDpiScale() > 0.0f ? window_.GetDpiScale() : 96.0f;
+        const float lineHeight = editor_->GetLineHeightPx() * 96.0f / dpi;
+        if (lineHeight <= 0.0f)
+        {
+            editorScroll_->SetVisible(false);
+            return;
+        }
+        const float maxValue = static_cast<float>(editor_->GetMaxTopVisibleLine()) * lineHeight;
+        const float value = static_cast<float>(editor_->GetTopVisibleLine()) * lineHeight;
+        const bool show = maxValue > 1.0f;
+        if (editorScroll_->IsVisible() != show)
+        {
+            // 显隐会改变编辑器宽度（滚动条占据独立条带），必须触发布局。
+            editorScroll_->SetVisible(show);
+        }
+        if (!show)
+        {
+            lastEditorScrollValue_ = 0.0f;
+            return;
+        }
+        editorScroll_->SetRange(value, maxValue, editorScroll_->GetArrangedRect().height);
+        if (std::abs(lastEditorScrollValue_ - value) > 0.01f)
+        {
+            lastEditorScrollValue_ = value;
+            editorScroll_->RequestRepaint();
+        }
+    }
+
+    void App::ApplyScrollBarPalette()
+    {
+        const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
+        const ZufyUI::Color secondary = theme.Get(ZufyUI::ThemeRole::TextSecondary);
+        const ZufyUI::Color accent = theme.Get(ZufyUI::ThemeRole::Accent);
+        const ZufyUI::Color thumb(secondary.r, secondary.g, secondary.b,
+            theme.isDark ? 0.55f : 0.50f);
+        const ZufyUI::Color hover(accent.r, accent.g, accent.b, 0.85f);
+        const ZufyUI::Color track(0.0f, 0.0f, 0.0f, 0.0f);
+        if (editorScroll_)
+        {
+            editorScroll_->SetBarWidth(8.0f);
+            editorScroll_->SetColors(thumb.ToD2D(), hover.ToD2D(), track.ToD2D());
+        }
+        if (previewEdit_)
+        {
+            previewEdit_->SetScrollBarWidth(8.0f);
+            previewEdit_->SetScrollBarColors(thumb, hover, track);
+        }
     }
 
     void App::ToggleWrap()
@@ -5751,6 +6681,7 @@ namespace easypad
         {
             editor_->SetWrap(wrap_);
         }
+        themeSystem_.SetWordWrap(wrap_, true);
     }
 
     bool App::CanInsertMarkdownBlock() const

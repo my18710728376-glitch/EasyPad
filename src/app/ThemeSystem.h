@@ -29,6 +29,10 @@ namespace easypad
         void SetAccentOverride(uint32_t rgb, bool save);
         void ClearAccentOverride(bool save);
 
+        /** @brief 编辑器自动换行偏好（全局设置，随 settings.json 持久化）。 */
+        bool WordWrap() const { return wordWrap_; }
+        void SetWordWrap(bool on, bool save);
+
         /** @brief 应用强调色覆盖后的最终配置。 */
         ThemeConfig Resolved() const;
 
@@ -50,6 +54,7 @@ namespace easypad
         bool followSystem_ = false;
         bool hasAccent_ = false;
         uint32_t accent_ = 0;
+        bool wordWrap_ = false;
         std::filesystem::path userDir_;
         std::filesystem::path settingsPath_;
     };

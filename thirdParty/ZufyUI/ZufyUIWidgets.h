@@ -8005,6 +8005,39 @@ namespace ZufyUI {
             ClampScroll();
             RequestRepaint();
         }
+        /** @brief 指定行顶部相对内容原点的纵向偏移（DIP），越界返回 0。 */
+        float GetLineTopOffsetY(int line) {
+            EnsureMetrics();
+            if (line < 0 || line >= static_cast<int>(lineY_.size())) return 0.0f;
+            return lineY_[(size_t)line];
+        }
+        /** @brief 当前视口顶部对应的行下标（富文本与纯文本通用）。 */
+        int GetTopVisibleLineIndex() {
+            EnsureMetrics();
+            if (lineY_.size() < 2) return 0;
+            int line = static_cast<int>(std::upper_bound(
+                lineY_.begin(), lineY_.end(), scrollY_ + 0.5f) - lineY_.begin()) - 1;
+            return clamp(line, 0, static_cast<int>(lineY_.size()) - 2);
+        }
+        /** @brief 纵向 / 横向滚动条宽度（滚动条悬停扩张与圆角随宽度等比变化）。 */
+        void SetScrollBarWidth(float width) {
+            barW_ = max(4.0f, width);
+            if (vBar_) vBar_->SetBarWidth(barW_);
+            if (hBar_) hBar_->SetBarWidth(barW_);
+            InvalidateLayout();
+            RequestRepaint();
+        }
+        /** @brief 统一滚动条配色；track 全透明时只显示滑块。 */
+        void SetScrollBarColors(Color thumb, Color hoverThumb, Color track) {
+            if (vBar_) vBar_->SetColors(thumb.ToD2D(), hoverThumb.ToD2D(), track.ToD2D());
+            if (hBar_) hBar_->SetColors(thumb.ToD2D(), hoverThumb.ToD2D(), track.ToD2D());
+            RequestRepaint();
+        }
+        /** @brief 空闲缩小与悬停扩张行为，与 ScrollViewer / ScrollBar 保持一致。 */
+        void SetScrollBarAutoShrink(bool on) {
+            if (vBar_) vBar_->SetAutoShrink(on);
+            if (hBar_) hBar_->SetAutoShrink(on);
+        }
 
         // ---------- UIElement ----------
         float GetDefaultHorizontalStretchWeight() const override { return 1.0f; }

@@ -4,6 +4,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -136,6 +137,8 @@ namespace easypad
         void SetViewMode(int mode);
         void ApplyViewMode();
         void ApplySplitRatio();
+        /** @brief 大纲侧边栏可见时固定工作区宽度，避免编辑/预览显式宽度撑大整行把侧边栏挤出。 */
+        void SyncOutlineWorkspaceWidth();
         /** @brief 按预览卡片实际宽度更新内容两侧留白，使内容居中且不过宽。 */
         void UpdatePreviewMargins();
         /** @brief 当前是否处于「编辑 + 预览」分屏，可启用滚轮同步。 */
@@ -152,6 +155,44 @@ namespace easypad
         void OnPreviewTableDelete();
         /** @brief 预览表格右键菜单：有选中行列时提供删除入口。 */
         std::shared_ptr<ZufyUI::Menu> BuildPreviewTableMenu();
+
+        /** @brief 大纲中的一条标题：源码行与预览渲染行双坐标。 */
+        struct OutlineEntry
+        {
+            int level = 1;
+            std::wstring text;
+            int sourceLine = 0;
+            int previewLine = 0;
+        };
+
+        /** @brief 用当前文档标题重建大纲侧边栏；内容未变化时只刷新样式。 */
+        void RefreshOutline();
+        /** @brief 从文档源码提取标题（编辑模式下无预览行坐标时使用）。 */
+        void RebuildOutlineFromSource();
+        /** @brief 按折叠状态重建可见行（每个可见标题一行，含展开箭头）。 */
+        void RebuildOutlineRows();
+        /** @brief 统一刷新大纲按钮、展开箭头与标题栏按钮的配色。 */
+        void StyleOutlineButtons();
+        /** @brief 按滚动位置高亮当前章节（命中被折叠的祖先时高亮该祖先）。 */
+        void UpdateOutlineHighlight();
+        /** @brief 点击大纲条目：预览滚动到对应标题，必要时同步编辑区。 */
+        void OnOutlineHeadingClicked(int index);
+        /** @brief 显示 / 隐藏大纲侧边栏；animate=false 用于启动初始化。 */
+        void SetOutlineSidebarVisible(bool visible, bool animate = true);
+        /** @brief 切换单条大纲的展开 / 收起状态。 */
+        void ToggleOutlineExpanded(int index);
+        /** @brief 一键展开或收起所有含子级的章节。 */
+        void SetAllOutlineCollapsed(bool collapse);
+        /** @brief 当前文档的标题是否处于折叠状态。 */
+        bool IsOutlineCollapsed(int index) const;
+        /** @brief 折叠条目时向上找到最近可见祖先。 */
+        int ResolveVisibleOutlineEntry(int index) const;
+        /** @brief 响应式侧边栏宽度：随可用宽度在 160~240 DIP 之间调整。 */
+        float OutlineSidebarTargetWidth() const;
+        /** @brief 按编辑区当前位置同步自定义纵向滚动条的范围与滑块。 */
+        void UpdateEditorScrollBar();
+        /** @brief 编辑器与预览滚动条使用同一套主题色（宽度/圆角/交互一致）。 */
+        void ApplyScrollBarPalette();
         /** @brief 屏幕坐标是否落在指定面板内（坐标换算为窗口 DIP）。 */
         bool IsPointInPane(const std::shared_ptr<ZufyUI::UIElement>& pane,
             POINT screenPoint) const;
@@ -262,6 +303,38 @@ namespace easypad
         int splitSyncEditorTopLine_ = 0;
         float splitSyncPreviewOffset_ = 0.0f;
         std::shared_ptr<ZufyUI::TextEdit> previewEdit_;
+        /** @brief 编辑器自定义纵向滚动条：与预览使用同一 ScrollBar 实现与主题色。 */
+        std::shared_ptr<ZufyUI::ScrollBar> editorScroll_;
+        /** @brief 大纲侧边栏：与编辑区同高的右侧栏，宽度随窗口响应式调整。 */
+        std::shared_ptr<ZufyUI::RowBox> workspaceRow_;
+        std::shared_ptr<ZufyUI::Card> outlineSidebar_;
+        std::shared_ptr<ZufyUI::ScrollViewer> outlineScroll_;
+        std::shared_ptr<ZufyUI::ColumnBox> outlineList_;
+        std::shared_ptr<ZufyUI::Label> outlineTitle_;
+        std::shared_ptr<ZufyUI::Button> outlineCollapseAllButton_;
+        std::shared_ptr<ZufyUI::Button> outlineCloseButton_;
+        /** @brief 视图菜单中的「显示大纲侧边栏」勾选项，关闭按钮隐藏时同步回写。 */
+        std::shared_ptr<ZufyUI::MenuItem> outlineSidebarMenuItem_;
+        bool outlineSidebarVisible_ = true;
+        std::vector<std::shared_ptr<ZufyUI::Button>> outlineButtons_;
+        std::vector<std::shared_ptr<ZufyUI::Button>> outlineExpanders_;
+        std::vector<int> outlineRowEntries_;
+        std::vector<int> outlineParent_;
+        std::vector<int> outlineChildCount_;
+        std::vector<bool> outlineEntryVisible_;
+        std::set<std::wstring> outlineCollapsed_;
+        std::vector<OutlineEntry> outlineEntries_;
+        bool outlineRowsValid_ = false;
+        int outlineCurrentIndex_ = -1;
+        /** @brief 点击大纲后的固定高亮：章节无法滚动到顶部时仍以点击项为准。 */
+        int outlinePinnedIndex_ = -1;
+        float outlinePinnedOffset_ = 0.0f;
+        /** @brief 大纲数据所属文档下标；切换文档后旧大纲不再显示。 */
+        int outlineDocumentIndex_ = -1;
+        /** @brief 上一次大纲内容签名；相同则只更新高亮，不重建按钮。 */
+        std::wstring outlineSignature_;
+        /** @brief 上一次编辑器滚动条数值，用于仅在位置变化时请求重绘。 */
+        float lastEditorScrollValue_ = -1.0f;
         /** @brief 最近一次预览构建的表格（源范围与单元格），供追加按钮回写源码。 */
         std::vector<PreviewTableGrid> previewTables_;
         std::shared_ptr<ZufyUI::Card> problemsCard_;

@@ -328,8 +328,45 @@ TEST_CASE("Markdown 预览：标题、任务、代码与内联样式", "[markdow
     REQUIRE(codeFound);
 }
 
-TEST_CASE("Markdown 预览：表格与分隔线", "[markdown]")
+TEST_CASE("Markdown 大纲：标题层级、行号与代码块过滤", "[markdown]")
 {
+    using namespace easypad;
+
+    const std::string markdown =
+        "# 一级\n"
+        "正文\n"
+        "## 二级 ##\n"
+        "```md\n"
+        "### 代码块内不是标题\n"
+        "```\n"
+        "   ### 三级\n"
+        "####### 七级不是标题\n"
+        "####无空格不是标题\n"
+        "###### 六级\n";
+
+    const std::vector<MarkdownHeading> headings = extractMarkdownHeadings(markdown);
+    REQUIRE(headings.size() == 4);
+
+    REQUIRE(headings[0].level == 1);
+    REQUIRE(headings[0].text == L"一级");
+    REQUIRE(headings[0].line == 0);
+
+    REQUIRE(headings[1].level == 2);
+    REQUIRE(headings[1].text == L"二级");
+    REQUIRE(headings[1].line == 2);
+
+    REQUIRE(headings[2].level == 3);
+    REQUIRE(headings[2].text == L"三级");
+    REQUIRE(headings[2].line == 6);
+
+    REQUIRE(headings[3].level == 6);
+    REQUIRE(headings[3].text == L"六级");
+    REQUIRE(headings[3].line == 9);
+
+    REQUIRE(extractMarkdownHeadings("普通文本\n没有标题\n").empty());
+}
+
+TEST_CASE("Markdown 预览：表格与分隔线", "[markdown]"){
     using namespace easypad;
 
     const std::string markdown =
@@ -1459,6 +1496,55 @@ TEST_CASE("主题：forest 为默认且切换可持久化", "[theme]")
     restored.Load();
     CHECK(restored.ActiveId() == kDefaultThemeId);
     CHECK(restored.Active().accent == 0x287A3Du);
+
+    std::filesystem::remove_all(tempRoot, ignored);
+}
+
+TEST_CASE("设置持久化：自动换行保存、重载与损坏回退", "[settings]")
+{
+    using namespace easypad;
+
+    ScopedEnvironmentVariable appData(L"APPDATA");
+    const std::filesystem::path tempRoot =
+        std::filesystem::temp_directory_path() / "easypad-settings-test";
+    std::error_code ignored;
+    std::filesystem::remove_all(tempRoot, ignored);
+    std::filesystem::create_directories(tempRoot, ignored);
+    _wputenv_s(L"APPDATA", tempRoot.wstring().c_str());
+
+    {
+        ThemeSystem system;
+        system.Load();
+        CHECK_FALSE(system.WordWrap());
+        REQUIRE(system.SetActiveId("nord", true));
+        system.SetWordWrap(true, true);
+    }
+    {
+        // 重启后：自动换行与主题选择都应恢复，且互不影响。
+        ThemeSystem reloaded;
+        reloaded.Load();
+        CHECK(reloaded.WordWrap());
+        CHECK(reloaded.ActiveId() == "nord");
+        reloaded.SetWordWrap(false, true);
+    }
+    {
+        ThemeSystem reloaded;
+        reloaded.Load();
+        CHECK_FALSE(reloaded.WordWrap());
+    }
+
+    // 配置损坏时回退默认值，不抛异常、不阻止启动。
+    {
+        std::ofstream stream(tempRoot / L"EasyPad" / L"settings.json",
+            std::ios::binary | std::ios::trunc);
+        stream << "{ corrupted";
+    }
+    {
+        ThemeSystem corrupted;
+        corrupted.Load();
+        CHECK_FALSE(corrupted.WordWrap());
+        CHECK(corrupted.ActiveId() == kDefaultThemeId);
+    }
 
     std::filesystem::remove_all(tempRoot, ignored);
 }

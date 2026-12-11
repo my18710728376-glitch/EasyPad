@@ -117,6 +117,7 @@ namespace easypad
         followSystem_ = false;
         hasAccent_ = false;
         accent_ = 0;
+        wordWrap_ = false;
 
         std::error_code error;
         if (!std::filesystem::exists(settingsPath_, error))
@@ -140,6 +141,10 @@ namespace easypad
                 accent_ = ParseThemeColor(root["accent"].get<std::string>(), 0);
                 hasAccent_ = accent_ != 0;
             }
+            if (root.contains("wordWrap") && root["wordWrap"].is_boolean())
+            {
+                wordWrap_ = root["wordWrap"].get<bool>();
+            }
         }
         catch (const std::exception&)
         {
@@ -149,14 +154,49 @@ namespace easypad
 
     void ThemeSystem::SaveSettings() const
     {
-        std::error_code error;
-        std::filesystem::create_directories(userDir_, error);
-        nlohmann::ordered_json root;
-        root["theme"] = activeId_;
-        root["followSystem"] = followSystem_;
-        root["accent"] = hasAccent_ ? FormatThemeColor(accent_) : "";
-        std::ofstream stream(settingsPath_, std::ios::binary | std::ios::trunc);
-        stream << root.dump(2);
+        try
+        {
+            std::error_code error;
+            std::filesystem::create_directories(userDir_, error);
+            nlohmann::ordered_json root;
+            root["theme"] = activeId_;
+            root["followSystem"] = followSystem_;
+            root["accent"] = hasAccent_ ? FormatThemeColor(accent_) : "";
+            root["wordWrap"] = wordWrap_;
+
+            // 先写临时文件再整体替换：写入失败或进程中断时不会截断已有配置。
+            const std::string content = root.dump(2);
+            const std::filesystem::path tempPath = settingsPath_.wstring() + L".tmp";
+            {
+                std::ofstream stream(tempPath, std::ios::binary | std::ios::trunc);
+                if (!stream)
+                {
+                    return;
+                }
+                stream.write(content.data(), static_cast<std::streamsize>(content.size()));
+                stream.flush();
+                if (!stream.good())
+                {
+                    stream.close();
+                    std::filesystem::remove(tempPath, error);
+                    return;
+                }
+            }
+
+            std::filesystem::rename(tempPath, settingsPath_, error);
+            if (error)
+            {
+                // 某些文件系统不支持覆盖式重命名，退回复制并清理临时文件。
+                std::error_code copyError;
+                std::filesystem::copy_file(tempPath, settingsPath_,
+                    std::filesystem::copy_options::overwrite_existing, copyError);
+                std::filesystem::remove(tempPath, error);
+            }
+        }
+        catch (const std::exception&)
+        {
+            // 磁盘不可写或序列化异常时保留上一次成功写入的配置，避免设置丢失。
+        }
     }
 
     int ThemeSystem::IndexOf(const std::string& id) const
@@ -219,6 +259,15 @@ namespace easypad
     {
         hasAccent_ = false;
         accent_ = 0;
+        if (save)
+        {
+            SaveSettings();
+        }
+    }
+
+    void ThemeSystem::SetWordWrap(bool on, bool save)
+    {
+        wordWrap_ = on;
         if (save)
         {
             SaveSettings();

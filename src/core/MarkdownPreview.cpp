@@ -2105,4 +2105,111 @@ namespace easypad
         PreviewBuilder builder;
         return builder.build(utf8Markdown);
     }
+
+    std::vector<MarkdownHeading> extractMarkdownHeadings(const std::string& utf8Markdown)
+    {
+        std::vector<MarkdownHeading> headings;
+        bool inFence = false;
+        char fenceChar = 0;
+        int lineIndex = 0;
+        std::size_t lineStart = 0;
+
+        while (lineStart <= utf8Markdown.size())
+        {
+            std::size_t lineEnd = utf8Markdown.find('\n', lineStart);
+            if (lineEnd == std::string::npos)
+            {
+                lineEnd = utf8Markdown.size();
+            }
+            std::string_view line(utf8Markdown.data() + lineStart, lineEnd - lineStart);
+            if (!line.empty() && line.back() == '\r')
+            {
+                line.remove_suffix(1);
+            }
+
+            std::size_t cursor = 0;
+            int indent = 0;
+            while (cursor < line.size() && line[cursor] == ' ' && indent < 4)
+            {
+                ++cursor;
+                ++indent;
+            }
+
+            // 围栏代码块：行首最多 3 个空格后连续 3 个相同反引号或波浪线
+            if (indent < 4 && cursor + 2 < line.size()
+                && (line[cursor] == '`' || line[cursor] == '~')
+                && line[cursor + 1] == line[cursor] && line[cursor + 2] == line[cursor])
+            {
+                if (!inFence)
+                {
+                    inFence = true;
+                    fenceChar = line[cursor];
+                }
+                else if (line[cursor] == fenceChar)
+                {
+                    inFence = false;
+                }
+                ++lineIndex;
+                lineStart = lineEnd + 1;
+                continue;
+            }
+
+            // ATX 标题：# 到 ######，且 # 后必须是空白
+            if (!inFence && indent < 4)
+            {
+                int level = 0;
+                while (cursor + level < line.size() && line[cursor + level] == '#' && level < 7)
+                {
+                    ++level;
+                }
+                if (level >= 1 && level <= 6 && cursor + level < line.size()
+                    && (line[cursor + level] == ' ' || line[cursor + level] == '\t'))
+                {
+                    std::size_t textStart = cursor + level;
+                    while (textStart < line.size()
+                        && (line[textStart] == ' ' || line[textStart] == '\t'))
+                    {
+                        ++textStart;
+                    }
+                    std::size_t textEnd = line.size();
+                    while (textEnd > textStart
+                        && (line[textEnd - 1] == ' ' || line[textEnd - 1] == '\t'))
+                    {
+                        --textEnd;
+                    }
+                    // 去掉收尾的 #（CommonMark 要求 # 前有空白）
+                    std::size_t hashEnd = textEnd;
+                    while (hashEnd > textStart && line[hashEnd - 1] == '#')
+                    {
+                        --hashEnd;
+                    }
+                    if (hashEnd < textEnd
+                        && (hashEnd == textStart || line[hashEnd - 1] == ' '
+                            || line[hashEnd - 1] == '\t'))
+                    {
+                        textEnd = hashEnd;
+                        while (textEnd > textStart
+                            && (line[textEnd - 1] == ' ' || line[textEnd - 1] == '\t'))
+                        {
+                            --textEnd;
+                        }
+                    }
+                    if (textEnd > textStart)
+                    {
+                        MarkdownHeading heading;
+                        heading.level = level;
+                        heading.text = text::utf8ToWide(std::string(line.substr(
+                            textStart, textEnd - textStart)));
+                        heading.line = lineIndex;
+                        headings.push_back(std::move(heading));
+                    }
+                }
+            }
+
+            ++lineIndex;
+            lineStart = lineEnd + 1;
+        }
+
+        return headings;
+    }
 }

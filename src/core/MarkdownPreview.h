@@ -118,6 +118,20 @@ namespace easypad
         std::vector<PreviewTableGrid> tables;
     };
 
+    /** @brief 文档大纲中的一条标题。 */
+    struct MarkdownHeading
+    {
+        int level = 1;          /**< 标题层级 1..6。 */
+        std::wstring text;      /**< 去掉 # 前缀与收尾 # 后的标题文本。 */
+        int line = 0;           /**< 标题在源码中的 0 基行号。 */
+    };
+
+    /**
+     * @brief 扫描 Markdown 源码，按出现顺序提取 ATX 标题（# ~ ######）。
+     * @details 忽略围栏代码块内的伪标题；不解析 Setext 标题与 HTML。
+     */
+    std::vector<MarkdownHeading> extractMarkdownHeadings(const std::string& utf8Markdown);
+
     /**
      * @brief 使用 md4c 把 Markdown 解析为带样式的预览行。
      * @param utf8Markdown UTF-8 编码的 Markdown 文本。

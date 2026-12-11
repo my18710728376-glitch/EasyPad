@@ -30,6 +30,8 @@ namespace easypad
             std::function<void()> onContentTimer;
             std::function<void()> onValidationTimer;
             std::function<bool(int key, int modifiers)> onShortcut;
+            /** @brief 纵向滚动位置变化（滚轮、拖动滚动条、键盘翻页）。 */
+            std::function<void()> onScroll;
             /** @brief 滚轮消息（delta 为带符号的滚轮增量，point 为屏幕坐标）；返回 true 表示已处理。 */
             std::function<bool(int delta, POINT screenPoint)> onWheel;
         };
@@ -131,6 +133,8 @@ namespace easypad
         int GetMaxTopVisibleLine() const;
         /** @brief 立即把指定行设为顶部可见行。 */
         void SetTopVisibleLine(int line);
+        /** @brief 单行高度（物理像素），用于自定义滚动条的像素/行换算。 */
+        float GetLineHeightPx() const;
         /** @brief 系统滚轮每格滚动的行数；返回 0 表示系统禁用了滚轮滚动。 */
         int GetWheelStepLines() const;
 
