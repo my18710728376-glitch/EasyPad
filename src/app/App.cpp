@@ -39,6 +39,20 @@ namespace easypad
     {
         const wchar_t* kAppTitle = L"EasyPad";
         constexpr int kAppIconResourceId = 101;
+        /** @brief 工具栏快捷图标与大纲按钮共用的悬停参数：延迟触发 + 缓动过渡。 */
+        constexpr float kHoverDelaySeconds = 0.12f;
+        constexpr float kHoverTransitionSeconds = 0.24f;
+
+        /** @brief 统一悬浮交互：鼠标停留 120ms 后才高亮，并用 240ms 缓动渐变。 */
+        void ApplyHoverTiming(const std::shared_ptr<ZufyUI::Button>& button)
+        {
+            if (!button)
+            {
+                return;
+            }
+            button->SetHoverDelay(kHoverDelaySeconds);
+            button->SetHoverAnimationSpeed(1.0f / kHoverTransitionSeconds);
+        }
         /** @brief 模态对话框关闭后把焦点交还编辑器。 */
         constexpr UINT kFocusEditorMessage = WM_APP + 101;
         /** @brief 标签切换请求：在当前输入事件派发结束后统一处理。 */
@@ -2296,6 +2310,7 @@ namespace easypad
             button->SetVerticalStretchWeight(0.0f);
             button->SetHorizontalStretchWeight(0.0f);
             button->SetAutoSizeToText(false);
+            ApplyHoverTiming(button);
             button->Connect(button->Clicked, [action = std::move(action)]() { action(); });
             toolbar_->AddChild(button);
             return button;
@@ -2322,6 +2337,7 @@ namespace easypad
             button->SetVerticalStretchWeight(0.0f);
             button->SetHorizontalStretchWeight(0.0f);
             button->SetAutoSizeToText(false);
+            ApplyHoverTiming(button);
             button->Connect(button->Clicked, [action = std::move(action)]() { action(); });
             toolbar_->AddChild(button);
             return button;
@@ -2617,6 +2633,7 @@ namespace easypad
         outlineCollapseAllButton_->SetCornerRadius(6.0f);
         outlineCollapseAllButton_->SetPadding(0.0f);
         outlineCollapseAllButton_->SetFont(MakeFont(11.0f, false, false, fonts::Role::UI));
+        ApplyHoverTiming(outlineCollapseAllButton_);
         outlineCollapseAllButton_->Connect(outlineCollapseAllButton_->Clicked, [this]()
         {
             bool anyExpanded = false;
@@ -2639,6 +2656,7 @@ namespace easypad
         outlineCloseButton_->SetCornerRadius(6.0f);
         outlineCloseButton_->SetPadding(0.0f);
         outlineCloseButton_->SetFont(MakeFont(14.0f, false, false, fonts::Role::UI));
+        ApplyHoverTiming(outlineCloseButton_);
         outlineCloseButton_->Connect(outlineCloseButton_->Clicked, [this]()
         {
             SetOutlineSidebarVisible(false);
@@ -6335,6 +6353,7 @@ namespace easypad
                 expander->SetCornerRadius(4.0f);
                 expander->SetPadding(0.0f);
                 expander->SetFont(MakeFont(10.0f, false, false, fonts::Role::UI));
+                ApplyHoverTiming(expander);
                 const int index = static_cast<int>(i);
                 expander->Connect(expander->Clicked, [this, index]()
                 {
@@ -6364,6 +6383,7 @@ namespace easypad
             button->SetFont(MakeFont(entry.level <= 2 ? 12.5f : 12.0f,
                 entry.level == 1, false, fonts::Role::UI));
             button->SetToolTip(entry.text);
+            ApplyHoverTiming(button);
             const int index = static_cast<int>(i);
             button->Connect(button->Clicked, [this, index]()
             {

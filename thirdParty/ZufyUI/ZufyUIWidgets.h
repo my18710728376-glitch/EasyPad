@@ -1045,6 +1045,12 @@ namespace ZufyUI {
             hoverDuration_ = (speed > 0.0f) ? (1.0f / speed) : AnimationDefaults::Hover;
             hover_.SetDuration(hoverDuration_);
         }
+        /** @brief 鼠标停留多久后才触发悬停高亮；0 表示立即触发（默认）。 */
+        void SetHoverDelay(float seconds) {
+            hoverDelay_ = max(0.0f, seconds);
+            if (hoverDelay_ <= 0.0f) hoverPending_ = false;
+        }
+        float GetHoverDelay() const { return hoverDelay_; }
         void SetCheckable(bool checkable) { checkable_ = checkable; if (!checkable) checked_ = false; RequestRepaint(); }
         bool IsCheckable() const { return checkable_; }
         void SetChecked(bool checked) { if (checkable_ && checked_ != checked) { checked_ = checked; Toggled(checked_); RequestRepaint(); } }
@@ -1148,6 +1154,18 @@ namespace ZufyUI {
         }
 
         void UpdateAnimation(float deltaTime) override {
+            if (hoverPending_) {
+                if (!visible_ || !IsEffectivelyEnabled()) {
+                    hoverPending_ = false;   // 等待期间被隐藏/禁用：取消，避免残留高亮
+                } else {
+                    hoverDelayElapsed_ += deltaTime;
+                    if (hoverDelayElapsed_ >= hoverDelay_) {
+                        hoverPending_ = false;
+                        hover_.To(1.0f, hoverDuration_, Easing::EaseOut);
+                        RequestRepaint();
+                    }
+                }
+            }
             UIElement::UpdateAnimation(deltaTime);   // ?? hover ???????? RequestRepaint
             if (content_) content_->UpdateAnimation(deltaTime);
             else if (label_) label_->UpdateAnimation(deltaTime);
@@ -1159,16 +1177,25 @@ namespace ZufyUI {
 
         bool HasActiveAnimation() const override {
             bool childAnim = content_ ? content_->HasActiveAnimation() : (label_ ? label_->HasActiveAnimation() : false);
-            return UIElement::HasActiveAnimation() || childAnim;
+            return hoverPending_ || UIElement::HasActiveAnimation() || childAnim;
         }
 
         void OnMouseEnter() override {
             if (!IsEffectivelyEnabled()) return;
-            hovered_ = true; hover_.To(1.0f, hoverDuration_, Easing::EaseOut);
+            hovered_ = true;
+            if (hoverDelay_ > 0.0f) {
+                // 悬停意图：停留满 hoverDelay_ 才启动高亮，快速划过不触发。
+                hoverPending_ = true;
+                hoverDelayElapsed_ = 0.0f;
+                RequestRepaint();
+            } else {
+                hover_.To(1.0f, hoverDuration_, Easing::EaseOut);
+            }
             RequestRepaint(); MouseEnter.Fire();
         }
         void OnMouseLeave() override {
             hovered_ = false; isPressed_ = false; dropPressed_ = false;
+            hoverPending_ = false;
             hover_.To(0.0f, hoverDuration_, Easing::EaseOut);
             RequestRepaint(); MouseLeave.Fire();
         }
@@ -1189,7 +1216,7 @@ namespace ZufyUI {
                 DragDataBuilder b; dragSource_(b);
                 Window* w = GetWindow();
                 if (w) w->BeginDrag(b, dragAllowed_);
-                isPressed_ = false; hovered_ = false; dragArm_ = false; RequestRepaint();   // 拖完重置按下/悬停
+                isPressed_ = false; hovered_ = false; hoverPending_ = false; dragArm_ = false; RequestRepaint();   // 拖完重置按下/悬停
             }
         }
         void OnMouseUp(float x, float y) override {
@@ -1290,6 +1317,9 @@ namespace ZufyUI {
         bool hovered_, isPressed_;
         FloatAnimation hover_;
         float hoverDuration_ = 0.1f;
+        float hoverDelay_ = 0.0f;        // 悬停触发延迟（秒），0 = 立即
+        bool hoverPending_ = false;
+        float hoverDelayElapsed_ = 0.0f;
         Color normalColor_, hoverColor_, pressedColor_, textColor_;
         float cornerRadius_;
         std::shared_ptr<Label> label_;

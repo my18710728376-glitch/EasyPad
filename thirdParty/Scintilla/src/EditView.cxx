@@ -78,6 +78,10 @@ PrintParameters::PrintParameters() noexcept {
 
 namespace {
 
+// 空格显示宽度倍率：指令类纯文本中空格是高频误读点，统一按 3 倍宽度渲染。
+// 只放大空白字符的布局宽度与绘制占位，不改动文本内容、复制结果与其它字符度量。
+constexpr XYPOSITION spaceWidthMultiplier = 3.0f;
+
 int WidthStyledText(Surface *surface, const ViewStyle &vs, int styleOffset,
 	const char *text, const unsigned char *styles, size_t len) {
 	int width = 0;
@@ -532,6 +536,20 @@ void EditView::LayoutLine(const EditModel &model, Surface *surface, const ViewSt
 			for (int i = 0; i < ts.length; i++) {
 				xPosition = ll->positions[iByte] + xBeginSegment;
 				ll->positions[iByte++] = xPosition;
+			}
+		}
+
+		// 空格加宽：positions 之后的折行、光标、选区、点击定位都基于它，因此几何与视觉一致。
+		// 逐字节处理安全：UTF-8 多字节续字节不会等于 0x20。
+		if (spaceWidthMultiplier != 1.0f) {
+			XYPOSITION shift = 0.0;
+			for (int pos = 0; pos < numCharsInLine; pos++) {
+				const XYPOSITION rawStart = ll->positions[pos] - shift;	// positions[pos] 已是加宽后的值
+				const XYPOSITION rawEnd = ll->positions[pos + 1];	// 尚未处理的原始值
+				if (ll->chars[pos] == ' ') {
+					shift += (spaceWidthMultiplier - 1.0f) * (rawEnd - rawStart);
+				}
+				ll->positions[pos + 1] += shift;
 			}
 		}
 
@@ -2243,7 +2261,35 @@ void EditView::DrawForeground(Surface *surface, const EditModel &model, const Vi
 				// Normal text display
 				if (vsDraw.styles[styleMain].visible) {
 					const std::string_view text(&ll->chars[ts.start], i - ts.start + 1);
-					if (phasesDraw != PhasesDraw::One) {
+					if (spaceWidthMultiplier != 1.0f && text.find(' ') != std::string_view::npos) {
+						// 空格已按倍率加宽：按空格切分逐段绘制，字形才会落在加宽后的 positions 上，
+						// 否则空格之后的文字会整体前移、与光标和选区错位。
+						Sci::Position runStart = ts.start;
+						while (runStart <= i) {
+							while (runStart <= i && ll->chars[runStart] == ' ') {
+								runStart++;
+							}
+							Sci::Position runEnd = runStart;
+							while (runEnd <= i && ll->chars[runEnd] != ' ') {
+								runEnd++;
+							}
+							if (runEnd > runStart) {
+								const Interval runHorizontal = ll->Span(runStart, runEnd).Offset(horizontalOffset);
+								if (rcLine.Intersects(runHorizontal)) {
+									const PRectangle rcRun = rcLine.WithHorizontalBounds(runHorizontal);
+									const std::string_view runText(&ll->chars[runStart], runEnd - runStart);
+									if (phasesDraw != PhasesDraw::One) {
+										surface->DrawTextTransparent(rcRun, textFont,
+											ybase, runText, textFore);
+									} else {
+										surface->DrawTextNoClip(rcRun, textFont,
+											ybase, runText, textFore, textBack);
+									}
+								}
+							}
+							runStart = runEnd;
+						}
+					} else if (phasesDraw != PhasesDraw::One) {
 						surface->DrawTextTransparent(rcSegment, textFont,
 							ybase, text, textFore);
 					} else {

@@ -4,7 +4,7 @@
 
 界面使用 Direct2D / DirectComposition 绘制，编辑核心由 Scintilla 5 + Lexilla 提供；核心业务逻辑与 UI 解耦为独立的 `easypad_core` 静态库，可单独构建和测试。
 
-当前版本：**1.3.0**
+当前版本：**1.3.1**
 
 ---
 
@@ -280,7 +280,8 @@ ctest --test-dir build/msvc --output-on-failure
 - 主题同步作用于窗口、菜单、工具栏、标签、编辑器语法配色、预览区与状态栏；主题预览中心支持纵向滚动，并可切换「跟随系统明暗模式」、选择自定义强调色、导入 / 导出主题 JSON，取消时恢复原主题与强调色。
 - 浅色主题保留云母（Mica）窗口背景；其余主题使用与配色一致的纯色窗口底色，避免壁纸颜色干扰深色界面。
 - 标题栏右侧「编辑 / 预览」胶囊状态组件，带平滑滑块与颜色过渡动画。
-- 空格与 Tab 可视化：空格显示为点，Tab 显示为箭头。
+- 空格与 Tab 可视化：空格显示为点，Tab 显示为箭头；空格字符显示宽度为默认的 3 倍，连续空格更易辨认。
+- 工具栏快捷图标与大纲按钮的悬停高亮延迟 120ms 触发，并以 240ms 缓动渐变，快速划过不会闪烁。
 - 选中区域使用不透明高对比背景，所有主题下边界清晰、文字可读。
 - 工具栏文件组新增「新建 Markdown 文档」快捷图标，紧邻「新建文本」；采用独立的折角文档 + M 字形图标，悬停显示功能提示，点击即时创建空白 md 文档，并带 300ms 防抖避免连点重复创建。
 - 工具栏提供「文档对比」快捷图标：并排双文档面板矢量图形，悬停提示与可访问名称为「文档对比（Ctrl+Shift+D）」，点击直接打开对比窗口。
@@ -615,6 +616,8 @@ const std::size_t words = easypad::text::countWords(text);
 | 新建文件换行 | CRLF | `App::NewDocument` |
 | 默认主题 | Forest | `easypad::kDefaultThemeId`（`src/app/BuiltinThemes.h`） |
 | 默认空白字符显示 | 关闭 | `App::showWhitespace_` |
+| 空格显示宽度 | 默认宽度的 3 倍 | `thirdParty/Scintilla/src/EditView.cxx`（`spaceWidthMultiplier`） |
+| 按钮悬停延迟 / 过渡 | 120ms / 240ms | `App::ApplyHoverTiming` |
 
 ### 5.3 构建配置
 
@@ -761,7 +764,7 @@ chore: 更新第三方依赖版本
 - 输入参数优先 `const&`；不修改状态的成员函数加 `const`。
 - 不使用 `using namespace std;`。
 - 核心逻辑不要依赖窗口系统；UI 相关代码放在 `src/app`。
-- 修改第三方库应尽量避免；如必须修改，需在 PR 中说明原因并记录上游版本。
+- 修改第三方库应尽量避免；如必须修改，需在 PR 中说明原因并记录上游版本。当前 Scintilla 仅有空格宽度补丁（`EditView.cxx`），升级上游版本时需重新应用。
 - 新增用户可见功能时同步更新 `CHANGELOG.md`。
 
 ### 7.5 测试与验收
