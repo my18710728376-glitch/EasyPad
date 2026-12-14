@@ -27,6 +27,26 @@
 
 namespace
 {
+    double RelativeLuminance(uint32_t rgb)
+    {
+        const auto linear = [](uint32_t channel)
+        {
+            const double value = channel / 255.0;
+            return value <= 0.04045 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4);
+        };
+        const double red = linear((rgb >> 16) & 0xFF);
+        const double green = linear((rgb >> 8) & 0xFF);
+        const double blue = linear(rgb & 0xFF);
+        return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+    }
+
+    double ContrastRatio(uint32_t first, uint32_t second)
+    {
+        const double a = RelativeLuminance(first);
+        const double b = RelativeLuminance(second);
+        return (std::max(a, b) + 0.05) / (std::min(a, b) + 0.05);
+    }
+
     bool hasRunWith(const easypad::PreviewLine& line, const std::wstring& text,
         bool (easypad::PreviewInlineStyle::*flag) = nullptr)
     {
@@ -1468,6 +1488,31 @@ TEST_CASE("主题：forest 为默认且切换可持久化", "[theme]")
     CHECK(forest.editorText == 0x303831u);
     CHECK(forest.syntax.keyword == 0x287A3Du);
     CHECK(forest.syntax.code == 0x4A6352u);
+    CHECK(forest.softSage == 0xDCE7DFu);
+    CHECK(forest.softBlue == 0xDCE6ECu);
+    CHECK(forest.softRose == 0xEBDDDDu);
+    CHECK(forest.softSand == 0xEAE3D4u);
+
+    ThemeConfig softRoundTrip;
+    std::string softRoundTripError;
+    REQUIRE(ParseThemeConfig(SerializeThemeConfig(forest), softRoundTrip, softRoundTripError));
+    CHECK(softRoundTrip.softSageTextOnLight == 0x41594Bu);
+    CHECK(softRoundTrip.softSageTextOnDark == 0xDEEAE1u);
+    CHECK(softRoundTrip.softBlueTextOnLight == 0x405B6Au);
+    CHECK(softRoundTrip.softBlueTextOnDark == 0xDFEAF0u);
+    CHECK(softRoundTrip.softRoseTextOnLight == 0x704C50u);
+    CHECK(softRoundTrip.softRoseTextOnDark == 0xF0E0E0u);
+    CHECK(softRoundTrip.softSandTextOnLight == 0x66583Eu);
+    CHECK(softRoundTrip.softSandTextOnDark == 0xEFE6D6u);
+    for (const auto colors : {
+        std::pair{softRoundTrip.softSageTextOnLight, softRoundTrip.softSageTextOnDark},
+        std::pair{softRoundTrip.softBlueTextOnLight, softRoundTrip.softBlueTextOnDark},
+        std::pair{softRoundTrip.softRoseTextOnLight, softRoundTrip.softRoseTextOnDark},
+        std::pair{softRoundTrip.softSandTextOnLight, softRoundTrip.softSandTextOnDark}})
+    {
+        CHECK(ContrastRatio(colors.first, 0xF8F8F8u) >= 4.5);
+        CHECK(ContrastRatio(colors.second, 0x202522u) >= 4.5);
+    }
 
     // 隔离 APPDATA：无设置文件时默认 forest，切换后写盘并在下次加载时生效。
     ScopedEnvironmentVariable appData(L"APPDATA");

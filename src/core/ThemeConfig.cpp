@@ -141,6 +141,19 @@ namespace easypad
         config.info = ColorOf(root, "info", config.info);
         config.shadow = ColorOf(root, "shadow", config.shadow);
 
+        config.softSage = ColorOf(root, "softSage", config.softSage);
+        config.softSageTextOnLight = ColorOf(root, "softSageTextOnLight", config.softSageTextOnLight);
+        config.softSageTextOnDark = ColorOf(root, "softSageTextOnDark", config.softSageTextOnDark);
+        config.softBlue = ColorOf(root, "softBlue", config.softBlue);
+        config.softBlueTextOnLight = ColorOf(root, "softBlueTextOnLight", config.softBlueTextOnLight);
+        config.softBlueTextOnDark = ColorOf(root, "softBlueTextOnDark", config.softBlueTextOnDark);
+        config.softRose = ColorOf(root, "softRose", config.softRose);
+        config.softRoseTextOnLight = ColorOf(root, "softRoseTextOnLight", config.softRoseTextOnLight);
+        config.softRoseTextOnDark = ColorOf(root, "softRoseTextOnDark", config.softRoseTextOnDark);
+        config.softSand = ColorOf(root, "softSand", config.softSand);
+        config.softSandTextOnLight = ColorOf(root, "softSandTextOnLight", config.softSandTextOnLight);
+        config.softSandTextOnDark = ColorOf(root, "softSandTextOnDark", config.softSandTextOnDark);
+
         config.editorBackground = ColorOf(root, "editorBackground", config.editorBackground);
         config.editorText = ColorOf(root, "editorText", config.editorText);
         config.gutterBackground = ColorOf(root, "gutterBackground", config.gutterBackground);
@@ -193,6 +206,19 @@ namespace easypad
         root["danger"] = FormatThemeColor(config.danger);
         root["info"] = FormatThemeColor(config.info);
         root["shadow"] = FormatThemeColor(config.shadow);
+
+        root["softSage"] = FormatThemeColor(config.softSage);
+        root["softSageTextOnLight"] = FormatThemeColor(config.softSageTextOnLight);
+        root["softSageTextOnDark"] = FormatThemeColor(config.softSageTextOnDark);
+        root["softBlue"] = FormatThemeColor(config.softBlue);
+        root["softBlueTextOnLight"] = FormatThemeColor(config.softBlueTextOnLight);
+        root["softBlueTextOnDark"] = FormatThemeColor(config.softBlueTextOnDark);
+        root["softRose"] = FormatThemeColor(config.softRose);
+        root["softRoseTextOnLight"] = FormatThemeColor(config.softRoseTextOnLight);
+        root["softRoseTextOnDark"] = FormatThemeColor(config.softRoseTextOnDark);
+        root["softSand"] = FormatThemeColor(config.softSand);
+        root["softSandTextOnLight"] = FormatThemeColor(config.softSandTextOnLight);
+        root["softSandTextOnDark"] = FormatThemeColor(config.softSandTextOnDark);
 
         root["editorBackground"] = FormatThemeColor(config.editorBackground);
         root["editorText"] = FormatThemeColor(config.editorText);

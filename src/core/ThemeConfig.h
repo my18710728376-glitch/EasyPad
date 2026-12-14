@@ -47,6 +47,19 @@ namespace easypad
         uint32_t info = 0x3A7CA5;
         uint32_t shadow = 0x1E2A20;
 
+        uint32_t softSage = 0xDCE7DF;
+        uint32_t softSageTextOnLight = 0x41594B;
+        uint32_t softSageTextOnDark = 0xDEEAE1;
+        uint32_t softBlue = 0xDCE6EC;
+        uint32_t softBlueTextOnLight = 0x405B6A;
+        uint32_t softBlueTextOnDark = 0xDFEAF0;
+        uint32_t softRose = 0xEBDDDD;
+        uint32_t softRoseTextOnLight = 0x704C50;
+        uint32_t softRoseTextOnDark = 0xF0E0E0;
+        uint32_t softSand = 0xEAE3D4;
+        uint32_t softSandTextOnLight = 0x66583E;
+        uint32_t softSandTextOnDark = 0xEFE6D6;
+
         uint32_t editorBackground = 0xFDFFFC;
         uint32_t editorText = 0x303831;
         uint32_t gutterBackground = 0xF5F8F3;
