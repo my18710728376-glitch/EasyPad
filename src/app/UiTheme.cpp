@@ -35,6 +35,20 @@ namespace easypad
                 p.surfaceValue = 0xF5F8F3;
                 p.backgroundValue = 0xFDFFFC;
                 p.warningValue = 0xB07C2C;
+                const auto soft = [&p](SoftAccentSlot slot, uint32_t fill, uint32_t text)
+                {
+                    UiSoftAccent& item = p.soft[static_cast<int>(slot)];
+                    item.fillValue = fill;
+                    item.fill = UiColor(fill);
+                    item.textValue = text;
+                    item.text = UiColor(text);
+                    item.pageTextValue = text;
+                    item.pageText = UiColor(text);
+                };
+                soft(SoftAccentSlot::SAGE, 0xDCE7DF, 0x41594B);
+                soft(SoftAccentSlot::BLUE, 0xDCE6EC, 0x405B6A);
+                soft(SoftAccentSlot::SAND, 0xEAE3D4, 0x66583E);
+                soft(SoftAccentSlot::ROSE, 0xEBDDDD, 0x704C50);
                 return p;
             }();
             return palette;

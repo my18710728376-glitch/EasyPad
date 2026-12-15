@@ -9,6 +9,7 @@
 #include <limits>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "BuiltinThemes.h"
@@ -1158,6 +1159,124 @@ TEST_CASE("会话：文件缺失返回失败且活动索引越界自动回退", 
     std::filesystem::remove(path, code);
 }
 
+TEST_CASE("会话写入器：快速提交保留最新独立快照且 Flush 排空", "[session]")
+{
+    using namespace easypad;
+
+    const std::filesystem::path path =
+        std::filesystem::temp_directory_path() / "easypad-session-writer-latest.json";
+    std::error_code code;
+    std::filesystem::remove(path, code);
+
+    SessionWriter writer(path.wstring());
+    std::string error = "旧错误";
+    REQUIRE(writer.Flush(error));
+    REQUIRE(error.empty());
+    REQUIRE_FALSE(std::filesystem::exists(path));
+
+    SessionState state;
+    state.activeIndex = 0;
+    state.documents.resize(1);
+    state.documents[0].name = L"草稿.txt";
+    state.documents[0].dirty = true;
+    for (int index = 0; index < 500; ++index)
+    {
+        state.documents[0].text = "snapshot-" + std::to_string(index);
+        writer.Submit(state);
+    }
+    state.documents[0].text = "提交后修改不应影响快照";
+    REQUIRE(writer.Flush(error));
+    REQUIRE(error.empty());
+
+    SessionState loaded;
+    REQUIRE(LoadSessionState(path.wstring(), loaded, error));
+    REQUIRE(loaded.activeIndex == 0);
+    REQUIRE(loaded.documents.size() == 1);
+    REQUIRE(loaded.documents[0].text == "snapshot-499");
+    REQUIRE(loaded.documents[0].dirty);
+    REQUIRE_FALSE(std::filesystem::exists(path.wstring() + L".tmp"));
+
+    state.documents[0].text = "Flush 后仍可继续提交";
+    writer.Submit(std::move(state));
+    REQUIRE(writer.Flush(error));
+    REQUIRE(LoadSessionState(path.wstring(), loaded, error));
+    REQUIRE(loaded.documents[0].text == "Flush 后仍可继续提交");
+    REQUIRE(writer.Flush(error));
+    REQUIRE(error.empty());
+    std::filesystem::remove(path, code);
+}
+
+TEST_CASE("会话写入器：析构排空最后一次提交", "[session]")
+{
+    using namespace easypad;
+
+    const std::filesystem::path path =
+        std::filesystem::temp_directory_path() / "easypad-session-writer-destructor.json";
+    std::error_code code;
+    std::filesystem::remove(path, code);
+    {
+        SessionWriter writer(path.wstring());
+        for (int index = 0; index < 100; ++index)
+        {
+            SessionState state;
+            state.activeIndex = 0;
+            state.documents.resize(1);
+            state.documents[0].text = "destructor-" + std::to_string(index);
+            writer.Submit(std::move(state));
+        }
+    }
+
+    SessionState loaded;
+    std::string error;
+    REQUIRE(LoadSessionState(path.wstring(), loaded, error));
+    REQUIRE(loaded.documents.size() == 1);
+    REQUIRE(loaded.documents[0].text == "destructor-99");
+    REQUIRE_FALSE(std::filesystem::exists(path.wstring() + L".tmp"));
+    std::filesystem::remove(path, code);
+}
+
+TEST_CASE("会话写入器：写入失败可查询且后续提交可恢复", "[session]")
+{
+    using namespace easypad;
+
+    const std::filesystem::path parent =
+        std::filesystem::temp_directory_path() / "easypad-session-writer-blocked";
+    const std::filesystem::path path = parent / "session.json";
+    std::error_code code;
+    std::filesystem::remove_all(parent, code);
+    {
+        std::ofstream blocker(parent, std::ios::binary);
+        blocker << "普通文件不能作为父目录";
+        REQUIRE(blocker.good());
+    }
+
+    SessionWriter writer(path.wstring());
+    SessionState state;
+    state.activeIndex = 0;
+    state.documents.resize(1);
+    state.documents[0].text = "失败的快照";
+    writer.Submit(state);
+    std::string error;
+    REQUIRE_FALSE(writer.Flush(error));
+    REQUIRE_FALSE(error.empty());
+    const std::string failedError = error;
+    error.clear();
+    REQUIRE_FALSE(writer.Flush(error));
+    REQUIRE(error == failedError);
+
+    REQUIRE(std::filesystem::remove(parent));
+    state.documents[0].text = "恢复后的最新快照";
+    writer.Submit(std::move(state));
+    REQUIRE(writer.Flush(error));
+    REQUIRE(error.empty());
+    SessionState loaded;
+    REQUIRE(LoadSessionState(path.wstring(), loaded, error));
+    REQUIRE(loaded.documents.size() == 1);
+    REQUIRE(loaded.documents[0].text == "恢复后的最新快照");
+    REQUIRE_FALSE(std::filesystem::exists(path.wstring() + L".tmp"));
+    std::filesystem::remove_all(parent, code);
+}
+
 TEST_CASE("文本搜索：全字匹配与替换", "[text][search]")
 {
     using namespace easypad;
@@ -1541,6 +1660,67 @@ TEST_CASE("主题：forest 为默认且切换可持久化", "[theme]")
     restored.Load();
     CHECK(restored.ActiveId() == kDefaultThemeId);
     CHECK(restored.Active().accent == 0x287A3Du);
+
+    std::filesystem::remove_all(tempRoot, ignored);
+}
+
+TEST_CASE("主题：柔色强调色文字色满足 WCAG AA", "[theme]")
+{
+    using namespace easypad;
+
+    // 默认柔色、极端色与高饱和色都应能推导出浅 / 深背景下可读的文字色。
+    const uint32_t fills[] = { 0xDCE7DFu, 0xDCE6ECu, 0xEAE3D4u, 0xEBDDDDu,
+        0xFFFFFFu, 0x000000u, 0x3B82F6u };
+    for (uint32_t fill : fills)
+    {
+        CHECK(ContrastRatio(DeriveSoftAccentText(fill, false), 0xF8F8F8u) >= 4.5);
+        CHECK(ContrastRatio(DeriveSoftAccentText(fill, true), 0x202522u) >= 4.5);
+        CHECK(ContrastRatio(DeriveSoftAccentFillText(fill, 0x41594Bu), fill) >= 4.5);
+    }
+}
+
+TEST_CASE("设置持久化：柔色强调色开关与自定义填充色", "[theme][settings]")
+{
+    using namespace easypad;
+
+    ScopedEnvironmentVariable appData(L"APPDATA");
+    const std::filesystem::path tempRoot =
+        std::filesystem::temp_directory_path() / "easypad-soft-accent-test";
+    std::error_code ignored;
+    std::filesystem::remove_all(tempRoot, ignored);
+    std::filesystem::create_directories(tempRoot, ignored);
+    _wputenv_s(L"APPDATA", tempRoot.wstring().c_str());
+
+    {
+        ThemeSystem system;
+        system.Load();
+        CHECK(system.SoftAccent(SoftAccentRole::SAGE).enabled);
+        CHECK(system.SoftAccent(SoftAccentRole::SAGE).fill == 0xDCE7DFu);
+        CHECK(system.SoftAccent(SoftAccentRole::SAGE).overrideFill == 0u);
+
+        system.SetSoftAccentEnabled(SoftAccentRole::SAGE, false, false);
+        system.SetSoftAccentFill(SoftAccentRole::BLUE, 0xC9D8E4u, true);
+
+        const ThemeConfig resolved = system.Resolved();
+        CHECK_FALSE(resolved.softSageEnabled);
+        CHECK(resolved.softBlue == 0xC9D8E4u);
+        CHECK(ContrastRatio(resolved.softBlueTextOnLight, 0xF8F8F8u) >= 4.5);
+        CHECK(ContrastRatio(resolved.softBlueTextOnDark, 0x202522u) >= 4.5);
+    }
+    {
+        ThemeSystem reloaded;
+        reloaded.Load();
+        CHECK_FALSE(reloaded.SoftAccent(SoftAccentRole::SAGE).enabled);
+        CHECK(reloaded.SoftAccent(SoftAccentRole::BLUE).fill == 0xC9D8E4u);
+        CHECK(reloaded.SoftAccent(SoftAccentRole::BLUE).overrideFill == 0xC9D8E4u);
+
+        // 恢复主题默认（填充色传 0）后不再保留自定义覆盖。
+        reloaded.SetSoftAccentFill(SoftAccentRole::BLUE, 0, true);
+        ThemeSystem restored;
+        restored.Load();
+        CHECK(restored.SoftAccent(SoftAccentRole::BLUE).fill == 0xDCE6ECu);
+        CHECK(restored.SoftAccent(SoftAccentRole::BLUE).overrideFill == 0u);
+    }
 
     std::filesystem::remove_all(tempRoot, ignored);
 }

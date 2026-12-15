@@ -139,6 +139,89 @@ namespace easypad
         }
     }
 
+    SessionWriter::SessionWriter(std::wstring filePath)
+        : filePath_(std::move(filePath)), worker_(&SessionWriter::Run, this)
+    {
+    }
+
+    SessionWriter::~SessionWriter()
+    {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stopping_ = true;
+        }
+        condition_.notify_all();
+        worker_.join();
+    }
+
+    void SessionWriter::Submit(SessionState state)
+    {
+        std::optional<SessionState> incoming(std::move(state));
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            pending_.swap(incoming);
+        }
+        condition_.notify_all();
+    }
+
+    bool SessionWriter::Flush(std::string& error)
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        condition_.wait(lock, [this] { return !pending_ && !writing_; });
+        error = error_;
+        return saved_;
+    }
+
+    void SessionWriter::Run()
+    {
+        for (;;)
+        {
+            SessionState state;
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                condition_.wait(lock, [this] { return stopping_ || pending_.has_value(); });
+                if (!pending_)
+                {
+                    return;
+                }
+                state = std::move(*pending_);
+                pending_.reset();
+                writing_ = true;
+            }
+
+            bool saved = false;
+            std::string error;
+            try
+            {
+                saved = SaveSessionState(state, filePath_, error);
+            }
+            catch (const std::exception& exception)
+            {
+                error = exception.what();
+            }
+            catch (...)
+            {
+                error = "保存会话时发生未知异常";
+            }
+#ifdef _WIN32
+            if (!saved)
+            {
+                OutputDebugStringA("SessionWriter: ");
+                OutputDebugStringA(error.c_str());
+                OutputDebugStringA("\n");
+            }
+#endif
+
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                saved_ = saved;
+                error_.swap(error);
+                writing_ = false;
+            }
+            condition_.notify_all();
+        }
+    }
+
     std::wstring DefaultSessionFilePath()
     {
         std::wstring base;

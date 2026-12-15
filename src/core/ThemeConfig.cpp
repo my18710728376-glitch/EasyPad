@@ -1,5 +1,7 @@
 #include "ThemeConfig.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <nlohmann/json.hpp>
 
@@ -8,6 +10,39 @@ namespace easypad
     namespace
     {
         using Json = nlohmann::ordered_json;
+
+        uint32_t MixColor(uint32_t from, uint32_t to, float amount)
+        {
+            const float t = std::max(0.0f, std::min(1.0f, amount));
+            auto mix = [t](int a, int b)
+            {
+                return static_cast<uint32_t>(std::lround(a + (b - a) * t));
+            };
+            const uint32_t red = mix((from >> 16) & 0xFF, (to >> 16) & 0xFF);
+            const uint32_t green = mix((from >> 8) & 0xFF, (to >> 8) & 0xFF);
+            const uint32_t blue = mix(from & 0xFF, to & 0xFF);
+            return (red << 16) | (green << 8) | blue;
+        }
+
+        double LinearChannel(uint32_t channel)
+        {
+            const double value = channel / 255.0;
+            return value <= 0.04045 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4);
+        }
+
+        double RelativeLuminance(uint32_t rgb)
+        {
+            return 0.2126 * LinearChannel((rgb >> 16) & 0xFF)
+                + 0.7152 * LinearChannel((rgb >> 8) & 0xFF)
+                + 0.0722 * LinearChannel(rgb & 0xFF);
+        }
+
+        double ContrastRatio(uint32_t first, uint32_t second)
+        {
+            const double a = RelativeLuminance(first);
+            const double b = RelativeLuminance(second);
+            return (std::max(a, b) + 0.05) / (std::min(a, b) + 0.05);
+        }
 
         uint32_t ColorOf(const Json& object, const char* key, uint32_t fallback)
         {
@@ -83,6 +118,46 @@ namespace easypad
         char buffer[8] = {};
         std::snprintf(buffer, sizeof(buffer), "#%06X", rgb & 0x00FFFFFFu);
         return buffer;
+    }
+
+    uint32_t DeriveSoftAccentText(uint32_t fill, bool darkBackground)
+    {
+        // 以固定背景基准推导，保证同一柔色在明暗模式下都有可读文字色。
+        const uint32_t backdrop = darkBackground ? 0x202522u : 0xF8F8F8u;
+        const uint32_t target = darkBackground ? 0xFFFFFFu : 0x000000u;
+        for (int step = 0; step <= 20; ++step)
+        {
+            const uint32_t candidate = MixColor(fill, target, static_cast<float>(step) / 20.0f);
+            if (ContrastRatio(candidate, backdrop) >= 4.5)
+            {
+                return candidate;
+            }
+        }
+        return target;
+    }
+
+    uint32_t DeriveSoftAccentFillText(uint32_t fill, uint32_t preferred)
+    {
+        // 主题预设文字色与填充本身对比达标时优先保留，维持原有柔和观感。
+        if (ContrastRatio(preferred, fill) >= 4.5)
+        {
+            return preferred;
+        }
+        // 中间亮度填充向白 / 向黑可能只有一侧能达标，两侧都尝试，优先加深。
+        const uint32_t targets[] = { 0x000000u, 0xFFFFFFu };
+        for (uint32_t target : targets)
+        {
+            for (int step = 0; step <= 20; ++step)
+            {
+                const uint32_t candidate = MixColor(fill, target,
+                    static_cast<float>(step) / 20.0f);
+                if (ContrastRatio(candidate, fill) >= 4.5)
+                {
+                    return candidate;
+                }
+            }
+        }
+        return RelativeLuminance(fill) > 0.4 ? 0x000000u : 0xFFFFFFu;
     }
 
     bool ParseThemeConfig(const std::string& json, ThemeConfig& out, std::string& error)

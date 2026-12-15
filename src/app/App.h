@@ -21,6 +21,7 @@
 #include "core/MarkdownInsertService.h"
 #include "core/MarkdownPreview.h"
 #include "core/TextTypes.h"
+#include "core/SessionStore.h"
 
 namespace easypad
 {
@@ -421,8 +422,9 @@ namespace easypad
         bool txtEditing_ = false;
         /** @brief 左侧内容已变更、右侧预览需要在下一次内容定时器中重建。 */
         bool previewNeedsRefresh_ = true;
-        /** @brief 上次写入会话文件的时间，用于节流自动持久化。 */
+        /** @brief 上次提交会话快照的时间，用于节流自动持久化。 */
         std::chrono::steady_clock::time_point lastSessionSave_{};
+        SessionWriter sessionWriter_{DefaultSessionFilePath()};
         /** @brief 新建 Markdown 按钮上次触发时间，用于点击防抖。 */
         std::chrono::steady_clock::time_point lastNewMarkdownClick_{};
         /** @brief 纯文本渲染视图的逐行纯文本，用于点击定位源码。 */

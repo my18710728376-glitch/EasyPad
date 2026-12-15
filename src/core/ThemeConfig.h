@@ -5,6 +5,16 @@
 
 namespace easypad
 {
+    /** @brief 柔色强调色槽位；顺序按视觉舒适度排列（绿 → 蓝 → 暖沙 → 玫瑰）。 */
+    enum class SoftAccentRole
+    {
+        SAGE = 0,
+        BLUE,
+        SAND,
+        ROSE,
+        COUNT
+    };
+
     /** @brief 语法高亮配色，值为 0xRRGGBB；缺省值与 forest 主题一致。 */
     struct ThemeSyntaxColors
     {
@@ -60,6 +70,12 @@ namespace easypad
         uint32_t softSandTextOnLight = 0x66583E;
         uint32_t softSandTextOnDark = 0xEFE6D6;
 
+        // 柔色强调色是否启用：属于用户偏好，由 settings.json 注入，不写入主题 JSON。
+        bool softSageEnabled = true;
+        bool softBlueEnabled = true;
+        bool softSandEnabled = true;
+        bool softRoseEnabled = true;
+
         uint32_t editorBackground = 0xFDFFFC;
         uint32_t editorText = 0x303831;
         uint32_t gutterBackground = 0xF5F8F3;
@@ -79,4 +95,20 @@ namespace easypad
     /** @brief 在 #RRGGBB 与整数之间转换，供主题导入/导出使用。 */
     uint32_t ParseThemeColor(const std::string& text, uint32_t fallback);
     std::string FormatThemeColor(uint32_t rgb);
+
+    /**
+     * @brief 由柔色填充色推导可读文字色。
+     * @param fill 0xRRGGBB 填充色。
+     * @param darkBackground true 时按深色背景（#202522）推导，否则按浅色背景（#F8F8F8）。
+     * @return 满足 WCAG AA 普通文字对比度（4.5:1）的文字色。
+     */
+    uint32_t DeriveSoftAccentText(uint32_t fill, bool darkBackground);
+
+    /**
+     * @brief 柔色作为填充背景时的文字色。
+     * @param fill 0xRRGGBB 填充色。
+     * @param preferred 主题给定的浅背景文字色；与填充对比达标时直接复用。
+     * @return 与填充本身对比达到 WCAG AA（4.5:1）的文字色。
+     */
+    uint32_t DeriveSoftAccentFillText(uint32_t fill, uint32_t preferred);
 }

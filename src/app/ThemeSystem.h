@@ -9,6 +9,16 @@
 
 namespace easypad
 {
+    /** @brief 柔色强调色的最终取值：填充色 + 明暗背景文字色。 */
+    struct SoftAccentResolved
+    {
+        uint32_t fill = 0;
+        uint32_t textOnLight = 0;
+        uint32_t textOnDark = 0;
+        bool enabled = true;
+        uint32_t overrideFill = 0;   /**< 非 0 表示用户自定义过填充色。 */
+    };
+
     /** @brief 主题仓库：加载内置 / 用户主题，持久化选择与强调色。 */
     class ThemeSystem
     {
@@ -29,6 +39,12 @@ namespace easypad
         void SetAccentOverride(uint32_t rgb, bool save);
         void ClearAccentOverride(bool save);
 
+        /** @brief 柔色强调色的当前取值（主题默认或用户自定义）。 */
+        SoftAccentResolved SoftAccent(SoftAccentRole role) const;
+        void SetSoftAccentEnabled(SoftAccentRole role, bool enabled, bool save);
+        /** @brief 设置柔色填充色；rgb 为 0 时恢复主题默认。 */
+        void SetSoftAccentFill(SoftAccentRole role, uint32_t rgb, bool save);
+
         /** @brief 编辑器自动换行偏好（全局设置，随 settings.json 持久化）。 */
         bool WordWrap() const { return wordWrap_; }
         void SetWordWrap(bool on, bool save);
@@ -45,6 +61,13 @@ namespace easypad
         std::filesystem::path UserDirectory() const { return userDir_; }
 
     private:
+        struct SoftAccentSetting
+        {
+            bool enabled = true;
+            uint32_t fill = 0;   /**< 0 表示跟随主题默认填充色。 */
+        };
+
+        static const char* SoftAccentKey(SoftAccentRole role);
         void RebuildCatalog();
         void LoadSettings();
         void SaveSettings() const;
@@ -54,6 +77,7 @@ namespace easypad
         bool followSystem_ = false;
         bool hasAccent_ = false;
         uint32_t accent_ = 0;
+        SoftAccentSetting softAccents_[static_cast<int>(SoftAccentRole::COUNT)];
         bool wordWrap_ = false;
         std::filesystem::path userDir_;
         std::filesystem::path settingsPath_;

@@ -19,15 +19,30 @@ namespace easypad
         UiPalette palette;
     };
 
+    /** @brief 主题中心中的柔色强调色选项；顺序按视觉舒适度排列。 */
+    struct ThemeCenterSoftAccent
+    {
+        SoftAccentSlot slot = SoftAccentSlot::SAGE;
+        std::wstring name;
+        std::wstring scenario;
+        bool enabled = true;
+        uint32_t fill = 0;
+        uint32_t textOnLight = 0;
+        uint32_t textOnDark = 0;
+    };
+
     struct ThemeCenterHost
     {
         std::vector<ThemeCenterItem> items;
+        std::vector<ThemeCenterSoftAccent> softAccents;
         int selected = 0;
         bool followSystem = false;
         uint32_t accent = 0;
         std::function<void(int)> onPreview;
         std::function<void(bool)> onFollowSystem;
         std::function<void(uint32_t)> onAccent;
+        std::function<void(int, bool)> onSoftAccentToggle;
+        std::function<void(int, uint32_t)> onSoftAccentColor;
         std::function<void()> onImport;
         std::function<void()> onExport;
         std::function<void()> onCommit;

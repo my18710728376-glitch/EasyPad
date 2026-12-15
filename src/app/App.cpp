@@ -648,6 +648,26 @@ namespace easypad
             palette.surfaceValue = config.surface;
             palette.backgroundValue = config.background;
             palette.warningValue = config.warning;
+            const auto soft = [&palette, &config](SoftAccentSlot slot, uint32_t fill,
+                uint32_t textOnLight, uint32_t textOnDark, bool enabled)
+            {
+                UiSoftAccent& item = palette.soft[static_cast<int>(slot)];
+                item.fillValue = fill;
+                item.fill = UiColor(fill);
+                item.textValue = DeriveSoftAccentFillText(fill, textOnLight);
+                item.text = UiColor(item.textValue);
+                item.pageTextValue = config.dark ? textOnDark : textOnLight;
+                item.pageText = UiColor(item.pageTextValue);
+                item.enabled = enabled;
+            };
+            soft(SoftAccentSlot::SAGE, config.softSage, config.softSageTextOnLight,
+                config.softSageTextOnDark, config.softSageEnabled);
+            soft(SoftAccentSlot::BLUE, config.softBlue, config.softBlueTextOnLight,
+                config.softBlueTextOnDark, config.softBlueEnabled);
+            soft(SoftAccentSlot::SAND, config.softSand, config.softSandTextOnLight,
+                config.softSandTextOnDark, config.softSandEnabled);
+            soft(SoftAccentSlot::ROSE, config.softRose, config.softRoseTextOnLight,
+                config.softRoseTextOnDark, config.softRoseEnabled);
             (void)toward;
             return palette;
         }
@@ -1936,6 +1956,11 @@ namespace easypad
         {
             // 关闭前先落盘会话（含未保存内容），与关闭确认结果无关，避免异常退出丢失
             SaveSession();
+            std::string error;
+            if (!sessionWriter_.Flush(error))
+            {
+                OutputDebugStringA(("EasyPad: session flush failed: " + error + "\n").c_str());
+            }
             if (!CanCloseApplication() && cancel != nullptr)
             {
                 *cancel = true;
@@ -3536,8 +3561,7 @@ namespace easypad
             state.documents.push_back(std::move(saved));
         }
 
-        std::string error;
-        SaveSessionState(state, DefaultSessionFilePath(), error);
+        sessionWriter_.Submit(std::move(state));
         lastSessionSave_ = std::chrono::steady_clock::now();
     }
 
@@ -3996,6 +4020,8 @@ namespace easypad
         tabActivationPosted_ = true;
         if (!PostMessageW(window_.GetHwnd(), kActivateTabMessage, 0, 0))
         {
+            OutputDebugStringA(("EasyPad: tab activation post failed win32="
+                + std::to_string(GetLastError()) + "\n").c_str());
             // 窗口正在销毁或消息投递失败：放弃本轮请求，避免留下无法消费的挂起状态。
             tabActivationPosted_ = false;
             pendingTabIndex_ = -1;
@@ -4018,6 +4044,7 @@ namespace easypad
             return;
         }
 
+        const auto started = std::chrono::steady_clock::now();
         if (editor_ && activeIndex_ >= 0 && activeIndex_ < static_cast<int>(documents_.size())
             && activeIndex_ != index)
         {
@@ -4083,8 +4110,19 @@ namespace easypad
             editor_->FocusEditor();
         }
 
-        // 文档切换即持久化会话（含各文档上次编辑位置与未保存内容）。
+        const auto updated = std::chrono::steady_clock::now();
         SaveSession();
+        const auto finished = std::chrono::steady_clock::now();
+        const auto uiMs = std::chrono::duration_cast<std::chrono::milliseconds>(updated - started).count();
+        const auto snapshotMs = std::chrono::duration_cast<std::chrono::milliseconds>(finished - updated).count();
+        if (uiMs + snapshotMs >= 50)
+        {
+            OutputDebugStringA(("EasyPad: slow tab activation index=" + std::to_string(index)
+                + " tabs=" + std::to_string(documents_.size())
+                + " bytes=" + std::to_string(document.text.size())
+                + " ui_ms=" + std::to_string(uiMs)
+                + " snapshot_ms=" + std::to_string(snapshotMs) + "\n").c_str());
+        }
     }
 
     void App::CycleDocument(int delta)
@@ -5260,6 +5298,16 @@ namespace easypad
         const bool originalHasAccent = themeSystem_.HasAccentOverride();
         const uint32_t originalAccent = themeSystem_.AccentOverride();
 
+        // 柔色强调色按视觉舒适度排列：绿 → 蓝 → 暖沙 → 玫瑰。
+        // 以下名称、场景与 SoftAccentRole / SoftAccentSlot 的枚举顺序一一对应。
+        const wchar_t* softNames[] = { L"鼠尾草绿", L"雾霾蓝", L"暖沙色", L"灰玫瑰" };
+        const wchar_t* softScenarios[] = { L"次要按钮", L"状态标签", L"装饰元素", L"提醒标签" };
+        SoftAccentResolved originalSoft[4];
+        for (int i = 0; i < 4; ++i)
+        {
+            originalSoft[i] = themeSystem_.SoftAccent(static_cast<SoftAccentRole>(i));
+        }
+
         ThemeCenterHost host;
         for (const ThemeConfig& theme : themeSystem_.Themes())
         {
@@ -5268,6 +5316,18 @@ namespace easypad
             item.dark = theme.dark;
             item.palette = BuildUiPalette(theme);
             host.items.push_back(std::move(item));
+        }
+        for (int i = 0; i < 4; ++i)
+        {
+            ThemeCenterSoftAccent option;
+            option.slot = static_cast<SoftAccentSlot>(i);
+            option.name = softNames[i];
+            option.scenario = softScenarios[i];
+            option.enabled = originalSoft[i].enabled;
+            option.fill = originalSoft[i].fill;
+            option.textOnLight = originalSoft[i].textOnLight;
+            option.textOnDark = originalSoft[i].textOnDark;
+            host.softAccents.push_back(std::move(option));
         }
         host.selected = std::max(0, themeSystem_.IndexOf(originalId));
         host.followSystem = originalFollow;
@@ -5300,6 +5360,23 @@ namespace easypad
                 themeSystem_.SetAccentOverride(rgb, false);
             }
             ApplyThemeConfig(themeSystem_.Resolved());
+        };
+        host.onSoftAccentToggle = [this](int index, bool enabled)
+        {
+            if (index >= 0 && index < 4)
+            {
+                themeSystem_.SetSoftAccentEnabled(static_cast<SoftAccentRole>(index),
+                    enabled, false);
+                ApplyThemeConfig(themeSystem_.Resolved());
+            }
+        };
+        host.onSoftAccentColor = [this](int index, uint32_t fill)
+        {
+            if (index >= 0 && index < 4)
+            {
+                themeSystem_.SetSoftAccentFill(static_cast<SoftAccentRole>(index), fill, false);
+                ApplyThemeConfig(themeSystem_.Resolved());
+            }
         };
         host.onImport = [this]()
         {
@@ -5341,7 +5418,8 @@ namespace easypad
         {
             themeSystem_.Persist();
         };
-        host.onCancel = [this, originalId, originalFollow, originalHasAccent, originalAccent]()
+        host.onCancel = [this, originalId, originalFollow, originalHasAccent, originalAccent,
+            originalSoft]()
         {
             if (originalHasAccent)
             {
@@ -5350,6 +5428,12 @@ namespace easypad
             else
             {
                 themeSystem_.ClearAccentOverride(false);
+            }
+            for (int i = 0; i < 4; ++i)
+            {
+                const SoftAccentRole role = static_cast<SoftAccentRole>(i);
+                themeSystem_.SetSoftAccentEnabled(role, originalSoft[i].enabled, false);
+                themeSystem_.SetSoftAccentFill(role, originalSoft[i].overrideFill, false);
             }
             themeSystem_.SetFollowSystem(originalFollow, false);
             ApplyThemeById(originalId, false);

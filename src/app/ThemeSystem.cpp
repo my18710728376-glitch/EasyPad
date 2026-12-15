@@ -48,6 +48,18 @@ namespace easypad
         }
     }
 
+    const char* ThemeSystem::SoftAccentKey(SoftAccentRole role)
+    {
+        switch (role)
+        {
+        case SoftAccentRole::SAGE: return "sage";
+        case SoftAccentRole::BLUE: return "blue";
+        case SoftAccentRole::SAND: return "sand";
+        case SoftAccentRole::ROSE: return "rose";
+        default: return "sage";
+        }
+    }
+
     void ThemeSystem::Load()
     {
         userDir_ = AppDataDirectory();
@@ -117,6 +129,10 @@ namespace easypad
         followSystem_ = false;
         hasAccent_ = false;
         accent_ = 0;
+        for (SoftAccentSetting& setting : softAccents_)
+        {
+            setting = SoftAccentSetting{};
+        }
         wordWrap_ = false;
 
         std::error_code error;
@@ -141,6 +157,27 @@ namespace easypad
                 accent_ = ParseThemeColor(root["accent"].get<std::string>(), 0);
                 hasAccent_ = accent_ != 0;
             }
+            if (root.contains("softAccents") && root["softAccents"].is_object())
+            {
+                const nlohmann::json& accents = root["softAccents"];
+                for (int i = 0; i < static_cast<int>(SoftAccentRole::COUNT); ++i)
+                {
+                    const char* key = SoftAccentKey(static_cast<SoftAccentRole>(i));
+                    if (!accents.contains(key) || !accents[key].is_object())
+                    {
+                        continue;
+                    }
+                    const nlohmann::json& entry = accents[key];
+                    if (entry.contains("enabled") && entry["enabled"].is_boolean())
+                    {
+                        softAccents_[i].enabled = entry["enabled"].get<bool>();
+                    }
+                    if (entry.contains("fill") && entry["fill"].is_string())
+                    {
+                        softAccents_[i].fill = ParseThemeColor(entry["fill"].get<std::string>(), 0);
+                    }
+                }
+            }
             if (root.contains("wordWrap") && root["wordWrap"].is_boolean())
             {
                 wordWrap_ = root["wordWrap"].get<bool>();
@@ -162,6 +199,15 @@ namespace easypad
             root["theme"] = activeId_;
             root["followSystem"] = followSystem_;
             root["accent"] = hasAccent_ ? FormatThemeColor(accent_) : "";
+            nlohmann::ordered_json accents = nlohmann::ordered_json::object();
+            for (int i = 0; i < static_cast<int>(SoftAccentRole::COUNT); ++i)
+            {
+                nlohmann::ordered_json entry;
+                entry["enabled"] = softAccents_[i].enabled;
+                entry["fill"] = softAccents_[i].fill != 0 ? FormatThemeColor(softAccents_[i].fill) : "";
+                accents[SoftAccentKey(static_cast<SoftAccentRole>(i))] = entry;
+            }
+            root["softAccents"] = accents;
             root["wordWrap"] = wordWrap_;
 
             // 先写临时文件再整体替换：写入失败或进程中断时不会截断已有配置。
@@ -265,6 +311,65 @@ namespace easypad
         }
     }
 
+    SoftAccentResolved ThemeSystem::SoftAccent(SoftAccentRole role) const
+    {
+        const ThemeConfig& theme = Active();
+        SoftAccentResolved result;
+        switch (role)
+        {
+        case SoftAccentRole::SAGE:
+            result.fill = theme.softSage;
+            result.textOnLight = theme.softSageTextOnLight;
+            result.textOnDark = theme.softSageTextOnDark;
+            break;
+        case SoftAccentRole::BLUE:
+            result.fill = theme.softBlue;
+            result.textOnLight = theme.softBlueTextOnLight;
+            result.textOnDark = theme.softBlueTextOnDark;
+            break;
+        case SoftAccentRole::SAND:
+            result.fill = theme.softSand;
+            result.textOnLight = theme.softSandTextOnLight;
+            result.textOnDark = theme.softSandTextOnDark;
+            break;
+        case SoftAccentRole::ROSE:
+            result.fill = theme.softRose;
+            result.textOnLight = theme.softRoseTextOnLight;
+            result.textOnDark = theme.softRoseTextOnDark;
+            break;
+        default:
+            break;
+        }
+        const SoftAccentSetting& setting = softAccents_[static_cast<int>(role)];
+        result.enabled = setting.enabled;
+        result.overrideFill = setting.fill;
+        if (setting.fill != 0)
+        {
+            result.fill = setting.fill;
+            result.textOnLight = DeriveSoftAccentText(setting.fill, false);
+            result.textOnDark = DeriveSoftAccentText(setting.fill, true);
+        }
+        return result;
+    }
+
+    void ThemeSystem::SetSoftAccentEnabled(SoftAccentRole role, bool enabled, bool save)
+    {
+        softAccents_[static_cast<int>(role)].enabled = enabled;
+        if (save)
+        {
+            SaveSettings();
+        }
+    }
+
+    void ThemeSystem::SetSoftAccentFill(SoftAccentRole role, uint32_t rgb, bool save)
+    {
+        softAccents_[static_cast<int>(role)].fill = rgb & 0x00FFFFFFu;
+        if (save)
+        {
+            SaveSettings();
+        }
+    }
+
     void ThemeSystem::SetWordWrap(bool on, bool save)
     {
         wordWrap_ = on;
@@ -284,6 +389,30 @@ namespace easypad
             config.syntax.link = accent_;
             config.syntax.heading = accent_;
         }
+
+        const auto applySoft = [&config](const SoftAccentSetting& setting,
+            uint32_t& fill, uint32_t& textOnLight, uint32_t& textOnDark, bool& enabled)
+        {
+            if (setting.fill != 0)
+            {
+                fill = setting.fill;
+                textOnLight = DeriveSoftAccentText(fill, false);
+                textOnDark = DeriveSoftAccentText(fill, true);
+            }
+            enabled = setting.enabled;
+        };
+        applySoft(softAccents_[static_cast<int>(SoftAccentRole::SAGE)],
+            config.softSage, config.softSageTextOnLight, config.softSageTextOnDark,
+            config.softSageEnabled);
+        applySoft(softAccents_[static_cast<int>(SoftAccentRole::BLUE)],
+            config.softBlue, config.softBlueTextOnLight, config.softBlueTextOnDark,
+            config.softBlueEnabled);
+        applySoft(softAccents_[static_cast<int>(SoftAccentRole::SAND)],
+            config.softSand, config.softSandTextOnLight, config.softSandTextOnDark,
+            config.softSandEnabled);
+        applySoft(softAccents_[static_cast<int>(SoftAccentRole::ROSE)],
+            config.softRose, config.softRoseTextOnLight, config.softRoseTextOnDark,
+            config.softRoseEnabled);
         return config;
     }
 

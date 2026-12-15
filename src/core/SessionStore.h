@@ -1,7 +1,11 @@
 #pragma once
 
+#include <condition_variable>
 #include <cstddef>
+#include <mutex>
+#include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "TextTypes.h"
@@ -26,6 +30,34 @@ namespace easypad
     {
         int activeIndex = -1;
         std::vector<SessionDocumentState> documents;
+    };
+
+    /** @brief 单线程串行保存独立会话快照，仅保留最新待写快照；析构时排空。 */
+    class SessionWriter
+    {
+    public:
+        explicit SessionWriter(std::wstring filePath);
+        ~SessionWriter();
+
+        SessionWriter(const SessionWriter&) = delete;
+        SessionWriter& operator=(const SessionWriter&) = delete;
+
+        void Submit(SessionState state);
+        /** @brief 等待写入排空并返回最近一次保存结果；未提交过快照时返回成功。 */
+        bool Flush(std::string& error);
+
+    private:
+        void Run();
+
+        std::wstring filePath_;
+        std::mutex mutex_;
+        std::condition_variable condition_;
+        std::optional<SessionState> pending_;
+        bool writing_ = false;
+        bool stopping_ = false;
+        bool saved_ = true;
+        std::string error_;
+        std::thread worker_;
     };
 
     /** @brief 默认会话文件路径：%APPDATA%\\EasyPad\\session.json。 */

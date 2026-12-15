@@ -6136,13 +6136,8 @@ namespace detail { inline bool DebugEnabled(); }                          // 前
 #endif
 
         LRESULT HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
-            // 万能消息钩子：返回 true = 已处理/拦截（不再走默认逻辑）
-            {
-                LRESULT hookResult = 0;
-                if (OnWindowMessage(message, wParam, lParam, &hookResult)) return hookResult;
-            }
-            // 模态弹窗（子窗口形态）时屏蔽本窗口鼠标/键盘输入
-            if (inputBlocked_) {
+            // EnableWindow 不会移除已排队的输入；模态循环派发前必须检查，避免重复进入点击回调。
+            if (inputBlocked_ || (hwnd_ && !IsWindowEnabled(hwnd_))) {
                 switch (message) {
                 case WM_MOUSEMOVE: case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
                 case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_RBUTTONDBLCLK:
@@ -6153,6 +6148,11 @@ namespace detail { inline bool DebugEnabled(); }                          // 前
                     return 0;
                 default: break;
                 }
+            }
+            // 万能消息钩子：返回 true = 已处理/拦截（不再走默认逻辑）
+            {
+                LRESULT hookResult = 0;
+                if (OnWindowMessage(message, wParam, lParam, &hookResult)) return hookResult;
             }
             switch (message) {
             case WM_MOUSEACTIVATE:

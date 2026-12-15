@@ -6,6 +6,28 @@
 
 namespace easypad
 {
+    /** @brief 柔色强调色槽位；顺序与 ThemeConfig 保持一致，按视觉舒适度排列。 */
+    enum class SoftAccentSlot
+    {
+        SAGE = 0,
+        BLUE,
+        SAND,
+        ROSE,
+        COUNT
+    };
+
+    /** @brief 柔色强调色在界面中使用的配色。 */
+    struct UiSoftAccent
+    {
+        ZufyUI::Color fill;
+        ZufyUI::Color text;        /**< 作为标签 / 按钮填充时的文字色。 */
+        ZufyUI::Color pageText;    /**< 作为页面背景上的文字色（随明暗模式切换）。 */
+        uint32_t fillValue = 0;
+        uint32_t textValue = 0;
+        uint32_t pageTextValue = 0;
+        bool enabled = true;
+    };
+
     /** @brief 当前主题解析出的界面颜色，供自绘控件与对话框共享。 */
     struct UiPalette
     {
@@ -24,6 +46,7 @@ namespace easypad
         ZufyUI::Color warning;
         ZufyUI::Color success;
         ZufyUI::Color shadow;
+        UiSoftAccent soft[static_cast<int>(SoftAccentSlot::COUNT)];
         bool dark = false;
         uint32_t accentValue = 0x287A3D;
         uint32_t surfaceValue = 0xF5F8F3;

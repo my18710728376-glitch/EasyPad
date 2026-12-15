@@ -2,6 +2,7 @@
 
 #include "AppFonts.h"
 #include "UiTheme.h"
+#include "core/ThemeConfig.h"
 #include "core/TextUtils.h"
 
 #include <algorithm>
@@ -30,6 +31,13 @@ namespace easypad
                 const HWND top = g_modalDialogStack.back();
                 if (mouse != nullptr && IsWindow(top))
                 {
+                    // 模态弹窗打开的原生子窗口（如系统取色器）属于同一 owner 链，
+                    // 点击它们不等于“点击弹窗外部”，否则取色器一操作弹窗就会被关闭。
+                    const HWND clicked = WindowFromPoint(mouse->pt);
+                    if (clicked != nullptr && GetAncestor(clicked, GA_ROOTOWNER) == top)
+                    {
+                        return CallNextHookEx(g_modalMouseHook, code, wParam, lParam);
+                    }
                     RECT rect{};
                     if (GetWindowRect(top, &rect) && !PtInRect(&rect, mouse->pt))
                     {
@@ -138,6 +146,17 @@ namespace easypad
                 static_cast<int>(color.b * 255.0f + 0.5f));
         }
 
+        /** @brief ZufyUI 颜色转 0xRRGGBB（忽略透明度）。 */
+        uint32_t RgbValue(const ZufyUI::Color& color)
+        {
+            const auto channel = [](float value)
+            {
+                return static_cast<uint32_t>(std::lround(
+                    std::clamp(value, 0.0f, 1.0f) * 255.0f));
+            };
+            return (channel(color.r) << 16) | (channel(color.g) << 8) | channel(color.b);
+        }
+
         std::shared_ptr<ZufyUI::Label> MakeLabel(const std::wstring& text, float size,
             ZufyUI::Color color, bool bold = false, fonts::Role role = fonts::Role::UI)
         {
@@ -162,7 +181,31 @@ namespace easypad
             return button;
         }
 
-        std::shared_ptr<ZufyUI::Button> MakeSoftButton(const std::wstring& text, float width)
+        /** @brief 按柔色强调色重绘次要按钮；关闭时回退到强调色淡染。 */
+        void ApplySoftButtonColors(const std::shared_ptr<ZufyUI::Button>& button,
+            const UiSoftAccent& soft)
+        {
+            if (button == nullptr)
+            {
+                return;
+            }
+            if (soft.enabled)
+            {
+                button->SetColors(soft.fill,
+                    UiColor(MixThemeColor(soft.fillValue, soft.textValue, 0.08f)),
+                    UiColor(MixThemeColor(soft.fillValue, soft.textValue, 0.16f)));
+                button->SetTextColor(soft.text);
+                return;
+            }
+            button->SetColors(
+                UiColor(MixThemeColor(GetUiPalette().surfaceValue, GetUiPalette().accentValue, 0.10f)),
+                UiColor(MixThemeColor(GetUiPalette().surfaceValue, GetUiPalette().accentValue, 0.18f)),
+                UiColor(MixThemeColor(GetUiPalette().surfaceValue, GetUiPalette().accentValue, 0.26f)));
+            button->SetTextColor(GetUiPalette().accentPressed);
+        }
+
+        std::shared_ptr<ZufyUI::Button> MakeSoftButton(const std::wstring& text, float width,
+            SoftAccentSlot slot = SoftAccentSlot::SAGE)
         {
             auto button = std::make_shared<ZufyUI::Button>(text);
             button->SetWidth(width);
@@ -171,11 +214,7 @@ namespace easypad
             button->SetCornerRadius(10.0f);
             button->SetFont(Font(12.5f, true));
             button->SetAutoSizeToText(false);
-            button->SetColors(
-                UiColor(MixThemeColor(GetUiPalette().surfaceValue, GetUiPalette().accentValue, 0.10f)),
-                UiColor(MixThemeColor(GetUiPalette().surfaceValue, GetUiPalette().accentValue, 0.18f)),
-                UiColor(MixThemeColor(GetUiPalette().surfaceValue, GetUiPalette().accentValue, 0.26f)));
-            button->SetTextColor(GetUiPalette().accentPressed);
+            ApplySoftButtonColors(button, GetUiPalette().soft[static_cast<int>(slot)]);
             return button;
         }
 
@@ -1541,7 +1580,7 @@ namespace easypad
 
     void ShowThemeCenterDialog(ZufyUI::Window& owner, ThemeCenterHost host)
     {
-        auto dialog = CreateModalWindow(owner, 796, 508, L"主题预览中心");
+        auto dialog = CreateModalWindow(owner, 796, 600, L"主题预览中心");
         if (!dialog)
         {
             return;
@@ -1613,6 +1652,291 @@ namespace easypad
         header->AddChild(resetAccent);
         root->AddChild(header);
 
+        // ---- 柔色强调色：每项独立开关 + 取色器，顺序按视觉舒适度排列 ----
+        struct SoftRowUi
+        {
+            std::shared_ptr<ZufyUI::ToggleSwitch> toggle;
+            std::shared_ptr<ZufyUI::Button> swatch;
+            std::shared_ptr<ZufyUI::Label> name;
+            std::shared_ptr<ZufyUI::Label> dots;
+        };
+        std::vector<SoftRowUi> softRows(host.softAccents.size());
+        std::function<void()> refreshSoft;
+        std::shared_ptr<ZufyUI::Button> softPreviewButton;
+        std::shared_ptr<ZufyUI::Label> softBluePreview;
+        std::shared_ptr<ZufyUI::Label> softRosePreview;
+        std::vector<std::shared_ptr<ZufyUI::Label>> softSandBars;
+
+        if (!host.softAccents.empty())
+        {
+            auto softCard = std::make_shared<ZufyUI::Card>();
+            softCard->SetPadding(10.0f);
+            softCard->SetCornerRadius(10.0f);
+            softCard->SetShadow(false);
+            softCard->SetBackgroundColor(GetUiPalette().surface);
+            softCard->SetBorderColor(GetUiPalette().border);
+
+            auto softColumn = std::make_shared<ZufyUI::ColumnBox>();
+            softColumn->SetSpacing(7.0f);
+
+            auto optionsRow = std::make_shared<ZufyUI::RowBox>();
+            optionsRow->SetHeight(22.0f);
+            optionsRow->SetSpacing(12.0f);
+            optionsRow->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+            optionsRow->AddChild(MakeLabel(L"柔色强调色", 12.0f, GetUiPalette().text, true));
+            optionsRow->AddChild(MakeLabel(L"舒适度排序", 9.5f,
+                GetUiPalette().textSecondary));
+
+            for (int i = 0; i < static_cast<int>(host.softAccents.size()); ++i)
+            {
+                const ThemeCenterSoftAccent& option = host.softAccents[i];
+                auto group = std::make_shared<ZufyUI::RowBox>();
+                group->SetSpacing(6.0f);
+                group->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+
+                auto toggle = std::make_shared<ZufyUI::ToggleSwitch>(option.enabled);
+                toggle->SetSize(28.0f, 14.0f);
+                toggle->SetToolTip(option.name + L"：" + option.scenario);
+                toggle->SetAccessibleName(option.name + L"柔色开关");
+                group->AddChild(toggle);
+
+                auto swatch = std::make_shared<ZufyUI::Button>(L"");
+                swatch->SetWidth(20.0f);
+                swatch->SetHeight(20.0f);
+                swatch->SetPadding(0.0f);
+                swatch->SetCornerRadius(10.0f);
+                swatch->SetAutoSizeToText(false);
+                swatch->SetToolTip(L"自定义" + option.name + L"填充色");
+                swatch->SetAccessibleName(option.name + L"颜色选择器");
+                group->AddChild(swatch);
+
+                auto name = MakeLabel(option.name, 10.5f, GetUiPalette().text);
+                group->AddChild(name);
+
+                std::wstring dotText;
+                for (int dot = 0; dot < static_cast<int>(host.softAccents.size()) - i; ++dot)
+                {
+                    dotText += L"\u25CF";
+                }
+                auto dots = MakeLabel(dotText, 6.5f, GetUiPalette().textSecondary);
+                dots->SetToolTip(L"视觉舒适度 " + std::to_wstring(host.softAccents.size() - i)
+                    + L"/" + std::to_wstring(host.softAccents.size()));
+                group->AddChild(dots);
+
+                softRows[i] = SoftRowUi{ toggle, swatch, name, dots };
+                optionsRow->AddChild(group);
+            }
+            auto optionsStretch = std::make_shared<ZufyUI::Label>(L"");
+            optionsStretch->SetHeight(1.0f);
+            optionsStretch->SetHorizontalStretchWeight(1.0f);
+            optionsRow->AddChild(optionsStretch);
+            softColumn->AddChild(optionsRow);
+
+            auto previewRow = std::make_shared<ZufyUI::RowBox>();
+            previewRow->SetHeight(24.0f);
+            previewRow->SetSpacing(10.0f);
+            previewRow->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+            previewRow->AddChild(MakeLabel(L"即时预览", 9.5f, GetUiPalette().textSecondary));
+
+            softPreviewButton = std::make_shared<ZufyUI::Button>(L"次要按钮");
+            softPreviewButton->SetWidth(76.0f);
+            softPreviewButton->SetHeight(24.0f);
+            softPreviewButton->SetPadding(0.0f);
+            softPreviewButton->SetCornerRadius(6.0f);
+            softPreviewButton->SetFont(Font(10.0f, true));
+            softPreviewButton->SetAutoSizeToText(false);
+            previewRow->AddChild(softPreviewButton);
+
+            softBluePreview = MakeLabel(L"状态提示", 10.0f, GetUiPalette().textSecondary);
+            softBluePreview->SetPadding(ZufyUI::Thickness(8, 3, 8, 3));
+            softBluePreview->SetBackgroundCornerRadius(6.0f);
+            previewRow->AddChild(softBluePreview);
+
+            softRosePreview = MakeLabel(L"提醒标签", 10.0f, GetUiPalette().textSecondary);
+            softRosePreview->SetPadding(ZufyUI::Thickness(8, 3, 8, 3));
+            softRosePreview->SetBackgroundCornerRadius(6.0f);
+            previewRow->AddChild(softRosePreview);
+
+            auto sandRow = std::make_shared<ZufyUI::RowBox>();
+            sandRow->SetSpacing(3.0f);
+            sandRow->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+            for (int i = 0; i < 3; ++i)
+            {
+                auto bar = std::make_shared<ZufyUI::Label>(L"");
+                bar->SetWidth(10.0f);
+                bar->SetHeight(10.0f);
+                bar->SetBackgroundCornerRadius(3.0f);
+                softSandBars.push_back(bar);
+                sandRow->AddChild(bar);
+            }
+            previewRow->AddChild(sandRow);
+            auto previewStretch = std::make_shared<ZufyUI::Label>(L"");
+            previewStretch->SetHeight(1.0f);
+            previewStretch->SetHorizontalStretchWeight(1.0f);
+            previewRow->AddChild(previewStretch);
+            softColumn->AddChild(previewRow);
+            softCard->SetContent(softColumn);
+            root->AddChild(softCard);
+        }
+
+        // ---- 状态 / 提醒标签 ----
+        auto softStatusTag = MakeLabel(L"", 10.5f, GetUiPalette().textSecondary);
+        softStatusTag->SetPadding(ZufyUI::Thickness(8, 3, 8, 3));
+        softStatusTag->SetBackgroundCornerRadius(6.0f);
+        auto softReminderTag = MakeLabel(L"取消会恢复原主题与柔色设置", 10.0f,
+            GetUiPalette().textSecondary);
+        softReminderTag->SetPadding(ZufyUI::Thickness(8, 3, 8, 3));
+        softReminderTag->SetBackgroundCornerRadius(6.0f);
+
+        auto statusRow = std::make_shared<ZufyUI::RowBox>();
+        statusRow->SetHeight(24.0f);
+        statusRow->SetSpacing(8.0f);
+        statusRow->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+        statusRow->AddChild(softStatusTag);
+        auto statusStretch = std::make_shared<ZufyUI::Label>(L"");
+        statusStretch->SetHeight(1.0f);
+        statusStretch->SetHorizontalStretchWeight(1.0f);
+        statusRow->AddChild(statusStretch);
+        statusRow->AddChild(softReminderTag);
+
+        // 导入 / 导出按钮提前创建，柔色切换时一并刷新次要按钮配色。
+        auto importButton = MakeSoftButton(L"导入主题", 96.0f);
+        importButton->SetHeight(30.0f);
+        auto exportButton = MakeGhostButton(L"导出当前主题", 112.0f);
+        exportButton->SetHeight(30.0f);
+
+        // 主题中心自身的明暗取自打开时的活动主题：切换预览主题时对话框外观保持不变。
+        const bool dialogDark = GetUiPalette().dark;
+        const auto softAt = [&host, dialogDark](SoftAccentSlot slot) -> UiSoftAccent
+        {
+            UiSoftAccent result;
+            for (const ThemeCenterSoftAccent& option : host.softAccents)
+            {
+                if (option.slot != slot)
+                {
+                    continue;
+                }
+                result.fillValue = option.fill;
+                result.fill = UiColor(option.fill);
+                result.textValue = DeriveSoftAccentFillText(option.fill, option.textOnLight);
+                result.text = UiColor(result.textValue);
+                result.pageTextValue = dialogDark ? option.textOnDark : option.textOnLight;
+                result.pageText = UiColor(result.pageTextValue);
+                result.enabled = option.enabled;
+                break;
+            }
+            return result;
+        };
+        const auto styleSoftTag = [](const std::shared_ptr<ZufyUI::Label>& tag,
+            const UiSoftAccent& soft)
+        {
+            if (tag == nullptr)
+            {
+                return;
+            }
+            if (soft.enabled)
+            {
+                tag->SetBackgroundColor(soft.fill);
+                tag->SetTextColor(soft.text);
+            }
+            else
+            {
+                tag->SetBackgroundColor(ZufyUI::Color::FromArgb(0, 0, 0, 0));
+                tag->SetTextColor(GetUiPalette().textSecondary);
+            }
+        };
+
+        refreshSoft = [&host, softRows, softAt, styleSoftTag, softPreviewButton,
+            softBluePreview, softRosePreview, softSandBars, softStatusTag, softReminderTag,
+            importButton]()
+        {
+            for (int i = 0; i < static_cast<int>(softRows.size()); ++i)
+            {
+                const SoftRowUi& ui = softRows[i];
+                if (i >= static_cast<int>(host.softAccents.size()))
+                {
+                    continue;
+                }
+                const ThemeCenterSoftAccent& option = host.softAccents[i];
+                const UiSoftAccent soft = softAt(option.slot);
+                ui.toggle->SetColors(soft.enabled ? soft.pageText : GetUiPalette().border,
+                    GetUiPalette().surfaceAlt, GetUiPalette().surface);
+                ui.swatch->SetColors(soft.fill,
+                    UiColor(MixThemeColor(soft.fillValue, 0xFFFFFF, 0.2f)),
+                    UiColor(MixThemeColor(soft.fillValue, 0x000000, 0.2f)));
+                ui.name->SetTextColor(soft.enabled ? GetUiPalette().text
+                    : GetUiPalette().textSecondary);
+            }
+
+            const UiSoftAccent sage = softAt(SoftAccentSlot::SAGE);
+            const UiSoftAccent blue = softAt(SoftAccentSlot::BLUE);
+            const UiSoftAccent sand = softAt(SoftAccentSlot::SAND);
+            const UiSoftAccent rose = softAt(SoftAccentSlot::ROSE);
+            ApplySoftButtonColors(softPreviewButton, sage);
+            ApplySoftButtonColors(importButton, sage);
+            styleSoftTag(softBluePreview, blue);
+            styleSoftTag(softRosePreview, rose);
+            styleSoftTag(softStatusTag, blue);
+            styleSoftTag(softReminderTag, rose);
+            const ZufyUI::Color sandColor = sand.enabled ? sand.fill : GetUiPalette().border;
+            for (const std::shared_ptr<ZufyUI::Label>& bar : softSandBars)
+            {
+                bar->SetBackgroundColor(sandColor);
+            }
+            const ZufyUI::Color dotColor = sand.enabled ? sand.pageText
+                : GetUiPalette().textDisabled;
+            for (const SoftRowUi& ui : softRows)
+            {
+                ui.dots->SetTextColor(dotColor);
+            }
+        };
+
+        // 开关与取色器的信号在控件创建后统一接线，确保刷新逻辑已就绪。
+        for (int i = 0; i < static_cast<int>(host.softAccents.size()); ++i)
+        {
+            const SoftRowUi ui = softRows[i];
+            ui.toggle->Connect(ui.toggle->Toggled, [&host, &refreshSoft, i](bool on)
+            {
+                host.softAccents[i].enabled = on;
+                if (host.onSoftAccentToggle)
+                {
+                    host.onSoftAccentToggle(i, on);
+                }
+                if (refreshSoft)
+                {
+                    refreshSoft();
+                }
+            });
+            ui.swatch->Connect(ui.swatch->Clicked, [dialog, &host, &refreshSoft, i]()
+            {
+                ZufyUI::ColorDialog::Options options;
+                options.fullOpen = true;
+                options.allowCustom = true;
+                for (const ThemeCenterSoftAccent& item : host.softAccents)
+                {
+                    options.custom.push_back(UiColor(item.fill));
+                }
+                const auto picked = ZufyUI::ColorDialog::Pick(dialog->GetHwnd(),
+                    UiColor(host.softAccents[i].fill), options);
+                if (!picked)
+                {
+                    return;
+                }
+                const uint32_t fill = RgbValue(*picked);
+                host.softAccents[i].fill = fill;
+                host.softAccents[i].textOnLight = DeriveSoftAccentText(fill, false);
+                host.softAccents[i].textOnDark = DeriveSoftAccentText(fill, true);
+                if (host.onSoftAccentColor)
+                {
+                    host.onSoftAccentColor(i, fill);
+                }
+                if (refreshSoft)
+                {
+                    refreshSoft();
+                }
+            });
+        }
+
         // ---- 主题卡片网格 ----
         // 主题数量随内置 / 用户主题增长，固定高度对话框会被 3 行以上卡片撑破并挤掉底部按钮，
         // 因此网格放入纵向滚动容器，行数超出可视区时可滚动查看。
@@ -1620,8 +1944,6 @@ namespace easypad
         grid->SetSpacing(10.0f);
         std::vector<std::shared_ptr<ZufyUI::Card>> cards;
         cards.reserve(host.items.size());
-
-        auto statusLabel = MakeLabel(L"", 11.0f, GetUiPalette().textSecondary);
 
         auto previewCard = [&](int index) -> std::shared_ptr<ZufyUI::Button>
         {
@@ -1709,7 +2031,7 @@ namespace easypad
             button->SetContent(card);
             button->SetToolTip(item.name);
             button->SetAccessibleName(item.name);
-            button->Connect(button->Clicked, [&host, &cards, index, statusLabel]()
+            button->Connect(button->Clicked, [&host, &cards, &refreshSoft, index, softStatusTag]()
             {
                 host.selected = index;
                 for (int i = 0; i < static_cast<int>(cards.size()); ++i)
@@ -1721,7 +2043,11 @@ namespace easypad
                 {
                     host.onPreview(index);
                 }
-                statusLabel->SetText(L"当前主题：" + host.items[index].name);
+                if (refreshSoft)
+                {
+                    refreshSoft();
+                }
+                softStatusTag->SetText(L"当前主题：" + host.items[index].name);
             });
             return button;
         };
@@ -1756,8 +2082,6 @@ namespace easypad
         actionsStretch->SetHorizontalStretchWeight(1.0f);
         actions->AddChild(actionsStretch);
 
-        auto importButton = MakeSoftButton(L"导入主题", 96.0f);
-        importButton->SetHeight(30.0f);
         importButton->Connect(importButton->Clicked, [&host]()
         {
             if (host.onImport)
@@ -1767,8 +2091,6 @@ namespace easypad
         });
         actions->AddChild(importButton);
 
-        auto exportButton = MakeGhostButton(L"导出当前主题", 112.0f);
-        exportButton->SetHeight(30.0f);
         exportButton->Connect(exportButton->Clicked, [&host]()
         {
             if (host.onExport)
@@ -1785,8 +2107,9 @@ namespace easypad
                 host.onFollowSystem(on);
             }
         });
-        statusLabel->SetText(L"当前主题：" + host.items[host.selected].name);
-        root->AddChild(statusLabel);
+        softStatusTag->SetText(L"当前主题：" + host.items[host.selected].name);
+        refreshSoft();
+        root->AddChild(statusRow);
         root->AddChild(actions);
 
         auto footer = std::make_shared<ZufyUI::RowBox>();
@@ -1997,7 +2320,7 @@ namespace easypad
         });
         footer->AddChild(cancel);
 
-        auto discard = MakeSoftButton(L"不保存", 96.0f);
+        auto discard = MakeSoftButton(L"不保存", 96.0f, SoftAccentSlot::ROSE);
         discard->Connect(discard->Clicked, [dialog, &choice]()
         {
             choice = ExitChoice::DISCARD;
