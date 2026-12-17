@@ -266,6 +266,7 @@ namespace easypad
                 item["eol"] = EolName(document.eol);
                 item["caret"] = document.caret;
                 item["dirty"] = document.dirty;
+                item["tabColor"] = document.tabColor;
                 item["text"] = document.text;
                 documents.push_back(std::move(item));
             }
@@ -371,6 +372,12 @@ namespace easypad
                 document.text = item.value("text", std::string());
                 document.caret = item.value("caret", std::size_t{ 0 });
                 document.dirty = item.value("dirty", false);
+                // 旧会话文件无该字段时默认为 0（跟随主题）。
+                // 真实颜色编码为 0xFFRRGGBB（前缀区分黑色与"默认"），非法值回退为默认。
+                const uint64_t rawColor = item.value("tabColor", uint64_t{ 0 });
+                document.tabColor = (rawColor == 0
+                    || (rawColor <= 0xFFFFFFFFu && (rawColor >> 24) == 0xFF))
+                    ? static_cast<uint32_t>(rawColor) : 0;
                 if (document.caret > document.text.size())
                 {
                     document.caret = document.text.size();

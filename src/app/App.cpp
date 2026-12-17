@@ -333,6 +333,23 @@ namespace easypad
             return color;
         }
 
+        /** @brief 标签填充与文字色：带颜色时以该色填充并推导可读文字色，否则回传调用方的默认色。 */
+        void TabFillColors(uint32_t tabColor, bool dark,
+            ZufyUI::Color& normal, ZufyUI::Color& hover, ZufyUI::Color& pressed,
+            ZufyUI::Color& text)
+        {
+            if ((tabColor >> 24) != 0xFF)
+            {
+                return;  // 无自定义颜色，保留调用方已设置的默认色
+            }
+            const uint32_t rgb = tabColor & 0xFFFFFFu;
+            const uint32_t toward = dark ? 0xFFFFFFu : 0x000000u;
+            normal = UiColor(rgb);
+            hover = UiColor(MixThemeColor(rgb, toward, 0.10f));
+            pressed = UiColor(MixThemeColor(rgb, toward, 0.18f));
+            text = UiColor(DeriveSoftAccentFillText(rgb, dark ? 0xFFFFFFu : 0x000000u));
+        }
+
         int MixChannel(int from, int to, float amount)
         {
             const int a = from & 0xFF;
@@ -3558,6 +3575,7 @@ namespace easypad
             saved.text = document.text;
             saved.caret = document.caret;
             saved.dirty = document.dirty;
+            saved.tabColor = document.tabColor;
             state.documents.push_back(std::move(saved));
         }
 
@@ -3588,6 +3606,7 @@ namespace easypad
             document.text = saved.text;
             document.caret = saved.caret;
             document.dirty = saved.dirty;
+            document.tabColor = saved.tabColor;
             document.viewMode = document.language == TextLanguage::MARKDOWN ? 1 : 0;
 
             if (!document.path.empty())
@@ -3915,6 +3934,33 @@ namespace easypad
         UpdateStatus();
     }
 
+    void App::SetTabColor(int index)
+    {
+        if (index < 0 || index >= static_cast<int>(documents_.size()))
+        {
+            return;
+        }
+        const uint32_t color = ShowTabColorDialog(window_, documents_[index].tabColor);
+        if (color == 0 || color == documents_[index].tabColor)
+        {
+            return;
+        }
+        documents_[index].tabColor = color;
+        RefreshTabStrip();
+        SaveSession();
+    }
+
+    void App::ResetTabColor(int index)
+    {
+        if (index < 0 || index >= static_cast<int>(documents_.size()))
+        {
+            return;
+        }
+        documents_[index].tabColor = 0;
+        RefreshTabStrip();
+        SaveSession();
+    }
+
     void App::CloseDocument(int index)
     {
         if (index < 0 || index >= static_cast<int>(documents_.size()))
@@ -4166,6 +4212,7 @@ namespace easypad
         const ZufyUI::Color pressed = theme.Get(ZufyUI::ThemeRole::ControlPressed);
         const ZufyUI::Color accent = theme.Get(ZufyUI::ThemeRole::Accent);
         const ZufyUI::Color secondary = theme.Get(ZufyUI::ThemeRole::TextSecondary);
+        const bool dark = themeSystem_.Resolved().dark;
 
         // 文档结构发生变化：代数递增，之前排队的切换请求自动作废。
         ++documentEpoch_;
@@ -4215,6 +4262,16 @@ namespace easypad
                 tabButton->SetColors(Transparent(), hover, pressed);
                 tabButton->SetTextColor(secondary);
             }
+            ZufyUI::Color tabNormal;
+            ZufyUI::Color tabHover;
+            ZufyUI::Color tabPressed;
+            ZufyUI::Color tabText;
+            TabFillColors(document.tabColor, dark, tabNormal, tabHover, tabPressed, tabText);
+            if ((document.tabColor >> 24) == 0xFF)
+            {
+                tabButton->SetColors(tabNormal, tabHover, tabPressed);
+                tabButton->SetTextColor(tabText);
+            }
             tabButton->Connect(tabButton->Clicked, [this, slot]()
             {
                 // 拖动排序结束的松开动作可能仍会触发 Clicked，此处跳过以避免误切换
@@ -4239,6 +4296,8 @@ namespace easypad
                 menu->AddItem(L"关闭其他所有标签", [this, slot]() { CloseOtherTabs(*slot); });
                 menu->AddSeparator();
                 menu->AddItem(L"重命名标签…", [this, slot]() { RenameTab(*slot); });
+                menu->AddItem(L"设置标签颜色…", [this, slot]() { SetTabColor(*slot); });
+                menu->AddItem(L"恢复默认颜色", [this, slot]() { ResetTabColor(*slot); });
                 return menu;
             };
             tabButton->SetContextMenuFactory(tabMenuFactory);
@@ -4305,6 +4364,7 @@ namespace easypad
         const ZufyUI::Color pressed = theme.Get(ZufyUI::ThemeRole::ControlPressed);
         const ZufyUI::Color accent = theme.Get(ZufyUI::ThemeRole::Accent);
         const ZufyUI::Color secondary = theme.Get(ZufyUI::ThemeRole::TextSecondary);
+        const bool dark = themeSystem_.Resolved().dark;
 
         const auto styleButton = [&](int index)
         {
@@ -4324,6 +4384,17 @@ namespace easypad
                 button.SetColors(Transparent(), hover, pressed);
                 button.SetTextColor(secondary);
                 button.SetFont(MakeFont(12.0f, false));
+            }
+            const uint32_t tabColor = documents_[static_cast<std::size_t>(index)].tabColor;
+            ZufyUI::Color tabNormal;
+            ZufyUI::Color tabHover;
+            ZufyUI::Color tabPressed;
+            ZufyUI::Color tabText;
+            TabFillColors(tabColor, dark, tabNormal, tabHover, tabPressed, tabText);
+            if ((tabColor >> 24) == 0xFF)
+            {
+                button.SetColors(tabNormal, tabHover, tabPressed);
+                button.SetTextColor(tabText);
             }
         };
 

@@ -225,6 +225,59 @@ namespace easypad
             }
             return ++counters[depth];
         }
+
+        /** @brief 被删除文本是否含完整的有序列表项行，并返回首个编号。 */
+        bool findDeletedOrderedItem(const std::string& newText, std::size_t deletionPosition,
+            const std::string& deletedText, int& firstNumber)
+        {
+            firstNumber = 0;
+            if (deletedText.empty())
+            {
+                return false;
+            }
+            const std::size_t position = std::min(deletionPosition, newText.size());
+            const bool startsAtLineStart = position == 0 || newText[position - 1] == '\n';
+
+            std::vector<std::string> lines;
+            std::size_t start = 0;
+            while (start <= deletedText.size())
+            {
+                const std::size_t newline = deletedText.find('\n', start);
+                if (newline == std::string::npos)
+                {
+                    lines.push_back(deletedText.substr(start));
+                    break;
+                }
+                lines.push_back(deletedText.substr(start, newline - start));
+                start = newline + 1;
+            }
+
+            bool found = false;
+            for (std::size_t i = 0; i < lines.size(); ++i)
+            {
+                const bool startsLine = (i > 0) || startsAtLineStart;
+                const bool hasLineBreak = (i + 1 < lines.size());
+                if (!startsLine || !hasLineBreak)
+                {
+                    continue;
+                }
+                std::string line = lines[i];
+                if (!line.empty() && line.back() == '\r')
+                {
+                    line.pop_back();
+                }
+                const ParsedListLine parsed = parseListLine(line);
+                if (parsed.isList && parsed.kind == MarkdownListKind::ORDERED)
+                {
+                    if (!found)
+                    {
+                        firstNumber = parsed.orderedNumber;
+                        found = true;
+                    }
+                }
+            }
+            return found;
+        }
     }
 
     ListEditResult toggleList(const std::string& text, std::size_t selectionStart,
@@ -416,6 +469,144 @@ namespace easypad
         result.replaceFrom = position;
         result.replaceTo = position;
         result.insert = "\n" + parsed.indent + prefix;
+        return result;
+    }
+
+    ListEditResult renumberOrderedListAfterDelete(const std::string& text,
+        std::size_t deletionPosition, const std::string& deletedText)
+    {
+        ListEditResult result;
+        int firstDeletedNumber = 0;
+        if (!findDeletedOrderedItem(text, deletionPosition, deletedText, firstDeletedNumber))
+        {
+            return result;
+        }
+
+        const std::size_t position = std::min(deletionPosition, text.size());
+
+        auto isOrderedLine = [&text](std::size_t lineStart, std::size_t lineEnd)
+        {
+            std::string line = text.substr(lineStart, lineEnd - lineStart);
+            if (!line.empty() && line.back() == '\r')
+            {
+                line.pop_back();
+            }
+            const ParsedListLine parsed = parseListLine(line);
+            return parsed.isList && parsed.kind == MarkdownListKind::ORDERED;
+        };
+
+        // 删除点所在行可能已与上一行合并，优先取当前行，其次上一行作为列表块锚点。
+        std::size_t anchorStart = lineStartAt(text, position);
+        std::size_t anchorEnd = lineEndAt(text, anchorStart);
+        if (!isOrderedLine(anchorStart, anchorEnd))
+        {
+            if (anchorStart == 0)
+            {
+                return result;
+            }
+            anchorEnd = anchorStart - 1;
+            anchorStart = lineStartAt(text, anchorEnd);
+            if (!isOrderedLine(anchorStart, anchorEnd))
+            {
+                return result;
+            }
+        }
+
+        // 向上下扩展连续的有序列表项行，得到受影响的列表块。
+        std::size_t blockStart = anchorStart;
+        while (blockStart > 0)
+        {
+            const std::size_t prevEnd = blockStart - 1;
+            const std::size_t prevStart = lineStartAt(text, prevEnd);
+            if (!isOrderedLine(prevStart, prevEnd))
+            {
+                break;
+            }
+            blockStart = prevStart;
+        }
+
+        std::size_t blockEnd = lineEndAt(text, anchorStart);
+        while (blockEnd < text.size())
+        {
+            const std::size_t nextStart = blockEnd + 1;
+            if (nextStart > text.size())
+            {
+                break;
+            }
+            const std::size_t nextEnd = lineEndAt(text, nextStart);
+            if (!isOrderedLine(nextStart, nextEnd))
+            {
+                break;
+            }
+            blockEnd = nextEnd;
+        }
+
+        // 顶层起始编号：块首被删时沿用被删首项编号，否则沿用块首现有编号。
+        int baseNumber = 1;
+        if (deletionPosition <= blockStart && firstDeletedNumber > 0)
+        {
+            baseNumber = firstDeletedNumber;
+        }
+        else
+        {
+            std::string firstLine = text.substr(blockStart, lineEndAt(text, blockStart) - blockStart);
+            if (!firstLine.empty() && firstLine.back() == '\r')
+            {
+                firstLine.pop_back();
+            }
+            const ParsedListLine parsed = parseListLine(firstLine);
+            if (parsed.isList && parsed.kind == MarkdownListKind::ORDERED)
+            {
+                baseNumber = parsed.orderedNumber;
+            }
+        }
+        if (baseNumber <= 0)
+        {
+            baseNumber = 1;
+        }
+
+        std::vector<int> counters;
+        std::size_t cursor = blockStart;
+        while (true)
+        {
+            const std::size_t end = lineEndAt(text, cursor);
+            std::string line = text.substr(cursor, end - cursor);
+            if (!line.empty() && line.back() == '\r')
+            {
+                line.pop_back();
+            }
+            const ParsedListLine parsed = parseListLine(line);
+            if (parsed.isList && parsed.kind == MarkdownListKind::ORDERED)
+            {
+                const std::size_t depth = indentWidth(parsed.indent) / INDENT_SPACES;
+                if (counters.size() <= depth)
+                {
+                    counters.resize(depth + 1, 0);
+                }
+                else if (counters.size() > depth + 1)
+                {
+                    counters.resize(depth + 1);
+                }
+                if (depth == 0 && counters[0] == 0)
+                {
+                    counters[0] = baseNumber - 1;
+                }
+                const int number = ++counters[depth];
+                const std::string prefix = orderedMarker(number, parsed.orderedDelimiter);
+                const std::size_t from = cursor + parsed.indentLength;
+                const std::size_t to = cursor + parsed.markerEnd;
+                if (from <= to && to <= text.size()
+                    && text.compare(from, to - from, prefix) != 0)
+                {
+                    result.changes.push_back({ from, to, prefix });
+                }
+            }
+            if (end >= blockEnd)
+            {
+                break;
+            }
+            cursor = end + 1;
+        }
         return result;
     }
 

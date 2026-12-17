@@ -58,6 +58,19 @@ namespace easypad
     ListEnterResult continueListOnEnter(const std::string& text, std::size_t caret);
 
     /**
+     * @brief 删除有序列表项后重排受影响列表块剩余项的序号。
+     * @details 仅当 deletedText 含完整的「有序列表项行」（从行首开始并包含行尾换行）
+     *          时触发；对删除位置相邻的连续有序列表块按缩进层级连续编号，
+     *          顶层沿用删除前该块的首项编号，嵌套层级从 1 开始，保留缩进与分隔符。
+     * @param text 删除后的完整文档文本。
+     * @param deletionPosition 删除点在新文本中的字节偏移。
+     * @param deletedText 本次删除的原始文本。
+     * @return 重排替换集合；无需调整时为空。
+     */
+    ListEditResult renumberOrderedListAfterDelete(const std::string& text,
+        std::size_t deletionPosition, const std::string& deletedText);
+
+    /**
      * @brief 按从后往前的顺序应用一组不重叠的替换，便于测试或批量编辑。
      */
     std::string applyTextChanges(const std::string& text, const std::vector<TextChange>& changes);

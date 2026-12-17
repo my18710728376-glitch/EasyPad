@@ -1578,6 +1578,28 @@ namespace easypad
         return result;
     }
 
+    uint32_t ShowTabColorDialog(ZufyUI::Window& owner, uint32_t currentColor)
+    {
+        ZufyUI::ColorDialog::Options options;
+        options.fullOpen = true;
+        options.allowCustom = true;
+        // 预设色：与内置柔色呼应的一组常见色，便于快速选择。
+        for (const uint32_t preset : {
+            0xE5574Fu, 0xE8A33Du, 0x8DA101u, 0x18BDB3u,
+            0x3AA0FFu, 0x7C6BD6u, 0xD66FA8u, 0x607D8Bu })
+        {
+            options.custom.push_back(Hex(preset));
+        }
+        const uint32_t initial = (currentColor >> 24) == 0xFF
+            ? (currentColor & 0xFFFFFFu) : GetUiPalette().accentValue;
+        const auto picked = ZufyUI::ColorDialog::Pick(owner.GetHwnd(), Hex(initial), options);
+        if (!picked)
+        {
+            return 0;
+        }
+        return 0xFF000000u | RgbValue(*picked);
+    }
+
     void ShowThemeCenterDialog(ZufyUI::Window& owner, ThemeCenterHost host)
     {
         auto dialog = CreateModalWindow(owner, 796, 600, L"主题预览中心");

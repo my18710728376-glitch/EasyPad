@@ -64,6 +64,7 @@ namespace easypad
             bool dirty = false;
             int viewMode = 0;   // 0 = 编辑，1 = 分屏，2 = 预览
             std::size_t caret = 0;
+            uint32_t tabColor = 0;  // 0xRRGGBB 标签颜色，0 = 跟随主题默认
             std::vector<TextIssue> issues;
         };
 
@@ -88,6 +89,8 @@ namespace easypad
         void CloseTabsToRight(int index);
         void CloseOtherTabs(int index);
         void RenameTab(int index);
+        void SetTabColor(int index);
+        void ResetTabColor(int index);
         void CloseDocument(int index);
         bool CanCloseApplication();
         void ActivateDocument(int index, bool force = false);

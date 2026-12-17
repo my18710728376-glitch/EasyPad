@@ -250,6 +250,8 @@ namespace easypad
         }
 
         loading_ = true;
+        pendingListRenumber_ = false;
+        pendingDeletedText_.clear();
         SendMessageW(sciWindow_, SCI_SETTEXT, 0, reinterpret_cast<LPARAM>(utf8Text.c_str()));
         SendMessageW(sciWindow_, SCI_EMPTYUNDOBUFFER, 0, 0);
         SendMessageW(sciWindow_, SCI_SETSAVEPOINT, 0, 0);
@@ -1436,6 +1438,77 @@ namespace easypad
         return static_cast<int>(std::min<UINT>(lines, 100));
     }
 
+    void EditorHost::ApplyPendingOrderedListRenumber()
+    {
+        if (!pendingListRenumber_)
+        {
+            return;
+        }
+        pendingListRenumber_ = false;
+        if (sciWindow_ == nullptr || loading_ || suppressListRenumber_
+            || (language_ != TextLanguage::MARKDOWN && language_ != TextLanguage::PLAIN_TEXT))
+        {
+            pendingDeletedText_.clear();
+            return;
+        }
+
+        const std::size_t position = pendingRenumberPosition_;
+        const std::string deletedText = std::move(pendingDeletedText_);
+        pendingDeletedText_.clear();
+
+        const std::string text = GetText();
+        const ListEditResult result = renumberOrderedListAfterDelete(text, position, deletedText);
+        if (result.changes.empty())
+        {
+            return;
+        }
+
+        suppressListRenumber_ = true;
+        const std::size_t selectionStart = GetSelectionStart();
+        const std::size_t selectionEnd = GetSelectionEnd();
+
+        std::vector<TextChange> descending = result.changes;
+        std::sort(descending.begin(), descending.end(),
+            [](const TextChange& left, const TextChange& right) { return left.from > right.from; });
+
+        SendMessageW(sciWindow_, SCI_BEGINUNDOACTION, 0, 0);
+        for (const TextChange& change : descending)
+        {
+            ReplaceRange(change.from, change.to, change.insert);
+        }
+        SendMessageW(sciWindow_, SCI_ENDUNDOACTION, 0, 0);
+
+        std::vector<TextChange> ascending = result.changes;
+        std::sort(ascending.begin(), ascending.end(),
+            [](const TextChange& left, const TextChange& right) { return left.from < right.from; });
+        const auto mapPosition = [&ascending](std::size_t offset)
+        {
+            std::int64_t delta = 0;
+            for (const TextChange& change : ascending)
+            {
+                if (offset <= change.from)
+                {
+                    break;
+                }
+                if (offset >= change.to)
+                {
+                    delta += static_cast<std::int64_t>(change.insert.size())
+                        - static_cast<std::int64_t>(change.to - change.from);
+                    continue;
+                }
+                return static_cast<std::size_t>(static_cast<std::int64_t>(change.from) + delta
+                    + static_cast<std::int64_t>(change.insert.size()));
+            }
+            return static_cast<std::size_t>(std::max<std::int64_t>(
+                0, static_cast<std::int64_t>(offset) + delta));
+        };
+        const std::size_t newStart = mapPosition(selectionStart);
+        const std::size_t newEnd = mapPosition(selectionEnd);
+        SendMessageW(sciWindow_, SCI_SETSEL, static_cast<WPARAM>(newStart), static_cast<LPARAM>(newEnd));
+        SendMessageW(sciWindow_, SCI_SCROLLCARET, 0, 0);
+        suppressListRenumber_ = false;
+    }
+
     LRESULT CALLBACK EditorHost::SubclassProc(HWND hwnd, UINT message, WPARAM wParam,
         LPARAM lParam, UINT_PTR, DWORD_PTR referenceData)
     {
@@ -1520,6 +1593,12 @@ namespace easypad
 
     LRESULT EditorHost::HandleMessage(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
     {
+        if (message == kListRenumberMessage)
+        {
+            ApplyPendingOrderedListRenumber();
+            return 0;
+        }
+
         // 滚轮可能落在宿主浮层而非 Scintilla 子窗口，这里统一转交分屏同步。
         if (message == WM_MOUSEWHEEL && callbacks_.onWheel)
         {
@@ -1549,6 +1628,23 @@ namespace easypad
                 if (!loading_
                     && (notification->modificationType & (SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT)) != 0)
                 {
+                    // 删除完成后再重排：SCN_MODIFIED 期间禁止修改文档，延迟到消息循环中执行。
+                    if ((notification->modificationType & SC_MOD_DELETETEXT) != 0
+                        && !suppressListRenumber_
+                        && (notification->modificationType & (SC_PERFORMED_UNDO | SC_PERFORMED_REDO)) == 0
+                        && (language_ == TextLanguage::MARKDOWN || language_ == TextLanguage::PLAIN_TEXT))
+                    {
+                        pendingListRenumber_ = true;
+                        pendingRenumberPosition_ = notification->position > 0
+                            ? static_cast<std::size_t>(notification->position) : 0;
+                        pendingDeletedText_.clear();
+                        if (notification->text != nullptr && notification->length > 0)
+                        {
+                            pendingDeletedText_.assign(notification->text,
+                                static_cast<std::size_t>(notification->length));
+                        }
+                        PostMessageW(hwnd, kListRenumberMessage, 0, 0);
+                    }
                     if (callbacks_.onTextModified)
                     {
                         callbacks_.onTextModified();

@@ -159,6 +159,8 @@ namespace easypad
             std::size_t selectionStart, std::size_t selectionEnd);
         void RestoreSelection(const std::vector<TextChange>& changes,
             std::size_t selectionStart, std::size_t selectionEnd);
+        /** @brief 删除有序列表项后延迟重排剩余项编号（避免在修改通知中重入改文档）。 */
+        void ApplyPendingOrderedListRenumber();
 
         ZufyUI::Window* window_ = nullptr;
         Callbacks callbacks_;
@@ -172,6 +174,10 @@ namespace easypad
         bool wrap_ = false;
         bool loading_ = false;
         bool suppressNextChar_ = false;
+        bool pendingListRenumber_ = false;
+        bool suppressListRenumber_ = false;
+        std::size_t pendingRenumberPosition_ = 0;
+        std::string pendingDeletedText_;
         /** @brief 换行模式下的总显示行数缓存：滚轮同步按行映射进度，避免每次事件遍历全文。 */
         mutable int cachedDisplayLineCount_ = 0;
         mutable bool displayLineCacheValid_ = false;
@@ -179,5 +185,6 @@ namespace easypad
         static constexpr UINT_PTR kInputSubclassId = 2;
         static constexpr UINT_PTR kContentTimerId = 101;
         static constexpr UINT_PTR kValidationTimerId = 102;
+        static constexpr UINT kListRenumberMessage = WM_APP + 0x41;
     };
 }

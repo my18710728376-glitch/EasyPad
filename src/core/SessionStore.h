@@ -2,6 +2,7 @@
 
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -23,6 +24,7 @@ namespace easypad
         std::string text;                          // 完整 UTF-8 文本（包含未保存修改）
         std::size_t caret = 0;                     // 关闭前的字节偏移
         bool dirty = false;
+        uint32_t tabColor = 0;                     // 0xRRGGBB 标签颜色，0 = 跟随主题默认
     };
 
     /** @brief 一次会话的完整快照。 */

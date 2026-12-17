@@ -125,6 +125,9 @@ namespace easypad
     /** @brief 标签页重命名对话框；返回空字符串表示取消。 */
     std::wstring ShowRenameTabDialog(ZufyUI::Window& owner, const std::wstring& currentName);
 
+    /** @brief 标签页颜色选择对话框；返回 0xFFRRGGBB，0 表示取消。 */
+    uint32_t ShowTabColorDialog(ZufyUI::Window& owner, uint32_t currentColor);
+
     /** @brief 格式化失败对话框，展示错误行列与详细信息。 */
     void ShowFormatErrorDialog(ZufyUI::Window& owner, int line, int column,
         const std::wstring& message, const std::wstring& languageName);

@@ -312,6 +312,66 @@ TEST_CASE("Markdown 列表：缩进与反缩进", "[list]")
     REQUIRE(applyTextChanges(indented, outdent.changes) == "a\nb");
 }
 
+TEST_CASE("Markdown 列表：删除有序列表项后重排剩余编号", "[list]")
+{
+    using namespace easypad;
+
+    // 删除第一项：原 2、3 变为 1、2
+    {
+        const std::string after = "2. b\n3. c\n";
+        const ListEditResult result = renumberOrderedListAfterDelete(after, 0, "1. a\n");
+        REQUIRE(applyTextChanges(after, result.changes) == "1. b\n2. c\n");
+    }
+    // 删除中间项：原 1、3 变为 1、2
+    {
+        const std::string after = "1. a\n3. c\n";
+        const ListEditResult result = renumberOrderedListAfterDelete(after, 5, "2. b\n");
+        REQUIRE(applyTextChanges(after, result.changes) == "1. a\n2. c\n");
+    }
+    // 删除连续多项
+    {
+        const std::string after = "1. a\n4. d\n";
+        const ListEditResult result = renumberOrderedListAfterDelete(after, 5, "2. b\n3. c\n");
+        REQUIRE(applyTextChanges(after, result.changes) == "1. a\n2. d\n");
+    }
+    // 删除最后一项：已有编号保持不变
+    {
+        const std::string after = "1. a\n2. b\n";
+        const ListEditResult result = renumberOrderedListAfterDelete(after, after.size(), "3. c\n");
+        REQUIRE(applyTextChanges(after, result.changes) == after);
+    }
+    // 自定义起始编号在删除首项 / 中项后保持
+    {
+        const std::string afterMid = "5. a\n7. c\n";
+        const ListEditResult midResult = renumberOrderedListAfterDelete(afterMid, 5, "6. b\n");
+        REQUIRE(applyTextChanges(afterMid, midResult.changes) == "5. a\n6. c\n");
+
+        const std::string afterFirst = "6. b\n7. c\n";
+        const ListEditResult firstResult = renumberOrderedListAfterDelete(afterFirst, 0, "5. a\n");
+        REQUIRE(applyTextChanges(afterFirst, firstResult.changes) == "5. b\n6. c\n");
+    }
+    // 嵌套列表按缩进层级重排，保留缩进与分隔符
+    {
+        const std::string after = "1. a\n  1. x\n  3. z\n2. b\n";
+        const ListEditResult result = renumberOrderedListAfterDelete(after, 12, "  2. y\n");
+        REQUIRE(applyTextChanges(after, result.changes) == "1. a\n  1. x\n  2. z\n2. b\n");
+
+        const std::string paren = "1) a\n3) c\n";
+        const ListEditResult parenResult = renumberOrderedListAfterDelete(paren, 5, "2) b\n");
+        REQUIRE(applyTextChanges(paren, parenResult.changes) == "1) a\n2) c\n");
+    }
+    // 删除内容不构成完整有序列表项行时不触发
+    {
+        const std::string after = "intro\n2. b\n4. d\n";
+        const ListEditResult result = renumberOrderedListAfterDelete(after, 0, "plain\n");
+        REQUIRE(result.changes.empty());
+
+        const std::string partial = "1. a\n2. c\n";
+        const ListEditResult partialResult = renumberOrderedListAfterDelete(partial, 5, "2. b");
+        REQUIRE(partialResult.changes.empty());
+    }
+}
+
 TEST_CASE("Markdown 预览：标题、任务、代码与内联样式", "[markdown]")
 {
     using namespace easypad;
@@ -1040,6 +1100,7 @@ TEST_CASE("会话：多文档与未保存内容可完整还原", "[session]")
         document.text = "# 标题\n\n未保存的修改\n";
         document.caret = 7;
         document.dirty = true;
+        document.tabColor = 0xFF18BDB3u;
         state.documents.push_back(document);
     }
     {
@@ -1049,6 +1110,7 @@ TEST_CASE("会话：多文档与未保存内容可完整还原", "[session]")
         document.text = "草稿内容";
         document.caret = 6;
         document.dirty = true;
+        document.tabColor = 0xFF000000u;  // 黑色须与"默认 0"区分
         state.documents.push_back(document);
     }
 
@@ -1066,9 +1128,11 @@ TEST_CASE("会话：多文档与未保存内容可完整还原", "[session]")
     REQUIRE(loaded.documents[0].text == "# 标题\n\n未保存的修改\n");
     REQUIRE(loaded.documents[0].caret == 7);
     REQUIRE(loaded.documents[0].dirty);
+    REQUIRE(loaded.documents[0].tabColor == 0xFF18BDB3u);
     REQUIRE(loaded.documents[1].path.empty());
     REQUIRE(loaded.documents[1].text == "草稿内容");
     REQUIRE(loaded.documents[1].dirty);
+    REQUIRE(loaded.documents[1].tabColor == 0xFF000000u);
 
     // 模拟跨重启：再次读取同一文件，内容保持一致
     SessionState restarted;
@@ -1125,6 +1189,42 @@ TEST_CASE("会话：损坏文件不破坏旧快照且可覆盖保存", "[session
     REQUIRE(loaded.documents.size() == 1);
     REQUIRE(loaded.documents[0].text == "新内容");
     REQUIRE(loaded.documents[0].caret == 2);
+
+    std::error_code code;
+    std::filesystem::remove(path, code);
+}
+
+TEST_CASE("会话：标签颜色缺失或非法时回退默认", "[session]")
+{
+    using namespace easypad;
+
+    const std::filesystem::path path =
+        std::filesystem::temp_directory_path() / "easypad-session-tabcolor.json";
+
+    // 旧版本会话文件没有 tabColor 字段，应回退为默认 0。
+    {
+        std::ofstream legacy(path, std::ios::binary | std::ios::trunc);
+        legacy << "{\"version\":1,\"activeIndex\":0,\"documents\":["
+               << "{\"path\":\"\",\"name\":\"a.txt\",\"language\":\"纯文本\","
+               << "\"encoding\":\"UTF-8\",\"eol\":\"CRLF\",\"caret\":0,"
+               << "\"dirty\":false,\"text\":\"x\"}]}";
+    }
+    std::string error;
+    SessionState loaded;
+    REQUIRE(LoadSessionState(path.wstring(), loaded, error));
+    REQUIRE(loaded.documents.size() == 1);
+    REQUIRE(loaded.documents[0].tabColor == 0);
+
+    // 非法色值（未带 0xFF 前缀）同样回退为默认。
+    {
+        std::ofstream invalid(path, std::ios::binary | std::ios::trunc);
+        invalid << "{\"version\":1,\"activeIndex\":0,\"documents\":["
+                << "{\"name\":\"a.txt\",\"text\":\"x\",\"tabColor\":123}]}";
+    }
+    SessionState reloaded;
+    REQUIRE(LoadSessionState(path.wstring(), reloaded, error));
+    REQUIRE(reloaded.documents.size() == 1);
+    REQUIRE(reloaded.documents[0].tabColor == 0);
 
     std::error_code code;
     std::filesystem::remove(path, code);
