@@ -49,8 +49,8 @@ namespace easypad
         App(const App&) = delete;
         App& operator=(const App&) = delete;
 
-        /** @brief 创建窗口、构建界面并进入消息循环；可传入启动时要打开的文件。 */
-        int Run(const std::wstring& startupFile = L"");
+        /** @brief 创建窗口、构建界面并进入消息循环；可传入启动时要打开的文件列表。 */
+        int Run(const std::vector<std::wstring>& startupFiles = {});
 
     private:
         struct TextDocument
@@ -81,6 +81,8 @@ namespace easypad
         void NewDocument(TextLanguage language);
         void OpenFilesDialog();
         bool OpenPath(const std::wstring& path);
+        /** @brief 按传入顺序打开多个文件；已打开的文件只激活，不重复建标签。 */
+        void OpenPaths(const std::vector<std::wstring>& paths);
         bool SaveActiveDocument(bool saveAs);
         bool SaveDocument(int index, bool saveAs);
         bool RequestCloseDocument(int index);
@@ -404,6 +406,8 @@ namespace easypad
         std::vector<std::shared_ptr<int>> tabSlots_;
         /** @brief 上一次应用选中样式的标签下标，用于只刷新受影响的两个按钮。 */
         int styledActiveIndex_ = -1;
+        /** @brief 其他实例转发过来、待在当前消息循环内打开的文件路径。 */
+        std::vector<std::wstring> pendingOpenFiles_;
         /** @brief 待处理的标签切换请求（只保留最后一次点击）。 */
         int pendingTabIndex_ = -1;
         unsigned pendingTabEpoch_ = 0;

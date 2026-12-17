@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cwchar>
+#include <exception>
 #include <filesystem>
 #include <functional>
 #include <optional>
@@ -16,6 +17,7 @@
 #include "Scintilla.h"
 
 #include "core/DocumentIO.h"
+#include "core/InstanceIpc.h"
 #include "core/JsonService.h"
 #include "core/MarkdownInsertService.h"
 #include "core/MarkdownPreview.h"
@@ -26,6 +28,7 @@
 #include "core/YamlService.h"
 
 #include "AppFonts.h"
+#include "SingleInstance.h"
 #include "DiffWindow.h"
 #include "PreviewTableStyle.h"
 #include "UiDialogs.h"
@@ -57,6 +60,8 @@ namespace easypad
         constexpr UINT kFocusEditorMessage = WM_APP + 101;
         /** @brief 标签切换请求：在当前输入事件派发结束后统一处理。 */
         constexpr UINT kActivateTabMessage = WM_APP + 102;
+        /** @brief 跨进程转发的文件打开请求：避免同步打开文件阻塞发送端。 */
+        constexpr UINT kOpenFilesMessage = WM_APP + 103;
 
         /** @brief 工具栏“插入表格”按钮使用的轻量表格图形（无文字）。 */
         class TableInsertIcon : public ZufyUI::UIElement
@@ -1756,17 +1761,14 @@ namespace easypad
         }
     }
 
-    int App::Run(const std::wstring& startupFile)
+    int App::Run(const std::vector<std::wstring>& startupFiles)
     {
         if (!CreateWindowAndUi())
         {
             return 1;
         }
 
-        if (!startupFile.empty())
-        {
-            OpenPath(startupFile);
-        }
+        OpenPaths(startupFiles);
 
         // 显示前把窗口居中到主显示器工作区；每次启动都显式计算，不沿用上次位置。
         CenterMainWindow(window_.GetHwnd());
@@ -1851,6 +1853,44 @@ namespace easypad
                     }
                 }
                 return true;
+            }
+            if (message == kOpenFilesMessage)
+            {
+                std::vector<std::wstring> paths;
+                paths.swap(pendingOpenFiles_);
+                OpenPaths(paths);
+                ShowWindow(window_.GetHwnd(), SW_RESTORE);
+                SetForegroundWindow(window_.GetHwnd());
+                return true;
+            }
+            if (message == WM_COPYDATA)
+            {
+                const auto* copyData = reinterpret_cast<const COPYDATASTRUCT*>(lParam);
+                if (copyData != nullptr
+                    && copyData->dwData == static_cast<ULONG_PTR>(ipc::kOpenFilesData))
+                {
+                    const std::vector<std::wstring> paths =
+                        ipc::decodeOpenPaths(copyData->lpData, copyData->cbData);
+                    pendingOpenFiles_.insert(pendingOpenFiles_.end(), paths.begin(), paths.end());
+                    if (PostMessageW(window_.GetHwnd(), kOpenFilesMessage, 0, 0))
+                    {
+                        if (result != nullptr)
+                        {
+                            *result = 1;
+                        }
+                        return true;
+                    }
+                    // 窗口正在销毁：直接打开，避免文件请求丢失。
+                    std::vector<std::wstring> pending;
+                    pending.swap(pendingOpenFiles_);
+                    OpenPaths(pending);
+                    if (result != nullptr)
+                    {
+                        *result = 1;
+                    }
+                    return true;
+                }
+                return false;
             }
             if (message == WM_SIZE && ((previewCard_ && previewCard_->IsVisible())
                 || (outlineSidebar_ && outlineSidebarVisible_)))
@@ -2031,6 +2071,7 @@ namespace easypad
         UpdateToolbarVisibility();
         UpdateStatus();
         UpdateWindowTitle();
+        single_instance::MarkWindow(window_.GetHwnd());
         TrimStartupMemory();
         return true;
     }
@@ -3761,6 +3802,31 @@ namespace easypad
             ValidateData(false, false, false);
         }
         return true;
+    }
+
+    void App::OpenPaths(const std::vector<std::wstring>& paths)
+    {
+        for (const std::wstring& path : paths)
+        {
+            if (path.empty())
+            {
+                continue;
+            }
+            try
+            {
+                OpenPath(path);
+            }
+            catch (const std::exception& error)
+            {
+                OutputDebugStringA("EasyPad: open forwarded file failed: ");
+                OutputDebugStringA(error.what());
+                OutputDebugStringA("\n");
+            }
+            catch (...)
+            {
+                OutputDebugStringW(L"EasyPad: open forwarded file failed with unknown exception.\n");
+            }
+        }
     }
 
     bool App::SaveActiveDocument(bool saveAs)

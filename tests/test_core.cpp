@@ -16,6 +16,7 @@
 #include "ThemeSystem.h"
 #include "ZufyUITableSelection.h"
 #include "core/DiffService.h"
+#include "core/InstanceIpc.h"
 #include "core/JsonService.h"
 #include "core/MarkdownInsertService.h"
 #include "core/MarkdownListService.h"
@@ -144,6 +145,40 @@ TEST_CASE("文本工具：UTF 编码往返", "[text]")
     REQUIRE(text::utf16ToUtf8(bigEndian, false) == original);
 
     REQUIRE(text::wideToUtf8(text::utf8ToWide(original)) == original);
+}
+
+TEST_CASE("单实例：文件路径载荷往返", "[ipc]")
+{
+    using namespace easypad;
+
+    const std::vector<std::wstring> paths = {
+        L"C:\\Program Files\\EasyPad\\a.txt",
+        L"D:\\笔记\\中文 路径.md",
+        L"\\\\server\\share\\b.json",
+    };
+    const std::string payload = ipc::encodeOpenPaths(paths);
+    REQUIRE_FALSE(payload.empty());
+    REQUIRE(payload.size() <= ipc::kMaxPayloadBytes);
+    REQUIRE(ipc::decodeOpenPaths(payload.data(), payload.size()) == paths);
+
+    const std::string empty = ipc::encodeOpenPaths({});
+    REQUIRE(empty.size() == sizeof(wchar_t) * 2);
+    REQUIRE(ipc::decodeOpenPaths(empty.data(), empty.size()).empty());
+}
+
+TEST_CASE("单实例：非法路径载荷安全回退", "[ipc]")
+{
+    using namespace easypad;
+
+    const std::wstring path = L"a.txt";
+    std::string oddBytes(reinterpret_cast<const char*>(path.data()),
+        path.size() * sizeof(wchar_t));
+    oddBytes.push_back('\0');
+    REQUIRE(ipc::decodeOpenPaths(oddBytes.data(), oddBytes.size()).empty());
+    REQUIRE(ipc::decodeOpenPaths(nullptr, 0).empty());
+
+    std::string oversized(ipc::kMaxPayloadBytes + sizeof(wchar_t) * 2, '\0');
+    REQUIRE(ipc::decodeOpenPaths(oversized.data(), oversized.size()).empty());
 }
 
 TEST_CASE("JSON：校验与错误位置", "[json]")
