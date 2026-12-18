@@ -16,17 +16,19 @@ namespace easypad
             palette.background = Rgb(255, 255, 255);
             palette.foreground = Rgb(38, 59, 80);          // #263B50 文字深蓝灰
             palette.gutterBackground = Rgb(247, 251, 252);
-            palette.gutterForeground = Rgb(154, 178, 194);
+            palette.gutterForeground = Rgb(95, 114, 102);
             palette.caret = Rgb(24, 189, 179);             // #18BDB3 薄荷青
             palette.currentLine = Rgb(234, 248, 249);
             palette.selection = Rgb(185, 236, 231);
-            palette.comment = Rgb(143, 166, 183);
-            palette.keyword = Rgb(14, 156, 147);
-            palette.property = Rgb(47, 127, 209);
-            palette.string = Rgb(18, 165, 148);
-            palette.number = Rgb(224, 138, 0);
-            palette.op = Rgb(92, 116, 136);
-            palette.error = Rgb(229, 72, 77);
+            palette.comment = Rgb(100, 119, 107);
+            palette.keyword = Rgb(29, 78, 216);
+            palette.type = Rgb(15, 118, 110);
+            palette.control = Rgb(124, 58, 237);
+            palette.property = Rgb(61, 90, 128);
+            palette.string = Rgb(180, 83, 9);
+            palette.number = Rgb(190, 24, 93);
+            palette.op = Rgb(82, 96, 109);
+            palette.error = Rgb(180, 35, 24);
             palette.link = Rgb(24, 189, 179);
             palette.heading = Rgb(15, 167, 157);
             palette.code = Rgb(91, 124, 153);
@@ -42,15 +44,17 @@ namespace easypad
             palette.background = Rgb(30, 30, 30);
             palette.foreground = Rgb(212, 212, 212);
             palette.gutterBackground = Rgb(37, 37, 38);
-            palette.gutterForeground = Rgb(133, 133, 133);
+            palette.gutterForeground = Rgb(154, 164, 181);
             palette.caret = Rgb(174, 175, 173);
             palette.currentLine = Rgb(42, 45, 46);
             palette.selection = Rgb(47, 95, 148);
-            palette.comment = Rgb(106, 153, 85);
+            palette.comment = Rgb(127, 140, 152);
             palette.keyword = Rgb(86, 156, 214);
+            palette.type = Rgb(78, 201, 176);
+            palette.control = Rgb(197, 134, 192);
             palette.property = Rgb(156, 220, 254);
             palette.string = Rgb(206, 145, 120);
-            palette.number = Rgb(181, 206, 168);
+            palette.number = Rgb(220, 220, 170);
             palette.op = Rgb(212, 212, 212);
             palette.error = Rgb(244, 71, 71);
             palette.link = Rgb(78, 201, 176);
@@ -68,22 +72,24 @@ namespace easypad
             palette.background = Rgb(253, 246, 227);
             palette.foreground = Rgb(101, 123, 131);
             palette.gutterBackground = Rgb(238, 232, 213);
-            palette.gutterForeground = Rgb(147, 161, 161);
+            palette.gutterForeground = Rgb(88, 110, 117);
             palette.caret = Rgb(88, 110, 117);
             palette.currentLine = Rgb(247, 240, 221);
             palette.selection = Rgb(179, 211, 224);
-            palette.comment = Rgb(147, 161, 161);
-            palette.keyword = Rgb(133, 153, 0);
-            palette.property = Rgb(38, 139, 210);
-            palette.string = Rgb(42, 161, 152);
-            palette.number = Rgb(211, 54, 130);
+            palette.comment = Rgb(88, 110, 117);
+            palette.keyword = Rgb(101, 123, 0);
+            palette.property = Rgb(28, 111, 168);
+            palette.string = Rgb(30, 127, 120);
+            palette.number = Rgb(181, 45, 111);
             palette.op = Rgb(101, 123, 131);
-            palette.error = Rgb(220, 50, 47);
-            palette.link = Rgb(38, 139, 210);
-            palette.heading = Rgb(38, 139, 210);
+            palette.error = Rgb(194, 42, 39);
+            palette.link = Rgb(28, 111, 168);
+            palette.heading = Rgb(28, 111, 168);
             palette.code = Rgb(108, 113, 196);
             palette.marker = Rgb(147, 161, 161);
             palette.whitespace = Rgb(201, 194, 174);
+            palette.type = Rgb(88, 81, 184);
+            palette.control = Rgb(180, 65, 15);
             return palette;
         }
 
@@ -94,22 +100,24 @@ namespace easypad
             palette.background = Rgb(0, 43, 54);
             palette.foreground = Rgb(131, 148, 150);
             palette.gutterBackground = Rgb(7, 54, 66);
-            palette.gutterForeground = Rgb(88, 110, 117);
+            palette.gutterForeground = Rgb(131, 148, 150);
             palette.caret = Rgb(147, 161, 161);
             palette.currentLine = Rgb(7, 54, 66);
             palette.selection = Rgb(47, 102, 120);
-            palette.comment = Rgb(88, 110, 117);
+            palette.comment = Rgb(131, 148, 150);
             palette.keyword = Rgb(133, 153, 0);
             palette.property = Rgb(38, 139, 210);
             palette.string = Rgb(42, 161, 152);
             palette.number = Rgb(211, 54, 130);
             palette.op = Rgb(147, 161, 161);
-            palette.error = Rgb(220, 50, 47);
+            palette.error = Rgb(240, 113, 103);
             palette.link = Rgb(38, 139, 210);
             palette.heading = Rgb(38, 139, 210);
             palette.code = Rgb(181, 137, 0);
             palette.marker = Rgb(88, 110, 117);
             palette.whitespace = Rgb(76, 101, 112);
+            palette.type = Rgb(108, 113, 196);
+            palette.control = Rgb(203, 75, 22);
             return palette;
         }
 
@@ -120,22 +128,24 @@ namespace easypad
             palette.background = Rgb(40, 44, 52);
             palette.foreground = Rgb(171, 178, 191);
             palette.gutterBackground = Rgb(33, 37, 43);
-            palette.gutterForeground = Rgb(99, 109, 131);
+            palette.gutterForeground = Rgb(127, 140, 152);
             palette.caret = Rgb(82, 139, 255);
             palette.currentLine = Rgb(44, 49, 58);
             palette.selection = Rgb(70, 104, 143);
-            palette.comment = Rgb(92, 99, 112);
+            palette.comment = Rgb(127, 140, 152);
             palette.keyword = Rgb(198, 120, 221);
-            palette.property = Rgb(224, 108, 117);
+            palette.property = Rgb(97, 175, 239);
             palette.string = Rgb(152, 195, 121);
             palette.number = Rgb(209, 154, 102);
-            palette.op = Rgb(86, 182, 194);
-            palette.error = Rgb(224, 108, 117);
+            palette.op = Rgb(171, 178, 191);
+            palette.error = Rgb(244, 71, 71);
             palette.link = Rgb(97, 175, 239);
             palette.heading = Rgb(97, 175, 239);
             palette.code = Rgb(152, 195, 121);
             palette.marker = Rgb(92, 99, 112);
             palette.whitespace = Rgb(95, 103, 117);
+            palette.type = Rgb(229, 192, 123);
+            palette.control = Rgb(224, 108, 117);
             return palette;
         }
 
@@ -150,18 +160,20 @@ namespace easypad
             palette.caret = Rgb(248, 248, 240);
             palette.currentLine = Rgb(62, 61, 50);
             palette.selection = Rgb(108, 106, 82);
-            palette.comment = Rgb(117, 113, 94);
+            palette.comment = Rgb(142, 140, 122);
             palette.keyword = Rgb(249, 38, 114);
             palette.property = Rgb(102, 217, 239);
             palette.string = Rgb(230, 219, 116);
             palette.number = Rgb(174, 129, 255);
-            palette.op = Rgb(249, 38, 114);
+            palette.op = Rgb(248, 248, 242);
             palette.error = Rgb(249, 38, 114);
             palette.link = Rgb(102, 217, 239);
             palette.heading = Rgb(166, 226, 46);
             palette.code = Rgb(230, 219, 116);
             palette.marker = Rgb(117, 113, 94);
             palette.whitespace = Rgb(107, 106, 92);
+            palette.type = Rgb(166, 226, 46);
+            palette.control = Rgb(253, 151, 31);
             return palette;
         }
 

@@ -239,7 +239,9 @@ namespace easypad
 
         void ApplyThemeById(const std::string& id, bool save);
         void ApplyThemeConfig(const ThemeConfig& config);
+        void ApplyCodeHighlightSettings();
         void OpenThemeCenter();
+        void OpenCodeHighlightSettings();
         /** @brief 保存当前会话快照（原子写入，静默失败，不影响编辑）。 */
         void SaveSession();
         /** @brief 启动时恢复上次会话；返回是否恢复了文档。 */

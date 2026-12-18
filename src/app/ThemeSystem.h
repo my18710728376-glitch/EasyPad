@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "core/SyntaxHighlight.h"
 #include "core/ThemeConfig.h"
 
 namespace easypad
@@ -49,6 +50,13 @@ namespace easypad
         bool WordWrap() const { return wordWrap_; }
         void SetWordWrap(bool on, bool save);
 
+        /** @brief 代码高亮用户偏好：自定义规则、语法色覆盖与代码字体。 */
+        const syntax::SyntaxHighlightSettings& HighlightSettings() const
+        {
+            return highlightSettings_;
+        }
+        void SetHighlightSettings(const syntax::SyntaxHighlightSettings& settings, bool save);
+
         /** @brief 应用强调色覆盖后的最终配置。 */
         ThemeConfig Resolved() const;
 
@@ -79,6 +87,7 @@ namespace easypad
         uint32_t accent_ = 0;
         SoftAccentSetting softAccents_[static_cast<int>(SoftAccentRole::COUNT)];
         bool wordWrap_ = false;
+        syntax::SyntaxHighlightSettings highlightSettings_;
         std::filesystem::path userDir_;
         std::filesystem::path settingsPath_;
     };

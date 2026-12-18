@@ -4,7 +4,7 @@
 
 界面使用 Direct2D / DirectComposition 绘制，编辑核心由 Scintilla 5 + Lexilla 提供；核心业务逻辑与 UI 解耦为独立的 `easypad_core` 静态库，可单独构建和测试。
 
-当前版本：**1.4.2**
+当前版本：**1.5.0**
 
 ---
 
@@ -160,7 +160,7 @@ ctest --test-dir build/msvc --output-on-failure
 - 默认主题为 Forest，自动换行关闭，空格 / Tab 标记关闭，问题面板隐藏；
 - 新建文件默认 UTF-8 + CRLF，缩进为 2 个空格；
 - 打开已有文件时自动识别编码与换行风格，保存时沿用原格式；
-- 主题选择通过「设置 → 主题预览中心…」切换并持久化到 `%APPDATA%\EasyPad\settings.json`；自动换行偏好与柔色强调色开关 / 自定义色同样持久化；空白字符显示等运行时选项仅对当前会话生效。
+- 主题选择通过「设置 → 主题预览中心…」切换并持久化到 `%APPDATA%\EasyPad\settings.json`；自动换行偏好与柔色强调色开关 / 自定义色同样持久化；代码高亮自定义词表、语法配色与代码字体通过「设置 → 代码高亮设置…」持久化；空白字符显示等运行时选项仅对当前会话生效。
 - 已打开的标签、自定义标签颜色、未保存内容与视图状态保存在 `%APPDATA%\EasyPad\session.json`，下次启动自动恢复。
 
 持久化位置与格式见 [5.4 配置文件说明](#54-配置文件说明)。
@@ -206,7 +206,7 @@ EasyPad 采用单实例模式：已有实例运行时，新传入的文件按参
 ctest --test-dir build/msvc --output-on-failure
 ```
 
-当前测试集包含 **51 个测试用例**，覆盖文本工具、JSON / YAML 校验与格式化、Markdown 列表变换与预览解析、删除有序列表项后的编号重排、单实例路径载荷编解码与非法载荷回退、文档对比的行级 / 字符级差异识别、标签拖动排序的槽位计算与高频拖动稳定性、分屏滚动同步、Markdown 大纲、代码块着色、表格合并拆分、会话写入器最新快照 / 析构排空 / 失败恢复、标签页颜色持久化，以及主题持久化与柔色文字色 WCAG AA 对比度。
+当前测试集包含 **57 个测试用例**，覆盖文本工具、代码语言识别与 39 个目标语言注册表、语法高亮规则合并与大规模自定义词表、语法配色对比度与角色区分度、代码缩进宽度、JSON / YAML 校验与格式化、Markdown 列表变换与预览解析、删除有序列表项后的编号重排、单实例路径载荷编解码与非法载荷回退、文档对比的行级 / 字符级差异识别、标签拖动排序的槽位计算与高频拖动稳定性、分屏滚动同步、Markdown 大纲、代码块着色、表格合并拆分、会话写入器最新快照 / 析构排空 / 失败恢复、代码语言会话恢复、标签页颜色持久化，以及主题 / 代码高亮设置持久化与柔色文字色 WCAG AA 对比度。
 
 ---
 
@@ -256,7 +256,42 @@ ctest --test-dir build/msvc --output-on-failure
   - 空列表项回车自动退出列表；
   - 删除有序列表项后自动重排剩余项序号：编辑器完成删除（删除内容含完整的有序列表项行及换行）后立即重排相邻连续有序列表块，顶层沿用删除前的块起始编号、嵌套层级从 1 开始，保留缩进与分隔符（`.` / `)`）。
 
-### 3.3 JSON / YAML
+### 3.3 代码语法高亮与排版
+
+- 当前支持 **39 项代码 / 标记 / 配置 / 脚本语言**：既有 C++、Python、Java、JavaScript、JSON、YAML；本次补齐 C、C#、TypeScript、Ruby、Perl、PHP、Go、Rust、Swift、Kotlin、Objective-C、Pascal、D、Visual Basic、VBScript、ASP、JSP、HTML、CSS、SCSS、XML、JSON5、Batch、PowerShell、Unix Shell、AutoIt、NSIS、INI、Properties、Makefile、CMake、SQL、MSSQL。均按扩展名识别，并支持 `Makefile` / `GNUmakefile`、`CMakeLists.txt`、`Gemfile` / `Rakefile` 等特殊文件名；Markdown 与纯文本有独立的编辑 / 渲染路径，不计入这 39 项代码语言。
+- Lexilla 词法器映射：
+
+| 词法器 | 语言 |
+| --- | --- |
+| `cpp` | C、C++、Java、JavaScript、TypeScript、Go、Swift、Kotlin、Objective-C |
+| `cil` | C# |
+| `python` | Python |
+| `ruby` / `perl` / `phpscript` / `rust` / `pascal` / `d` / `vb` / `vbscript` | 对应语言 |
+| `hypertext` | HTML、ASP、JSP（内嵌脚本分别使用 JS / VB / Python / PHP 词表；ASP 默认 VBScript，JSP 补充 Java 词表） |
+| `css` | CSS、SCSS（SCSS 开启变量与嵌套相关词法属性） |
+| `xml` / `json` / `yaml` | XML、JSON / JSON5、YAML |
+| `batch` / `powershell` / `bash` / `au3` / `nsis` | Batch、PowerShell、Unix Shell、AutoIt、NSIS |
+| `props` / `makefile` / `cmake` / `sql` / `mssql` | INI 与 Properties、Makefile、CMake、SQL、MSSQL |
+
+- **代码排版与视觉呈现**（参考 Notepad++ 的代码展示方式，兼顾 EasyPad 现有主题）：
+  - **语法配色层次**：内置主题统一区分关键字（蓝色粗体）、控制流（紫色粗体）、数据类型（青色）、属性 / 函数（蓝灰）、字符串（琥珀）、数字（洋红）、注释（灰绿斜体）、运算符（中性灰）与错误（红色粗体）；7 套内置主题显式提供 `syntax.type` 与 `syntax.control`，全部语法角色对编辑区背景达到 WCAG AA（≥ 4.5:1），并保证关键字 / 控制流、类型 / 属性、字符串 / 数字、注释 / 字符串等易混角色不共用同色。
+  - **缩进与字体间距**：代码文档默认 4 空格缩进，JSON / YAML / Markdown / 纯文本保持 2 空格；Tab 统一转为空格，代码与 JSON / YAML 显示缩进参考线；代码行距上下各补 2px、正文保持 3px，行号字号比代码正文小 1pt，保持紧凑而清晰的层次。
+  - **行号与当前行高亮**：行号栏按总行数位数动态计算宽度（最小 40px，含左右留白），数字右对齐并使用主题行号前景色；当前行整行背景常显，与编辑区底色保持柔和但明确的区分。
+  - **括号匹配**：光标位于括号上或紧邻 `()[]{}` 时，使用圆角描边 + 轻底色同时标记匹配的一对括号；遇到未匹配括号时切换为错误色提示；存在选区时自动清除，避免干扰选择。
+  - **折叠标识**：行号右侧提供 16px 折叠栏，使用 `+` / `-` 方块与连接线标识可折叠块；仅代码语言开启折叠属性，支持点击折叠 / 展开（自动处理显示隐藏行），非代码文档关闭折叠与参考线。
+  - **主题兼容与验证**：旧主题缺少 `type` / `control` 时继续回退到属性色 / 关键字色；单元测试覆盖全部内置主题的语法配色对比度、角色区分度及不同语言缩进宽度。
+
+- **统一能力标准**：
+  - **语言识别**：扩展名与特殊文件名自动识别，状态栏显示语言名；打开文件过滤器、会话恢复与「设置 → 代码高亮设置…」语言列表共享同一份注册表。
+  - **词法高亮**：按词法器能力对注释、关键字、数据类型、控制流、字符串、数字、运算符、属性等角色分级着色；未单独定义的角色回退到属性色 / 关键字色。主题切换、自定义配色与代码字体 / 字号统一作用于全部语言。
+  - **自定义规则**：可按语言追加关键字、数据类型、控制流词表，与内置词表合并去重；规则、配色覆盖、代码字体与字号持久化到 `settings.json`，旧配置缺少字段时使用默认值；未知语言 id 回退为纯文本。主题 JSON 缺少 `syntax.type` / `syntax.control` 时回退到属性色 / 关键字色。
+  - **性能与兼容**：关键字仅在语言或设置变化时写入词法器，正文由 Lexilla / Scintilla 增量着色；文件超过 2 MB 时切换语言只同步着色可见区域，其余交由空闲与按需增量着色。旧会话与旧主题配置保持兼容。
+- **能力边界与词法器差异**：EasyPad 提供语言识别与词法级高亮，不提供代码生成、AST / 语义分析、编译器级错误检测、补全或重构；语法校验与格式化仅覆盖 JSON 与 YAML。不同 Lexilla 词法器的解析深度并不等价：C# 的 `cil` 词法器没有独立数字样式；JSON5 复用 `json` 词法器，支持注释与转义序列，但无引号键、单引号字符串等 JSON5 专有语法不高亮且不标错误色；ASP / JSP 是 HTML 词法器的内嵌脚本模式，不进行服务端语义分析；部分语言的词表仅覆盖常用关键字与类型，不包含完整标准库 / 第三方符号。
+- **可维护性**：语言定义、扩展名、显示名、词法器与内置词表集中在 `src/core/SyntaxHighlight.cpp` 的数据表（`kLanguages` / `RuleTexts`）中；`EditorHost` 只按词法器名称写入词表与属性并做样式分派。新增语言通常只需注册语言定义、补充词表，必要时增加词法器映射，即可自动接入文件过滤、状态栏、高亮设置对话框与会话持久化；单元测试校验 39 个语言 id 可解析且唯一、扩展名识别与内置规则非空。
+- 代码字体默认按 JetBrains Mono → Cascadia Mono → Consolas 探测；可在代码高亮设置中选择字体与字号（9–32pt），代码文档、行号、Markdown 围栏代码与预览代码块统一使用该专属等宽字体。
+- 自定义词表、语法配色与代码字体偏好写入 `settings.json`，不随主题 JSON 导入导出。
+
+### 3.4 JSON / YAML
 
 - Lexilla 语法高亮。
 - JSON：
@@ -273,7 +308,7 @@ ctest --test-dir build/msvc --output-on-failure
 - 编辑器波浪线高亮错误，问题面板点击可跳转到对应位置。
 - 格式化失败时保留原文，并显示错误位置。
 
-### 3.4 界面与体验
+### 3.5 界面与体验
 
 - 原生 Fluent 风格：自定义标题栏、菜单栏、图标工具栏、标签页、状态栏、问题面板。
 - 七套内置主题：
@@ -622,10 +657,10 @@ const std::size_t words = easypad::text::countWords(text);
 
 | 参数 | 值 | 位置 |
 |---|---|---|
-| 缩进宽度 | 2 个空格 | `EditorHost::ConfigureEditor` |
+| 缩进宽度 | 代码 4 个空格；JSON / YAML / Markdown / 纯文本 2 个空格 | `SyntaxHighlight::IndentWidth` / `EditorHost::ApplyLanguageRules` |
 | Tab 行为 | 使用空格，不使用真实 Tab 字符 | `SCI_SETUSETABS(FALSE)` |
-| 编辑器字体 | Consolas 12pt | `EditorHost::SetDefaultStyles` |
-| 行号字体 | 10pt | `EditorHost::SetDefaultStyles` |
+| 代码字体 / 字号 | 默认自动探测代码字体、正文 12pt；可在「设置 → 代码高亮设置…」覆盖并持久化 | `AppFonts` / `EditorHost::SetDefaultStyles` |
+| 行号字体 | 跟随代码字体，字号为代码字号减 1（默认 11pt） | `EditorHost::SetDefaultStyles` |
 | JSON 格式化缩进 | 2 空格 | `JsonService` |
 | YAML 格式化缩进 | 2 空格 | `YamlService` |
 | Markdown 预览防抖 | 90ms | `App::OnTextModified` |
@@ -662,10 +697,34 @@ const std::size_t words = easypad::text::countWords(text);
 
 | 文件 | 内容 | 写入时机 |
 |---|---|---|
-| `settings.json` | 主题 ID、是否跟随系统明暗、自定义强调色、柔色强调色开关与自定义填充色、自动换行 | 主题预览中心点击「确定」、切换主题或切换自动换行时 |
+| `settings.json` | 主题 ID、是否跟随系统明暗、自定义强调色、柔色强调色开关与自定义填充色、自动换行、代码高亮自定义词表 / 语法配色 / 代码字体与字号 | 主题预览中心或代码高亮设置点击「确定」、切换主题或自动换行时 |
 | `session.json` | 打开的标签、标签颜色、未保存文本、光标、视图模式与活动标签 | 状态变化时提交给后台写入器、退出应用前统一落盘；启动时自动恢复 |
 
-空白字符显示等选项仍只保存在内存中，不写入配置文件；自动换行偏好会随 `settings.json` 持久化。删除 `settings.json` 或 `session.json` 即可分别恢复默认设置 / 空会话。
+代码高亮相关配置示例（未填写的配色自动跟随当前主题）：
+
+```json
+{
+  "customRules": {
+    "cpp": {
+      "keywords": ["my_keyword"],
+      "types": ["MyType"],
+      "controlFlow": ["foreach"]
+    }
+  },
+  "syntaxColors": {
+    "keyword": "",
+    "type": "",
+    "control": "",
+    "comment": "",
+    "string": "",
+    "number": ""
+  },
+  "codeFont": "Cascadia Mono",
+  "codeFontSize": 12
+}
+```
+
+空白字符显示等选项仍只保存在内存中，不写入配置文件；自动换行偏好与代码高亮设置会随 `settings.json` 持久化。删除 `settings.json` 或 `session.json` 即可分别恢复默认设置 / 空会话。
 
 ---
 
@@ -813,6 +872,7 @@ EasyPad/
 │  ├─ core/                    # 与 UI 解耦的核心库 easypad_core
 │  │  ├─ TextTypes.h           # 语言、编码、换行、问题、格式化结果
 │  │  ├─ TextUtils.h/.cpp      # UTF-8/UTF-16、行列转换、语言识别、字数统计
+│  │  ├─ SyntaxHighlight.h/.cpp # 语言注册表、扩展名识别、内置词表与规则合并
 │  │  ├─ DocumentIO.h/.cpp     # 文本读取、编码识别、保存
 │  │  ├─ JsonService.h/.cpp    # JSON 校验与格式化
 │  │  ├─ YamlService.h/.cpp    # YAML 校验与缩进规范化

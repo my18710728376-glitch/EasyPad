@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <utility>
 #include <vector>
@@ -28,6 +29,20 @@ namespace easypad
         int RgbaColor(int rgb, int alpha)
         {
             return (rgb & 0x00FFFFFF) | ((alpha & 0xFF) << 24);
+        }
+
+        /** @brief 按比例把 COLORREF 颜色从 from 混向 to（0 保持 from，1 变为 to）。 */
+        int BlendColor(int from, int to, float amount)
+        {
+            const float t = std::clamp(amount, 0.0f, 1.0f);
+            const auto mix = [t](int a, int b)
+            {
+                return static_cast<int>(std::lround(a + (b - a) * t));
+            };
+            const int red = mix(from & 0xFF, to & 0xFF);
+            const int green = mix((from >> 8) & 0xFF, (to >> 8) & 0xFF);
+            const int blue = mix((from >> 16) & 0xFF, (to >> 16) & 0xFF);
+            return red | (green << 8) | (blue << 16);
         }
 
         /** @brief 换行匹配模式下把查询中的字面量 \n 转为实际换行。 */
@@ -95,18 +110,8 @@ namespace easypad
 
         const char* LexerName(TextLanguage language)
         {
-            switch (language)
-            {
-            case TextLanguage::JSON:
-                return "json";
-            case TextLanguage::YAML:
-                return "yaml";
-            case TextLanguage::MARKDOWN:
-                return "markdown";
-            case TextLanguage::PLAIN_TEXT:
-            default:
-                return "null";
-            }
+            const syntax::LanguageDefinition* definition = syntax::FindLanguage(language);
+            return definition != nullptr ? definition->lexer : "null";
         }
     }
 
@@ -201,13 +206,31 @@ namespace easypad
         SendMessageW(sciWindow_, SCI_SETTABINDENTS, TRUE, 0);
         SendMessageW(sciWindow_, SCI_SETBACKSPACEUNINDENTS, TRUE, 0);
         SendMessageW(sciWindow_, SCI_SETMARGINTYPEN, 0, SC_MARGIN_NUMBER);
-        SendMessageW(sciWindow_, SCI_SETMARGINWIDTHN, 0, 48);
+        SendMessageW(sciWindow_, SCI_SETMARGINWIDTHN, 0, 40);
         SendMessageW(sciWindow_, SCI_SETMARGINWIDTHN, 1, 0);
-        SendMessageW(sciWindow_, SCI_SETMARGINWIDTHN, 2, 0);
+        // 行号右侧保留窄折叠边距：与 Notepad++ 类似，点击可展开/收起代码块。
+        SendMessageW(sciWindow_, SCI_SETMARGINTYPEN, 2, SC_MARGIN_SYMBOL);
+        SendMessageW(sciWindow_, SCI_SETMARGINMASKN, 2, SC_MASK_FOLDERS);
+        SendMessageW(sciWindow_, SCI_SETMARGINWIDTHN, 2, 16);
+        SendMessageW(sciWindow_, SCI_SETMARGINSENSITIVEN, 2, TRUE);
+        SendMessageW(sciWindow_, SCI_SETAUTOMATICFOLD,
+            SC_AUTOMATICFOLD_SHOW | SC_AUTOMATICFOLD_CLICK | SC_AUTOMATICFOLD_CHANGE, 0);
+        SendMessageW(sciWindow_, SCI_MARKERDEFINE, SC_MARKNUM_FOLDEROPEN, SC_MARK_BOXMINUS);
+        SendMessageW(sciWindow_, SCI_MARKERDEFINE, SC_MARKNUM_FOLDER, SC_MARK_BOXPLUS);
+        SendMessageW(sciWindow_, SCI_MARKERDEFINE, SC_MARKNUM_FOLDERSUB, SC_MARK_VLINE);
+        SendMessageW(sciWindow_, SCI_MARKERDEFINE, SC_MARKNUM_FOLDERTAIL, SC_MARK_LCORNER);
+        SendMessageW(sciWindow_, SCI_MARKERDEFINE, SC_MARKNUM_FOLDEREND, SC_MARK_BOXPLUSCONNECTED);
+        SendMessageW(sciWindow_, SCI_MARKERDEFINE, SC_MARKNUM_FOLDEROPENMID, SC_MARK_BOXMINUSCONNECTED);
+        SendMessageW(sciWindow_, SCI_MARKERDEFINE, SC_MARKNUM_FOLDERMIDTAIL, SC_MARK_TCORNER);
         SendMessageW(sciWindow_, SCI_SETMARGINLEFT, 1, 6);
         SendMessageW(sciWindow_, SCI_SETMARGINRIGHT, 1, 0);
         SendMessageW(sciWindow_, SCI_SETCARETLINEVISIBLE, TRUE, 0);
+        SendMessageW(sciWindow_, SCI_SETCARETLINEVISIBLEALWAYS, TRUE, 0);
+        SendMessageW(sciWindow_, SCI_SETCARETLINEFRAME, 0, 0);
+        SendMessageW(sciWindow_, SCI_SETCARETLINEHIGHLIGHTSUBLINE, FALSE, 0);
         SendMessageW(sciWindow_, SCI_SETCARETSTYLE, CARETSTYLE_LINE, 0);
+        SendMessageW(sciWindow_, SCI_BRACEHIGHLIGHTINDICATOR, TRUE, 3);
+        SendMessageW(sciWindow_, SCI_BRACEBADLIGHTINDICATOR, TRUE, 4);
         SendMessageW(sciWindow_, SCI_SETMULTIPLESELECTION, TRUE, 0);
         SendMessageW(sciWindow_, SCI_SETADDITIONALSELECTIONTYPING, TRUE, 0);
         SendMessageW(sciWindow_, SCI_SETEXTRAASCENT, 2, 0);
@@ -222,6 +245,7 @@ namespace easypad
         SendMessageW(sciWindow_, SCI_INDICSETSTYLE, 1, INDIC_SQUIGGLE);
         SendMessageW(sciWindow_, SCI_INDICSETUNDER, 1, TRUE);
         SendMessageW(sciWindow_, SCI_SETWRAPMODE, wrap_ ? SC_WRAP_WORD : SC_WRAP_NONE, 0);
+        SendMessageW(sciWindow_, SCI_SETIDLESTYLING, SC_IDLESTYLING_ALL, 0);
     }
 
     void EditorHost::SetLanguage(TextLanguage language)
@@ -237,9 +261,469 @@ namespace easypad
         {
             lexer = ::CreateLexer("null");
         }
+        metadataStyleRules_.clear();
+        if (lexer != nullptr)
+        {
+            CollectMetadataStyles(*lexer);
+        }
         SendMessageW(sciWindow_, SCI_SETILEXER, 0, reinterpret_cast<sptr_t>(lexer));
+        ApplyLanguageRules();
         ApplyColors();
-        SendMessageW(sciWindow_, SCI_COLOURISE, 0, static_cast<sptr_t>(-1));
+        Recolourize();
+    }
+
+    void EditorHost::CollectMetadataStyles(Scintilla::ILexer5& lexer)
+    {
+        const int styleCount = lexer.NamedStyles();
+        for (int style = 0; style < styleCount; ++style)
+        {
+            const char* name = lexer.NameOfStyle(style);
+            const char* tags = lexer.TagsOfStyle(style);
+            std::string text = name != nullptr ? name : "";
+            text.push_back(' ');
+            if (tags != nullptr)
+            {
+                text += tags;
+            }
+            std::transform(text.begin(), text.end(), text.begin(),
+                [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+
+            StyleRule rule;
+            rule.style = style;
+            const bool comment = text.find("comment") != std::string::npos;
+            const bool error = text.find("error") != std::string::npos
+                || text.find("eol") != std::string::npos;
+            const bool keyword = text.find("keyword") != std::string::npos;
+            const bool type = text.find("datatype") != std::string::npos
+                || text.find("type") != std::string::npos
+                || text.find("class") != std::string::npos;
+            const bool number = text.find("number") != std::string::npos
+                || text.find("numeric") != std::string::npos;
+            const bool string = text.find("string") != std::string::npos
+                || text.find("character") != std::string::npos
+                || text.find("literal") != std::string::npos;
+            const bool op = text.find("operator") != std::string::npos
+                || text.find("symbol") != std::string::npos;
+            const bool property = text.find("preprocessor") != std::string::npos
+                || text.find("macro") != std::string::npos
+                || text.find("directive") != std::string::npos
+                || text.find("attribute") != std::string::npos
+                || text.find("decorator") != std::string::npos
+                || text.find("identifier") != std::string::npos
+                || text.find("variable") != std::string::npos
+                || text.find("function") != std::string::npos
+                || text.find("property") != std::string::npos
+                || text.find("label") != std::string::npos;
+
+            if (comment)
+            {
+                rule.role = StyleRole::COMMENT;
+                rule.italic = true;
+            }
+            else if (error)
+            {
+                rule.role = StyleRole::ERROR_STYLE;
+                rule.bold = true;
+            }
+            else if (keyword || text.find("tag") != std::string::npos)
+            {
+                rule.role = StyleRole::KEYWORD;
+                rule.bold = keyword;
+            }
+            else if (type)
+            {
+                rule.role = StyleRole::TYPE;
+            }
+            else if (number)
+            {
+                rule.role = StyleRole::NUMBER;
+            }
+            else if (string)
+            {
+                rule.role = StyleRole::STRING;
+            }
+            else if (op)
+            {
+                rule.role = StyleRole::OPERATOR;
+            }
+            else if (property)
+            {
+                rule.role = StyleRole::PROPERTY;
+            }
+            else
+            {
+                continue;
+            }
+            metadataStyleRules_.push_back(rule);
+        }
+    }
+
+    void EditorHost::ApplyStyleRule(const StyleRule& rule)
+    {
+        int color = palette_.foreground;
+        switch (rule.role)
+        {
+        case StyleRole::COMMENT:
+            color = palette_.comment;
+            break;
+        case StyleRole::KEYWORD:
+            color = palette_.keyword;
+            break;
+        case StyleRole::TYPE:
+            color = palette_.type != 0 ? palette_.type : palette_.property;
+            break;
+        case StyleRole::CONTROL:
+            color = palette_.control != 0 ? palette_.control : palette_.keyword;
+            break;
+        case StyleRole::STRING:
+            color = palette_.string;
+            break;
+        case StyleRole::NUMBER:
+            color = palette_.number;
+            break;
+        case StyleRole::OPERATOR:
+            color = palette_.op;
+            break;
+        case StyleRole::ERROR_STYLE:
+            color = palette_.error;
+            break;
+        case StyleRole::LINK:
+            color = palette_.link;
+            break;
+        case StyleRole::PROPERTY:
+        default:
+            color = palette_.property;
+            break;
+        }
+        ApplyStyle(rule.style, color, rule.bold, rule.italic);
+    }
+
+    void EditorHost::SetCodeHighlightSettings(const syntax::SyntaxHighlightSettings& settings,
+        const std::string& resolvedCodeFont)
+    {
+        highlightSettings_ = settings;
+        codeFontFamily_ = resolvedCodeFont;
+        codeFontSize_ = syntax::ClampCodeFontSize(settings.codeFontSize);
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+
+        ApplyLanguageRules();
+        ApplyColors();
+        Recolourize();
+    }
+
+    void EditorHost::ApplyLanguageRules()
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+
+        const auto setProperty = [this](const char* key, const char* value)
+        {
+            SendMessageW(sciWindow_, SCI_SETPROPERTY, reinterpret_cast<WPARAM>(key),
+                reinterpret_cast<LPARAM>(value));
+        };
+        const auto setWords = [this](int list, const std::string& words)
+        {
+            SendMessageW(sciWindow_, SCI_SETKEYWORDS, static_cast<WPARAM>(list),
+                reinterpret_cast<LPARAM>(words.c_str()));
+        };
+        const auto merge = [](const std::string& first, const std::string& second)
+        {
+            if (first.empty())
+            {
+                return second;
+            }
+            if (second.empty())
+            {
+                return first;
+            }
+            return first + " " + second;
+        };
+        const auto lower = [](const std::string& text)
+        {
+            std::string result = text;
+            std::transform(result.begin(), result.end(), result.begin(),
+                [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+            return result;
+        };
+
+        // 代码按 4 空格缩进，JSON / YAML / Markdown / 纯文本保持 2 空格与既有行为一致。
+        const bool codeDocument = syntax::IsCodeLanguage(language_);
+        const int indentWidth = syntax::IndentWidth(language_);
+        SendMessageW(sciWindow_, SCI_SETTABWIDTH, indentWidth, 0);
+        SendMessageW(sciWindow_, SCI_SETINDENT, indentWidth, 0);
+        SendMessageW(sciWindow_, SCI_SETINDENTATIONGUIDES,
+            codeDocument ? SC_IV_LOOKBOTH : SC_IV_NONE, 0);
+        setProperty("fold", codeDocument ? "1" : "0");
+        if (codeDocument)
+        {
+            setProperty("fold.compact", "0");
+            setProperty("fold.comment", "1");
+            setProperty("fold.html", "1");
+        }
+
+        syntax::SyntaxRuleOverrides overrides;
+        const auto found = highlightSettings_.rules.find(syntax::LanguageId(language_));
+        if (found != highlightSettings_.rules.end())
+        {
+            overrides = found->second;
+        }
+        const syntax::SyntaxRuleSet rules = syntax::MergeRules(language_, overrides);
+        const std::string keywords = syntax::JoinWordList(rules.keywords);
+        const std::string types = syntax::JoinWordList(rules.types);
+        const std::string control = syntax::JoinWordList(rules.controlFlow);
+        const std::string primary = merge(keywords, control);
+        const std::string everything = merge(primary, types);
+        const std::string lexer = LexerName(language_);
+
+        if (lexer == "cpp")
+        {
+            const bool cLikePreprocessor = language_ == TextLanguage::C
+                || language_ == TextLanguage::CPP
+                || language_ == TextLanguage::OBJECTIVE_C;
+            setProperty("lexer.cpp.enable.preprocessor", cLikePreprocessor ? "1" : "0");
+            setProperty("lexer.cpp.escape.sequence", "1");
+            if (language_ == TextLanguage::JAVASCRIPT
+                || language_ == TextLanguage::TYPESCRIPT)
+            {
+                setProperty("lexer.cpp.allow.dollars", "1");
+                setProperty("lexer.cpp.backquoted.strings", "2");
+            }
+            else if (language_ == TextLanguage::GO)
+            {
+                setProperty("lexer.cpp.backquoted.strings", "1");
+            }
+            setWords(0, keywords);
+            setWords(1, types);
+            setWords(3, control);
+        }
+        else if (lexer == "cil")
+        {
+            setWords(0, keywords);
+            setWords(1, types);
+            setWords(2, control);
+        }
+        else if (lexer == "python")
+        {
+            setWords(0, primary);
+            setWords(1, types);
+        }
+        else if (lexer == "rust")
+        {
+            setWords(0, keywords);
+            setWords(1, types);
+            setWords(2, control);
+        }
+        else if (lexer == "d")
+        {
+            setWords(0, keywords);
+            setWords(1, control);
+            setWords(3, types);
+        }
+        else if (lexer == "json")
+        {
+            if (language_ == TextLanguage::JSON5)
+            {
+                setProperty("lexer.json.allow.comments", "1");
+                setProperty("lexer.json.escape.sequence", "1");
+            }
+            setWords(0, keywords);
+        }
+        else if (lexer == "yaml")
+        {
+            setWords(0, keywords);
+        }
+        else if (lexer == "css")
+        {
+            if (language_ == TextLanguage::SCSS)
+            {
+                setProperty("lexer.css.scss.language", "1");
+            }
+            setWords(0, keywords);
+            setWords(2, keywords);
+            setWords(3, keywords);
+        }
+        else if (lexer == "phpscript")
+        {
+            // LexHTML 的 PHP 词表位于索引 4。
+            setWords(4, primary);
+        }
+        else if (lexer == "hypertext")
+        {
+            const auto joinAll = [&merge](const syntax::SyntaxRuleSet& ruleSet)
+            {
+                return merge(merge(syntax::JoinWordList(ruleSet.keywords),
+                    syntax::JoinWordList(ruleSet.controlFlow)),
+                    syntax::JoinWordList(ruleSet.types));
+            };
+            const syntax::SyntaxRuleSet html = syntax::BuiltinRules(TextLanguage::HTML);
+            const syntax::SyntaxRuleSet vb = syntax::BuiltinRules(TextLanguage::VB);
+            const syntax::SyntaxRuleSet py = syntax::BuiltinRules(TextLanguage::PYTHON);
+            const syntax::SyntaxRuleSet php = syntax::BuiltinRules(TextLanguage::PHP);
+            std::string jsWords = joinAll(syntax::BuiltinRules(TextLanguage::JAVASCRIPT));
+            if (language_ == TextLanguage::JSP)
+            {
+                // LexHTML 将 ASP/JSP 脚本块按 JavaScript 词法处理，JSP 额外补入 Java 词表。
+                jsWords = merge(jsWords, joinAll(syntax::BuiltinRules(TextLanguage::JAVA)));
+            }
+            if (language_ == TextLanguage::ASP)
+            {
+                // Classic ASP 默认脚本语言为 VBScript；显式 Language=JScript 仍由词法器识别。
+                setProperty("asp.default.language", "2");
+            }
+            setWords(0, language_ == TextLanguage::HTML
+                ? joinAll(html) : syntax::JoinWordList(html.keywords));
+            setWords(1, jsWords);
+            setWords(2, joinAll(vb));
+            setWords(3, joinAll(py));
+            setWords(4, joinAll(php));
+        }
+        else if (lexer == "xml")
+        {
+            // XML 标签和实体由词法器结构识别，无需词表。
+        }
+        else if (lexer == "ruby" || lexer == "perl" || lexer == "pascal"
+            || lexer == "bash" || lexer == "makefile" || lexer == "props")
+        {
+            setWords(0, everything);
+        }
+        else if (lexer == "au3")
+        {
+            // LexAU3 将输入转为小写后查表，词表也必须保持小写。
+            setWords(0, lower(primary));
+            setWords(1, lower(types));
+        }
+        else
+        {
+            setWords(0, primary);
+            setWords(1, types);
+            if (language_ == TextLanguage::MSSQL)
+            {
+                setWords(4, types);
+            }
+        }
+    }
+
+    void EditorHost::Recolourize()
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+
+        // 大文件只同步着色当前可见区域，其余交给 Scintilla 空闲/按需增量着色，
+        // 避免打开数 MB 源码时一次性遍历全文造成界面停顿。
+        constexpr sptr_t kLargeFileThreshold = 2 * 1024 * 1024;
+        const sptr_t length = static_cast<sptr_t>(SendMessageW(sciWindow_, SCI_GETLENGTH, 0, 0));
+        if (length <= kLargeFileThreshold)
+        {
+            SendMessageW(sciWindow_, SCI_COLOURISE, 0, static_cast<LPARAM>(-1));
+        }
+        else
+        {
+            const sptr_t lineCount = static_cast<sptr_t>(
+                SendMessageW(sciWindow_, SCI_GETLINECOUNT, 0, 0));
+            const sptr_t firstLine = static_cast<sptr_t>(
+                SendMessageW(sciWindow_, SCI_GETFIRSTVISIBLELINE, 0, 0));
+            const sptr_t visibleLines = static_cast<sptr_t>(
+                SendMessageW(sciWindow_, SCI_LINESONSCREEN, 0, 0));
+            const sptr_t lastLine = std::min(firstLine + std::max<sptr_t>(1, visibleLines),
+                std::max<sptr_t>(0, lineCount - 1));
+            const sptr_t start = static_cast<sptr_t>(
+                SendMessageW(sciWindow_, SCI_POSITIONFROMLINE, static_cast<WPARAM>(firstLine), 0));
+            const sptr_t end = static_cast<sptr_t>(
+                SendMessageW(sciWindow_, SCI_GETLINEENDPOSITION, static_cast<WPARAM>(lastLine), 0));
+            SendMessageW(sciWindow_, SCI_COLOURISE, static_cast<WPARAM>(start),
+                static_cast<LPARAM>(end));
+        }
+        UpdateLineNumberMarginWidth();
+        UpdateBraceHighlight();
+    }
+
+    void EditorHost::UpdateLineNumberMarginWidth()
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+        const int lineCount = std::max(1,
+            static_cast<int>(SendMessageW(sciWindow_, SCI_GETLINECOUNT, 0, 0)));
+        const int digits = std::max(2, static_cast<int>(std::to_string(lineCount).size()));
+        const std::string sample(static_cast<std::size_t>(digits), '9');
+        const int textWidth = static_cast<int>(SendMessageW(sciWindow_, SCI_TEXTWIDTH,
+            STYLE_LINENUMBER, reinterpret_cast<LPARAM>(sample.c_str())));
+        const int desired = std::max(40, textWidth + 24);
+        if (static_cast<int>(SendMessageW(sciWindow_, SCI_GETMARGINWIDTHN, 0, 0)) != desired)
+        {
+            SendMessageW(sciWindow_, SCI_SETMARGINWIDTHN, 0, desired);
+        }
+    }
+
+    void EditorHost::UpdateBraceHighlight()
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+        const auto clear = [this]()
+        {
+            // Scintilla 的匹配/错误括号共享同一组高亮槽位，清除时只调用一次高亮消息。
+            SendMessageW(sciWindow_, SCI_BRACEHIGHLIGHT,
+                static_cast<WPARAM>(INVALID_POSITION), static_cast<LPARAM>(INVALID_POSITION));
+        };
+        const sptr_t selectionStart = SendMessageW(sciWindow_, SCI_GETSELECTIONSTART, 0, 0);
+        const sptr_t selectionEnd = SendMessageW(sciWindow_, SCI_GETSELECTIONEND, 0, 0);
+        if (selectionStart != selectionEnd)
+        {
+            clear();
+            return;
+        }
+
+        const auto isBracket = [](int ch)
+        {
+            return ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}';
+        };
+        const auto charAt = [this](sptr_t position)
+        {
+            if (position < 0)
+            {
+                return 0;
+            }
+            return static_cast<int>(SendMessageW(sciWindow_, SCI_GETCHARAT,
+                static_cast<WPARAM>(position), 0));
+        };
+
+        const sptr_t caret = SendMessageW(sciWindow_, SCI_GETCURRENTPOS, 0, 0);
+        sptr_t brace = INVALID_POSITION;
+        if (isBracket(charAt(caret)))
+        {
+            brace = caret;
+        }
+        else if (caret > 0 && isBracket(charAt(caret - 1)))
+        {
+            brace = caret - 1;
+        }
+        if (brace == INVALID_POSITION)
+        {
+            clear();
+            return;
+        }
+
+        const sptr_t match = SendMessageW(sciWindow_, SCI_BRACEMATCH,
+            static_cast<WPARAM>(brace), 0);
+        if (match >= 0 && match != brace)
+        {
+            SendMessageW(sciWindow_, SCI_BRACEHIGHLIGHT, static_cast<WPARAM>(brace),
+                static_cast<LPARAM>(match));
+        }
+        else
+        {
+            SendMessageW(sciWindow_, SCI_BRACEBADLIGHT, static_cast<WPARAM>(brace), 0);
+        }
     }
 
     void EditorHost::SetTextSilently(const std::string& utf8Text, std::size_t caretPosition)
@@ -260,6 +744,8 @@ namespace easypad
         SendMessageW(sciWindow_, SCI_GOTOPOS, static_cast<WPARAM>(caretPosition), 0);
         SendMessageW(sciWindow_, SCI_SCROLLCARET, 0, 0);
         loading_ = false;
+        UpdateLineNumberMarginWidth();
+        UpdateBraceHighlight();
     }
 
     std::string EditorHost::GetText() const
@@ -409,7 +895,7 @@ namespace easypad
         }
 
         ApplyColors();
-        SendMessageW(sciWindow_, SCI_COLOURISE, 0, static_cast<sptr_t>(-1));
+        Recolourize();
     }
 
     void EditorHost::ApplyPalette(const EditorPalette& palette)
@@ -421,7 +907,7 @@ namespace easypad
         }
 
         ApplyColors();
-        SendMessageW(sciWindow_, SCI_COLOURISE, 0, static_cast<sptr_t>(-1));
+        Recolourize();
     }
 
     void EditorHost::SetWhitespaceVisible(bool visible)
@@ -459,29 +945,34 @@ namespace easypad
     {
         const EditorPalette& palette = palette_;
 
-        // 按语言切换正文字体：Markdown / 纯文本用中文主字体，
-        // JSON / YAML 等配置文件用代码字体，保证缩进与符号对齐。
-        const fonts::Role textRole = (language_ == TextLanguage::JSON
-            || language_ == TextLanguage::YAML) ? fonts::Role::CODE : fonts::Role::UI;
-        const std::string textFont = fonts::familyUtf8(textRole);
-        const std::string codeFont = fonts::familyUtf8(fonts::Role::CODE);
+        // 代码类文档统一使用专属等宽字体；Markdown / 纯文本正文保留中文主字体。
+        const bool codeDocument = language_ == TextLanguage::JSON
+            || language_ == TextLanguage::YAML || syntax::IsCodeLanguage(language_);
+        const std::string codeFont = codeFontFamily_.empty()
+            ? fonts::familyUtf8(fonts::Role::CODE) : codeFontFamily_;
+        const int codeSize = syntax::ClampCodeFontSize(codeFontSize_);
+        const std::string textFont = codeDocument ? codeFont : fonts::familyUtf8(fonts::Role::UI);
+        const int textSize = codeDocument ? codeSize : 12;
 
         SendMessageW(sciWindow_, SCI_STYLESETFONT, STYLE_DEFAULT,
             reinterpret_cast<LPARAM>(textFont.c_str()));
-        SendMessageW(sciWindow_, SCI_STYLESETSIZE, STYLE_DEFAULT, 12);
+        SendMessageW(sciWindow_, SCI_STYLESETSIZE, STYLE_DEFAULT, textSize);
         SendMessageW(sciWindow_, SCI_STYLESETFORE, STYLE_DEFAULT, palette.foreground);
         SendMessageW(sciWindow_, SCI_STYLESETBACK, STYLE_DEFAULT, palette.background);
         SendMessageW(sciWindow_, SCI_STYLECLEARALL, 0, 0);
 
-        // 行间距：上下各补 3px，贴近设计稿的舒展排版
-        SendMessageW(sciWindow_, SCI_SETEXTRAASCENT, 3, 0);
-        SendMessageW(sciWindow_, SCI_SETEXTRADESCENT, 3, 0);
+        // 代码行距更紧凑，接近 Notepad++ 的紧凑代码行；正文保留较舒展的段间距。
+        const int lineSpacing = codeDocument ? 2 : 3;
+        SendMessageW(sciWindow_, SCI_SETEXTRAASCENT, lineSpacing, 0);
+        SendMessageW(sciWindow_, SCI_SETEXTRADESCENT, lineSpacing, 0);
 
         SendMessageW(sciWindow_, SCI_STYLESETFORE, STYLE_LINENUMBER, palette.gutterForeground);
         SendMessageW(sciWindow_, SCI_STYLESETBACK, STYLE_LINENUMBER, palette.gutterBackground);
         SendMessageW(sciWindow_, SCI_STYLESETFONT, STYLE_LINENUMBER,
             reinterpret_cast<LPARAM>(codeFont.c_str()));
-        SendMessageW(sciWindow_, SCI_STYLESETSIZE, STYLE_LINENUMBER, 10);
+        SendMessageW(sciWindow_, SCI_STYLESETSIZE, STYLE_LINENUMBER,
+            std::max(9, codeSize - 1));
+        SendMessageW(sciWindow_, SCI_STYLESETBOLD, STYLE_LINENUMBER, FALSE);
         SendMessageW(sciWindow_, SCI_SETMARGINBACKN, 0, palette.gutterBackground);
 
         SendMessageW(sciWindow_, SCI_SETCARETFORE, palette.caret, 0);
@@ -495,11 +986,39 @@ namespace easypad
             RgbaColor(palette.selection, 255));
         SendMessageW(sciWindow_, SCI_SETELEMENTCOLOUR, SC_ELEMENT_SELECTION_INACTIVE_TEXT,
             RgbaColor(palette.foreground, 255));
-        SendMessageW(sciWindow_, SCI_STYLESETFORE, STYLE_BRACELIGHT, palette.keyword);
+        SendMessageW(sciWindow_, SCI_STYLESETFORE, STYLE_BRACELIGHT, palette.link);
         SendMessageW(sciWindow_, SCI_STYLESETBOLD, STYLE_BRACELIGHT, TRUE);
         SendMessageW(sciWindow_, SCI_STYLESETFORE, STYLE_BRACEBAD, palette.error);
         SendMessageW(sciWindow_, SCI_STYLESETBOLD, STYLE_BRACEBAD, TRUE);
-        SendMessageW(sciWindow_, SCI_STYLESETFORE, STYLE_INDENTGUIDE, palette.gutterForeground);
+        // 缩进参考线使用比正文更淡的派生色，保留结构提示而不干扰语法高亮。
+        const int guideColor = BlendColor(palette.gutterForeground, palette.background, 0.35f);
+        SendMessageW(sciWindow_, SCI_STYLESETFORE, STYLE_INDENTGUIDE, guideColor);
+        SendMessageW(sciWindow_, SCI_STYLESETBACK, STYLE_INDENTGUIDE, palette.background);
+
+        // 括号匹配：圆角描边 + 轻底色；错误括号使用错误色提示。
+        const auto configureBoxIndicator = [this](int indicator, int color, int fillAlpha,
+            int outlineAlpha)
+        {
+            SendMessageW(sciWindow_, SCI_INDICSETSTYLE, indicator, INDIC_ROUNDBOX);
+            SendMessageW(sciWindow_, SCI_INDICSETFORE, indicator, color);
+            SendMessageW(sciWindow_, SCI_INDICSETALPHA, indicator, fillAlpha);
+            SendMessageW(sciWindow_, SCI_INDICSETOUTLINEALPHA, indicator, outlineAlpha);
+            SendMessageW(sciWindow_, SCI_INDICSETUNDER, indicator, FALSE);
+        };
+        configureBoxIndicator(3, palette.link, 64, 235);
+        configureBoxIndicator(4, palette.error, 64, 240);
+
+        // 折叠边距与折叠按钮：沿用行号栏底色，用淡化的前景色绘制连接线与 +/- 方块。
+        const int foldMarkerColor = BlendColor(palette.gutterForeground, palette.background, 0.20f);
+        SendMessageW(sciWindow_, SCI_SETMARGINBACKN, 2, palette.gutterBackground);
+        SendMessageW(sciWindow_, SCI_SETFOLDMARGINCOLOUR, TRUE, palette.gutterBackground);
+        SendMessageW(sciWindow_, SCI_SETFOLDMARGINHICOLOUR, TRUE,
+            BlendColor(palette.gutterBackground, palette.currentLine, 0.60f));
+        for (int marker = SC_MARKNUM_FOLDEREND; marker <= SC_MARKNUM_FOLDEROPEN; ++marker)
+        {
+            SendMessageW(sciWindow_, SCI_MARKERSETFORE, marker, foldMarkerColor);
+            SendMessageW(sciWindow_, SCI_MARKERSETBACK, marker, palette.gutterBackground);
+        }
 
         SendMessageW(sciWindow_, SCI_INDICSETFORE, 0, palette.error);
         SendMessageW(sciWindow_, SCI_INDICSETFORE, 1,
@@ -518,10 +1037,145 @@ namespace easypad
     void EditorHost::ApplyLexerStyles()
     {
         const EditorPalette& palette = palette_;
-
-        switch (language_)
+        const int typeColor = palette.type != 0 ? palette.type : palette.property;
+        const int controlColor = palette.control != 0 ? palette.control : palette.keyword;
+        const std::string codeFont = codeFontFamily_.empty()
+            ? fonts::familyUtf8(fonts::Role::CODE) : codeFontFamily_;
+        const int codeSize = syntax::ClampCodeFontSize(codeFontSize_);
+        const auto applyCodeFont = [this, &codeFont, codeSize](int style)
         {
-        case TextLanguage::JSON:
+            SendMessageW(sciWindow_, SCI_STYLESETFONT, style,
+                reinterpret_cast<LPARAM>(codeFont.c_str()));
+            SendMessageW(sciWindow_, SCI_STYLESETSIZE, style, codeSize);
+        };
+        const std::string lexer = LexerName(language_);
+
+        if (lexer == "cpp")
+        {
+            ApplyStyle(SCE_C_DEFAULT, palette.foreground);
+            ApplyStyle(SCE_C_COMMENT, palette.comment, false, true);
+            ApplyStyle(SCE_C_COMMENTLINE, palette.comment, false, true);
+            ApplyStyle(SCE_C_COMMENTDOC, palette.comment, false, true);
+            ApplyStyle(SCE_C_COMMENTLINEDOC, palette.comment, false, true);
+            ApplyStyle(SCE_C_COMMENTDOCKEYWORD, palette.keyword);
+            ApplyStyle(SCE_C_COMMENTDOCKEYWORDERROR, palette.error, true);
+            ApplyStyle(SCE_C_PREPROCESSORCOMMENT, palette.comment, false, true);
+            ApplyStyle(SCE_C_PREPROCESSORCOMMENTDOC, palette.comment, false, true);
+            ApplyStyle(SCE_C_NUMBER, palette.number);
+            ApplyStyle(SCE_C_UUID, palette.number);
+            ApplyStyle(SCE_C_WORD, palette.keyword, true);
+            ApplyStyle(SCE_C_WORD2, typeColor);
+            ApplyStyle(SCE_C_GLOBALCLASS, controlColor, true);
+            ApplyStyle(SCE_C_STRING, palette.string);
+            ApplyStyle(SCE_C_CHARACTER, palette.string);
+            ApplyStyle(SCE_C_VERBATIM, palette.string);
+            ApplyStyle(SCE_C_STRINGRAW, palette.string);
+            ApplyStyle(SCE_C_TRIPLEVERBATIM, palette.string);
+            ApplyStyle(SCE_C_HASHQUOTEDSTRING, palette.string);
+            ApplyStyle(SCE_C_ESCAPESEQUENCE, palette.string);
+            ApplyStyle(SCE_C_REGEX, palette.string);
+            ApplyStyle(SCE_C_PREPROCESSOR, palette.property);
+            ApplyStyle(SCE_C_OPERATOR, palette.op);
+            ApplyStyle(SCE_C_IDENTIFIER, palette.foreground);
+            ApplyStyle(SCE_C_STRINGEOL, palette.error);
+            ApplyStyle(SCE_C_USERLITERAL, palette.number);
+            ApplyStyle(SCE_C_TASKMARKER, palette.error, true);
+        }
+        else if (lexer == "cil")
+        {
+            ApplyStyle(SCE_CIL_DEFAULT, palette.foreground);
+            ApplyStyle(SCE_CIL_COMMENT, palette.comment, false, true);
+            ApplyStyle(SCE_CIL_COMMENTLINE, palette.comment, false, true);
+            ApplyStyle(SCE_CIL_WORD, palette.keyword, true);
+            ApplyStyle(SCE_CIL_WORD2, typeColor);
+            ApplyStyle(SCE_CIL_WORD3, controlColor, true);
+            ApplyStyle(SCE_CIL_STRING, palette.string);
+            ApplyStyle(SCE_CIL_LABEL, palette.property);
+            ApplyStyle(SCE_CIL_OPERATOR, palette.op);
+            ApplyStyle(SCE_CIL_IDENTIFIER, palette.foreground);
+            ApplyStyle(SCE_CIL_STRINGEOL, palette.error);
+        }
+        else if (lexer == "d")
+        {
+            ApplyStyle(SCE_D_DEFAULT, palette.foreground);
+            ApplyStyle(SCE_D_COMMENT, palette.comment, false, true);
+            ApplyStyle(SCE_D_COMMENTLINE, palette.comment, false, true);
+            ApplyStyle(SCE_D_COMMENTDOC, palette.comment, false, true);
+            ApplyStyle(SCE_D_COMMENTLINEDOC, palette.comment, false, true);
+            ApplyStyle(SCE_D_COMMENTNESTED, palette.comment, false, true);
+            ApplyStyle(SCE_D_COMMENTDOCKEYWORD, palette.keyword);
+            ApplyStyle(SCE_D_COMMENTDOCKEYWORDERROR, palette.error, true);
+            ApplyStyle(SCE_D_NUMBER, palette.number);
+            ApplyStyle(SCE_D_WORD, palette.keyword, true);
+            ApplyStyle(SCE_D_WORD2, controlColor, true);
+            ApplyStyle(SCE_D_WORD3, palette.property);
+            ApplyStyle(SCE_D_TYPEDEF, typeColor);
+            ApplyStyle(SCE_D_WORD5, palette.property);
+            ApplyStyle(SCE_D_WORD6, palette.property);
+            ApplyStyle(SCE_D_WORD7, palette.property);
+            ApplyStyle(SCE_D_STRING, palette.string);
+            ApplyStyle(SCE_D_STRINGB, palette.string);
+            ApplyStyle(SCE_D_STRINGR, palette.string);
+            ApplyStyle(SCE_D_CHARACTER, palette.string);
+            ApplyStyle(SCE_D_STRINGEOL, palette.error);
+            ApplyStyle(SCE_D_OPERATOR, palette.op);
+            ApplyStyle(SCE_D_IDENTIFIER, palette.foreground);
+        }
+        else if (lexer == "python")
+        {
+            ApplyStyle(SCE_P_DEFAULT, palette.foreground);
+            ApplyStyle(SCE_P_COMMENTLINE, palette.comment, false, true);
+            ApplyStyle(SCE_P_COMMENTBLOCK, palette.comment, false, true);
+            ApplyStyle(SCE_P_NUMBER, palette.number);
+            ApplyStyle(SCE_P_STRING, palette.string);
+            ApplyStyle(SCE_P_CHARACTER, palette.string);
+            ApplyStyle(SCE_P_TRIPLE, palette.string);
+            ApplyStyle(SCE_P_TRIPLEDOUBLE, palette.string);
+            ApplyStyle(SCE_P_FSTRING, palette.string);
+            ApplyStyle(SCE_P_FCHARACTER, palette.string);
+            ApplyStyle(SCE_P_FTRIPLE, palette.string);
+            ApplyStyle(SCE_P_FTRIPLEDOUBLE, palette.string);
+            ApplyStyle(SCE_P_WORD, palette.keyword, true);
+            ApplyStyle(SCE_P_WORD2, typeColor);
+            ApplyStyle(SCE_P_CLASSNAME, typeColor, true);
+            ApplyStyle(SCE_P_DEFNAME, palette.property, true);
+            ApplyStyle(SCE_P_DECORATOR, palette.property);
+            ApplyStyle(SCE_P_ATTRIBUTE, palette.property);
+            ApplyStyle(SCE_P_OPERATOR, palette.op);
+            ApplyStyle(SCE_P_IDENTIFIER, palette.foreground);
+            ApplyStyle(SCE_P_STRINGEOL, palette.error);
+        }
+        else if (lexer == "rust")
+        {
+            ApplyStyle(SCE_RUST_DEFAULT, palette.foreground);
+            ApplyStyle(SCE_RUST_COMMENTBLOCK, palette.comment, false, true);
+            ApplyStyle(SCE_RUST_COMMENTLINE, palette.comment, false, true);
+            ApplyStyle(SCE_RUST_COMMENTBLOCKDOC, palette.comment, false, true);
+            ApplyStyle(SCE_RUST_COMMENTLINEDOC, palette.comment, false, true);
+            ApplyStyle(SCE_RUST_NUMBER, palette.number);
+            ApplyStyle(SCE_RUST_WORD, palette.keyword, true);
+            ApplyStyle(SCE_RUST_WORD2, typeColor);
+            ApplyStyle(SCE_RUST_WORD3, controlColor, true);
+            ApplyStyle(SCE_RUST_WORD4, palette.property);
+            ApplyStyle(SCE_RUST_WORD5, palette.property);
+            ApplyStyle(SCE_RUST_WORD6, palette.property);
+            ApplyStyle(SCE_RUST_WORD7, palette.property);
+            ApplyStyle(SCE_RUST_STRING, palette.string);
+            ApplyStyle(SCE_RUST_STRINGR, palette.string);
+            ApplyStyle(SCE_RUST_CHARACTER, palette.string);
+            ApplyStyle(SCE_RUST_OPERATOR, palette.op);
+            ApplyStyle(SCE_RUST_IDENTIFIER, palette.foreground);
+            ApplyStyle(SCE_RUST_LIFETIME, palette.property);
+            ApplyStyle(SCE_RUST_MACRO, palette.property);
+            ApplyStyle(SCE_RUST_LEXERROR, palette.error, true);
+            ApplyStyle(SCE_RUST_BYTESTRING, palette.string);
+            ApplyStyle(SCE_RUST_BYTESTRINGR, palette.string);
+            ApplyStyle(SCE_RUST_BYTECHARACTER, palette.string);
+            ApplyStyle(SCE_RUST_CSTRING, palette.string);
+            ApplyStyle(SCE_RUST_CSTRINGR, palette.string);
+        }
+        else if (lexer == "json")
+        {
             ApplyStyle(SCE_JSON_DEFAULT, palette.foreground);
             ApplyStyle(SCE_JSON_NUMBER, palette.number);
             ApplyStyle(SCE_JSON_STRING, palette.string);
@@ -535,9 +1189,12 @@ namespace easypad
             ApplyStyle(SCE_JSON_COMPACTIRI, palette.link);
             ApplyStyle(SCE_JSON_KEYWORD, palette.keyword, true);
             ApplyStyle(SCE_JSON_LDKEYWORD, palette.keyword, true);
-            ApplyStyle(SCE_JSON_ERROR, palette.error, true);
-            break;
-        case TextLanguage::YAML:
+            // LexJSON 不支持 JSON5 的无引号键与单引号字符串，避免把合法 JSON5 标成错误。
+            const bool json5 = language_ == TextLanguage::JSON5;
+            ApplyStyle(SCE_JSON_ERROR, json5 ? palette.foreground : palette.error, !json5);
+        }
+        else if (lexer == "yaml")
+        {
             ApplyStyle(SCE_YAML_DEFAULT, palette.foreground);
             ApplyStyle(SCE_YAML_COMMENT, palette.comment, false, true);
             ApplyStyle(SCE_YAML_IDENTIFIER, palette.property);
@@ -548,8 +1205,9 @@ namespace easypad
             ApplyStyle(SCE_YAML_TEXT, palette.foreground);
             ApplyStyle(SCE_YAML_ERROR, palette.error, true);
             ApplyStyle(SCE_YAML_OPERATOR, palette.op);
-            break;
-        case TextLanguage::MARKDOWN:
+        }
+        else if (lexer == "markdown")
+        {
             ApplyStyle(SCE_MARKDOWN_DEFAULT, palette.foreground);
             ApplyStyle(SCE_MARKDOWN_LINE_BEGIN, palette.marker);
             ApplyStyle(SCE_MARKDOWN_STRONG1, palette.foreground, true);
@@ -567,6 +1225,9 @@ namespace easypad
             ApplyStyle(SCE_MARKDOWN_CODE, palette.code);
             ApplyStyle(SCE_MARKDOWN_CODE2, palette.code);
             ApplyStyle(SCE_MARKDOWN_CODEBK, palette.code);
+            applyCodeFont(SCE_MARKDOWN_CODE);
+            applyCodeFont(SCE_MARKDOWN_CODE2);
+            applyCodeFont(SCE_MARKDOWN_CODEBK);
             ApplyStyle(SCE_MARKDOWN_FRONT_MARK, palette.marker);
             ApplyStyle(SCE_MARKDOWN_FRONT, palette.foreground);
             ApplyStyle(SCE_MARKDOWN_FRONT_KEY, palette.property);
@@ -576,10 +1237,181 @@ namespace easypad
                 ApplyStyle(style, palette.heading, true);
                 SendMessageW(sciWindow_, SCI_STYLESETSIZE, style, 18 - level);
             }
-            break;
-        case TextLanguage::PLAIN_TEXT:
-        default:
-            break;
+        }
+        else if (lexer == "css")
+        {
+            ApplyStyle(SCE_CSS_DEFAULT, palette.foreground);
+            ApplyStyle(SCE_CSS_COMMENT, palette.comment, false, true);
+            ApplyStyle(SCE_CSS_TAG, palette.keyword);
+            ApplyStyle(SCE_CSS_CLASS, palette.keyword);
+            ApplyStyle(SCE_CSS_ID, palette.keyword);
+            ApplyStyle(SCE_CSS_PSEUDOCLASS, palette.keyword);
+            ApplyStyle(SCE_CSS_PSEUDOELEMENT, palette.keyword);
+            ApplyStyle(SCE_CSS_EXTENDED_PSEUDOCLASS, palette.keyword);
+            ApplyStyle(SCE_CSS_EXTENDED_PSEUDOELEMENT, palette.keyword);
+            ApplyStyle(SCE_CSS_IDENTIFIER, palette.property);
+            ApplyStyle(SCE_CSS_IDENTIFIER2, palette.property);
+            ApplyStyle(SCE_CSS_IDENTIFIER3, palette.property);
+            ApplyStyle(SCE_CSS_EXTENDED_IDENTIFIER, palette.property);
+            ApplyStyle(SCE_CSS_UNKNOWN_IDENTIFIER, palette.property);
+            ApplyStyle(SCE_CSS_ATTRIBUTE, typeColor);
+            ApplyStyle(SCE_CSS_VALUE, palette.foreground);
+            ApplyStyle(SCE_CSS_OPERATOR, palette.op);
+            ApplyStyle(SCE_CSS_IMPORTANT, palette.error, true);
+            ApplyStyle(SCE_CSS_DIRECTIVE, palette.keyword, true);
+            ApplyStyle(SCE_CSS_GROUP_RULE, palette.keyword, true);
+            ApplyStyle(SCE_CSS_VARIABLE, palette.property);
+            ApplyStyle(SCE_CSS_DOUBLESTRING, palette.string);
+            ApplyStyle(SCE_CSS_SINGLESTRING, palette.string);
+        }
+        else if (lexer == "sql")
+        {
+            ApplyStyle(SCE_SQL_DEFAULT, palette.foreground);
+            ApplyStyle(SCE_SQL_COMMENT, palette.comment, false, true);
+            ApplyStyle(SCE_SQL_COMMENTLINE, palette.comment, false, true);
+            ApplyStyle(SCE_SQL_COMMENTDOC, palette.comment, false, true);
+            ApplyStyle(SCE_SQL_COMMENTLINEDOC, palette.comment, false, true);
+            ApplyStyle(SCE_SQL_COMMENTDOCKEYWORD, palette.keyword);
+            ApplyStyle(SCE_SQL_COMMENTDOCKEYWORDERROR, palette.error, true);
+            ApplyStyle(SCE_SQL_NUMBER, palette.number);
+            ApplyStyle(SCE_SQL_WORD, palette.keyword, true);
+            ApplyStyle(SCE_SQL_WORD2, typeColor);
+            ApplyStyle(SCE_SQL_STRING, palette.string);
+            ApplyStyle(SCE_SQL_CHARACTER, palette.string);
+            ApplyStyle(SCE_SQL_SQLPLUS, palette.property);
+            ApplyStyle(SCE_SQL_SQLPLUS_PROMPT, palette.property);
+            ApplyStyle(SCE_SQL_OPERATOR, palette.op);
+            ApplyStyle(SCE_SQL_IDENTIFIER, palette.foreground);
+            ApplyStyle(SCE_SQL_QUOTEDIDENTIFIER, palette.property);
+            ApplyStyle(SCE_SQL_QOPERATOR, palette.op);
+        }
+        else if (lexer == "mssql")
+        {
+            ApplyStyle(SCE_MSSQL_DEFAULT, palette.foreground);
+            ApplyStyle(SCE_MSSQL_COMMENT, palette.comment, false, true);
+            ApplyStyle(SCE_MSSQL_LINE_COMMENT, palette.comment, false, true);
+            ApplyStyle(SCE_MSSQL_NUMBER, palette.number);
+            ApplyStyle(SCE_MSSQL_STRING, palette.string);
+            ApplyStyle(SCE_MSSQL_OPERATOR, palette.op);
+            ApplyStyle(SCE_MSSQL_IDENTIFIER, palette.foreground);
+            ApplyStyle(SCE_MSSQL_VARIABLE, palette.property);
+            ApplyStyle(SCE_MSSQL_GLOBAL_VARIABLE, palette.property);
+            ApplyStyle(SCE_MSSQL_COLUMN_NAME, palette.property);
+            ApplyStyle(SCE_MSSQL_COLUMN_NAME_2, palette.property);
+            ApplyStyle(SCE_MSSQL_STATEMENT, palette.keyword, true);
+            ApplyStyle(SCE_MSSQL_DATATYPE, typeColor);
+            ApplyStyle(SCE_MSSQL_DEFAULT_PREF_DATATYPE, typeColor);
+            ApplyStyle(SCE_MSSQL_SYSTABLE, palette.property);
+            ApplyStyle(SCE_MSSQL_FUNCTION, palette.property);
+            ApplyStyle(SCE_MSSQL_STORED_PROCEDURE, palette.property);
+        }
+        else if (lexer == "powershell")
+        {
+            ApplyStyle(SCE_POWERSHELL_DEFAULT, palette.foreground);
+            ApplyStyle(SCE_POWERSHELL_COMMENT, palette.comment, false, true);
+            ApplyStyle(SCE_POWERSHELL_COMMENTSTREAM, palette.comment, false, true);
+            ApplyStyle(SCE_POWERSHELL_COMMENTDOCKEYWORD, palette.keyword);
+            ApplyStyle(SCE_POWERSHELL_STRING, palette.string);
+            ApplyStyle(SCE_POWERSHELL_CHARACTER, palette.string);
+            ApplyStyle(SCE_POWERSHELL_HERE_STRING, palette.string);
+            ApplyStyle(SCE_POWERSHELL_HERE_CHARACTER, palette.string);
+            ApplyStyle(SCE_POWERSHELL_NUMBER, palette.number);
+            ApplyStyle(SCE_POWERSHELL_VARIABLE, palette.property);
+            ApplyStyle(SCE_POWERSHELL_OPERATOR, palette.op);
+            ApplyStyle(SCE_POWERSHELL_IDENTIFIER, palette.foreground);
+            ApplyStyle(SCE_POWERSHELL_KEYWORD, palette.keyword, true);
+            ApplyStyle(SCE_POWERSHELL_CMDLET, palette.keyword, true);
+            ApplyStyle(SCE_POWERSHELL_ALIAS, palette.keyword);
+            ApplyStyle(SCE_POWERSHELL_FUNCTION, palette.keyword, true);
+        }
+        else if (lexer == "nsis")
+        {
+            ApplyStyle(SCE_NSIS_DEFAULT, palette.foreground);
+            ApplyStyle(SCE_NSIS_COMMENT, palette.comment, false, true);
+            ApplyStyle(SCE_NSIS_COMMENTBOX, palette.comment, false, true);
+            ApplyStyle(SCE_NSIS_STRINGDQ, palette.string);
+            ApplyStyle(SCE_NSIS_STRINGLQ, palette.string);
+            ApplyStyle(SCE_NSIS_STRINGRQ, palette.string);
+            ApplyStyle(SCE_NSIS_STRINGVAR, palette.string);
+            ApplyStyle(SCE_NSIS_FUNCTION, palette.keyword, true);
+            ApplyStyle(SCE_NSIS_FUNCTIONDEF, palette.keyword, true);
+            ApplyStyle(SCE_NSIS_VARIABLE, palette.property);
+            ApplyStyle(SCE_NSIS_LABEL, palette.property);
+            ApplyStyle(SCE_NSIS_USERDEFINED, typeColor);
+            ApplyStyle(SCE_NSIS_SECTIONDEF, palette.keyword, true);
+            ApplyStyle(SCE_NSIS_SUBSECTIONDEF, palette.keyword, true);
+            ApplyStyle(SCE_NSIS_SECTIONGROUP, palette.keyword, true);
+            ApplyStyle(SCE_NSIS_IFDEFINEDEF, palette.keyword);
+            ApplyStyle(SCE_NSIS_MACRODEF, palette.keyword);
+            ApplyStyle(SCE_NSIS_PAGEEX, palette.keyword);
+            ApplyStyle(SCE_NSIS_NUMBER, palette.number);
+        }
+        else if (lexer == "au3")
+        {
+            ApplyStyle(SCE_AU3_DEFAULT, palette.foreground);
+            ApplyStyle(SCE_AU3_COMMENT, palette.comment, false, true);
+            ApplyStyle(SCE_AU3_COMMENTBLOCK, palette.comment, false, true);
+            ApplyStyle(SCE_AU3_NUMBER, palette.number);
+            ApplyStyle(SCE_AU3_FUNCTION, palette.keyword, true);
+            ApplyStyle(SCE_AU3_KEYWORD, palette.keyword, true);
+            ApplyStyle(SCE_AU3_MACRO, palette.property);
+            ApplyStyle(SCE_AU3_STRING, palette.string);
+            ApplyStyle(SCE_AU3_OPERATOR, palette.op);
+            ApplyStyle(SCE_AU3_VARIABLE, palette.property);
+            ApplyStyle(SCE_AU3_SENT, palette.keyword);
+            ApplyStyle(SCE_AU3_PREPROCESSOR, palette.property);
+            ApplyStyle(SCE_AU3_SPECIAL, palette.keyword);
+            ApplyStyle(SCE_AU3_EXPAND, palette.keyword);
+            ApplyStyle(SCE_AU3_COMOBJ, typeColor);
+            ApplyStyle(SCE_AU3_UDF, typeColor);
+        }
+        else if (lexer == "props")
+        {
+            ApplyStyle(SCE_PROPS_DEFAULT, palette.foreground);
+            ApplyStyle(SCE_PROPS_COMMENT, palette.comment, false, true);
+            ApplyStyle(SCE_PROPS_SECTION, palette.keyword, true);
+            ApplyStyle(SCE_PROPS_ASSIGNMENT, palette.op);
+            ApplyStyle(SCE_PROPS_DEFVAL, palette.property);
+            ApplyStyle(SCE_PROPS_KEY, palette.property);
+        }
+        else if (lexer == "cmake")
+        {
+            ApplyStyle(SCE_CMAKE_DEFAULT, palette.foreground);
+            ApplyStyle(SCE_CMAKE_COMMENT, palette.comment, false, true);
+            ApplyStyle(SCE_CMAKE_STRINGDQ, palette.string);
+            ApplyStyle(SCE_CMAKE_STRINGLQ, palette.string);
+            ApplyStyle(SCE_CMAKE_STRINGRQ, palette.string);
+            ApplyStyle(SCE_CMAKE_STRINGVAR, palette.string);
+            ApplyStyle(SCE_CMAKE_COMMANDS, palette.keyword, true);
+            ApplyStyle(SCE_CMAKE_PARAMETERS, typeColor);
+            ApplyStyle(SCE_CMAKE_VARIABLE, palette.property);
+            ApplyStyle(SCE_CMAKE_USERDEFINED, typeColor);
+            ApplyStyle(SCE_CMAKE_WHILEDEF, palette.keyword, true);
+            ApplyStyle(SCE_CMAKE_FOREACHDEF, palette.keyword, true);
+            ApplyStyle(SCE_CMAKE_IFDEFINEDEF, palette.keyword, true);
+            ApplyStyle(SCE_CMAKE_MACRODEF, palette.keyword, true);
+            ApplyStyle(SCE_CMAKE_NUMBER, palette.number);
+        }
+        else if (lexer == "phpscript")
+        {
+            ApplyStyle(SCE_HPHP_DEFAULT, palette.foreground);
+            ApplyStyle(SCE_HPHP_HSTRING, palette.string);
+            ApplyStyle(SCE_HPHP_SIMPLESTRING, palette.string);
+            ApplyStyle(SCE_HPHP_HSTRING_VARIABLE, palette.string);
+            ApplyStyle(SCE_HPHP_WORD, palette.keyword, true);
+            ApplyStyle(SCE_HPHP_NUMBER, palette.number);
+            ApplyStyle(SCE_HPHP_VARIABLE, palette.property);
+            ApplyStyle(SCE_HPHP_COMPLEX_VARIABLE, palette.property);
+            ApplyStyle(SCE_HPHP_COMMENT, palette.comment, false, true);
+            ApplyStyle(SCE_HPHP_COMMENTLINE, palette.comment, false, true);
+            ApplyStyle(SCE_HPHP_OPERATOR, palette.op);
+        }
+        else
+        {
+            for (const StyleRule& rule : metadataStyleRules_)
+            {
+                ApplyStyleRule(rule);
+            }
         }
     }
 
@@ -1625,6 +2457,10 @@ namespace easypad
             {
             case SCN_MODIFIED:
                 displayLineCacheValid_ = false;   // 文本变化会改变换行后的显示行数
+                if ((notification->modificationType & (SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT)) != 0)
+                {
+                    UpdateLineNumberMarginWidth();
+                }
                 if (!loading_
                     && (notification->modificationType & (SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT)) != 0)
                 {
@@ -1663,6 +2499,11 @@ namespace easypad
                     && callbacks_.onScroll)
                 {
                     callbacks_.onScroll();
+                }
+                if (!loading_
+                    && (notification->updated & (SC_UPDATE_SELECTION | SC_UPDATE_CONTENT)) != 0)
+                {
+                    UpdateBraceHighlight();
                 }
                 break;
             case SCN_KEY:

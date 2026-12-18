@@ -2648,4 +2648,300 @@ namespace easypad
 
         RunDialog(dialog, owner);
     }
+
+    bool ShowCodeHighlightSettingsDialog(ZufyUI::Window& owner, CodeHighlightDialogState& state)
+    {
+        bool accepted = false;
+        auto dialog = CreateModalWindow(owner, 640, 540, L"代码高亮设置");
+        if (!dialog)
+        {
+            return false;
+        }
+        auto root = dialog->GetRootColumnBox();
+        root->SetSpacing(8.0f);
+
+        syntax::SyntaxHighlightSettings settings = state.settings;
+        const std::vector<TextLanguage> languages = syntax::CodeLanguages();
+
+        auto styleInput = [](const std::shared_ptr<ZufyUI::TextBox>& box,
+            const std::wstring& placeholder)
+        {
+            box->SetHeight(34.0f);
+            box->SetBackgroundColor(GetUiPalette().surface);
+            box->SetBorderColor(GetUiPalette().border);
+            box->SetTextColor(GetUiPalette().text);
+            box->SetPlaceholderColor(GetUiPalette().textSecondary);
+            box->SetFont(Font(12.5f));
+            box->SetPlaceholder(placeholder);
+            box->SetHorizontalStretchWeight(1.0f);
+        };
+
+        int initialLanguage = 0;
+        auto languageCombo = std::make_shared<ZufyUI::ComboBox>();
+        for (int i = 0; i < static_cast<int>(languages.size()); ++i)
+        {
+            languageCombo->AddItem(text::utf8ToWide(text::languageDisplayName(languages[i])));
+            if (syntax::LanguageId(languages[i]) == state.selectedLanguage)
+            {
+                initialLanguage = i;
+            }
+        }
+        languageCombo->SetSelectedIndex(initialLanguage);
+        languageCombo->SetHorizontalStretchWeight(1.0f);
+        StyleComboBox(languageCombo);
+        root->AddChild(MakeFormRow(L"语言", languageCombo, 100.0f));
+
+        auto keywordBox = std::make_shared<ZufyUI::TextBox>();
+        styleInput(keywordBox, L"空格或逗号分隔，例如 my_keyword");
+        auto typeBox = std::make_shared<ZufyUI::TextBox>();
+        styleInput(typeBox, L"例如 MyType, uint64_t");
+        auto controlBox = std::make_shared<ZufyUI::TextBox>();
+        styleInput(controlBox, L"例如 guard, defer");
+        root->AddChild(MakeFormRow(L"自定义关键字", keywordBox, 100.0f));
+        root->AddChild(MakeFormRow(L"自定义类型", typeBox, 100.0f));
+        root->AddChild(MakeFormRow(L"自定义控制流", controlBox, 100.0f));
+
+        const auto languageIndex = [&languageCombo, &languages]()
+        {
+            return std::clamp(languageCombo->GetSelectedIndex(), 0,
+                static_cast<int>(languages.size()) - 1);
+        };
+        const auto commitLanguage = [&](int index)
+        {
+            const int safe = std::clamp(index, 0, static_cast<int>(languages.size()) - 1);
+            const std::string id = syntax::LanguageId(languages[static_cast<std::size_t>(safe)]);
+            syntax::SyntaxRuleOverrides overrides;
+            overrides.keywords = syntax::SplitKeywordInput(text::wideToUtf8(keywordBox->GetText()));
+            overrides.types = syntax::SplitKeywordInput(text::wideToUtf8(typeBox->GetText()));
+            overrides.controlFlow =
+                syntax::SplitKeywordInput(text::wideToUtf8(controlBox->GetText()));
+            if (overrides.keywords.empty() && overrides.types.empty()
+                && overrides.controlFlow.empty())
+            {
+                settings.rules.erase(id);
+            }
+            else
+            {
+                settings.rules[id] = overrides;
+            }
+        };
+        const auto loadLanguage = [&](int index)
+        {
+            const int safe = std::clamp(index, 0, static_cast<int>(languages.size()) - 1);
+            const std::string id = syntax::LanguageId(languages[static_cast<std::size_t>(safe)]);
+            const auto found = settings.rules.find(id);
+            if (found == settings.rules.end())
+            {
+                keywordBox->SetText(L"");
+                typeBox->SetText(L"");
+                controlBox->SetText(L"");
+                return;
+            }
+            keywordBox->SetText(text::utf8ToWide(
+                syntax::JoinKeywordList(found->second.keywords)));
+            typeBox->SetText(text::utf8ToWide(syntax::JoinKeywordList(found->second.types)));
+            controlBox->SetText(text::utf8ToWide(
+                syntax::JoinKeywordList(found->second.controlFlow)));
+        };
+
+        int lastLanguageIndex = initialLanguage;
+        loadLanguage(lastLanguageIndex);
+        languageCombo->Connect(languageCombo->SelectionChanged, [&](int)
+        {
+            const int next = languageIndex();
+            if (next == lastLanguageIndex)
+            {
+                return;
+            }
+            commitLanguage(lastLanguageIndex);
+            lastLanguageIndex = next;
+            loadLanguage(next);
+        });
+
+        root->AddChild(MakeLabel(
+            L"自定义词表会追加到内置词表；多个词用空格或逗号分隔。",
+            11.0f, GetUiPalette().textSecondary));
+
+        root->AddChild(MakeLabel(L"语法配色（未自定义时跟随当前主题）", 11.5f,
+            GetUiPalette().textSecondary));
+
+        const auto solidButton = [](const std::wstring& text, float width)
+        {
+            auto button = std::make_shared<ZufyUI::Button>(text);
+            button->SetWidth(width);
+            button->SetHeight(32.0f);
+            button->SetPadding(0.0f);
+            button->SetCornerRadius(9.0f);
+            button->SetFont(Font(11.5f, true));
+            button->SetAutoSizeToText(false);
+            return button;
+        };
+
+        struct ColorEntry
+        {
+            const wchar_t* label;
+            uint32_t themeColor;
+            uint32_t* overrideColor;
+        };
+        std::vector<ColorEntry> colorEntries = {
+            { L"关键字", state.themeColors.keyword, &settings.colors.keyword },
+            { L"数据类型", state.themeColors.type, &settings.colors.type },
+            { L"控制流", state.themeColors.control, &settings.colors.control },
+            { L"注释", state.themeColors.comment, &settings.colors.comment },
+            { L"字符串", state.themeColors.string, &settings.colors.string },
+            { L"数字", state.themeColors.number, &settings.colors.number },
+        };
+        std::vector<std::shared_ptr<ZufyUI::Button>> colorButtons;
+        const auto refreshColorButton = [&](std::size_t index)
+        {
+            const ColorEntry& entry = colorEntries[index];
+            const uint32_t color = *entry.overrideColor != 0
+                ? *entry.overrideColor : entry.themeColor;
+            const std::shared_ptr<ZufyUI::Button>& button = colorButtons[index];
+            button->SetText(std::wstring(entry.label) + L"  "
+                + text::utf8ToWide(FormatThemeColor(color))
+                + (*entry.overrideColor != 0 ? L"" : L" · 主题"));
+            const ZufyUI::Color fill = UiColor(color);
+            button->SetColors(fill,
+                UiColor(MixThemeColor(color, 0xFFFFFF, 0.10f)),
+                UiColor(MixThemeColor(color, 0x000000, 0.14f)));
+            button->SetTextColor(UiColor(DeriveSoftAccentFillText(
+                color, RgbValue(GetUiPalette().text))));
+        };
+
+        for (int row = 0; row < 2; ++row)
+        {
+            auto colorRow = std::make_shared<ZufyUI::RowBox>();
+            colorRow->SetHeight(34.0f);
+            colorRow->SetSpacing(8.0f);
+            colorRow->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+            for (int column = 0; column < 3; ++column)
+            {
+                const std::size_t index = static_cast<std::size_t>(row * 3 + column);
+                auto button = solidButton(L"", 178.0f);
+                colorButtons.push_back(button);
+                refreshColorButton(index);
+                button->Connect(button->Clicked,
+                    [dialog, &colorEntries, &refreshColorButton, index]()
+                    {
+                        ZufyUI::ColorDialog::Options options;
+                        options.fullOpen = true;
+                        options.allowCustom = true;
+                        ColorEntry& entry = colorEntries[index];
+                        const uint32_t initial = *entry.overrideColor != 0
+                            ? *entry.overrideColor : entry.themeColor;
+                        const auto picked = ZufyUI::ColorDialog::Pick(
+                            dialog->GetHwnd(), Hex(static_cast<int>(initial)), options);
+                        if (picked)
+                        {
+                            *entry.overrideColor = RgbValue(*picked);
+                            refreshColorButton(index);
+                        }
+                    });
+                colorRow->AddChild(button);
+            }
+            root->AddChild(colorRow);
+        }
+
+        auto resetColor = MakeGhostButton(L"恢复主题配色", 140.0f);
+        resetColor->Connect(resetColor->Clicked,
+            [&settings, &colorButtons, &refreshColorButton]()
+            {
+                settings.colors = syntax::SyntaxColorOverrides{};
+                for (std::size_t i = 0; i < colorButtons.size(); ++i)
+                {
+                    refreshColorButton(i);
+                }
+            });
+        root->AddChild(resetColor);
+
+        root->AddChild(MakeLabel(L"代码字体", 11.5f, GetUiPalette().textSecondary));
+        auto fontCombo = std::make_shared<ZufyUI::ComboBox>();
+        std::vector<std::pair<std::wstring, std::string>> fontOptions = {
+            { L"自动（推荐：JetBrains Mono / Cascadia Mono / Consolas）", "" },
+            { L"JetBrains Mono", "JetBrains Mono" },
+            { L"Cascadia Mono", "Cascadia Mono" },
+            { L"Consolas", "Consolas" },
+            { L"Courier New", "Courier New" },
+        };
+        int selectedFont = 0;
+        bool fontFound = false;
+        for (int i = 0; i < static_cast<int>(fontOptions.size()); ++i)
+        {
+            fontCombo->AddItem(fontOptions[static_cast<std::size_t>(i)].first);
+            if (fontOptions[static_cast<std::size_t>(i)].second == settings.codeFont)
+            {
+                selectedFont = i;
+                fontFound = true;
+            }
+        }
+        if (!fontFound && !settings.codeFont.empty())
+        {
+            fontOptions.emplace_back(text::utf8ToWide(settings.codeFont), settings.codeFont);
+            fontCombo->AddItem(fontOptions.back().first);
+            selectedFont = static_cast<int>(fontOptions.size()) - 1;
+        }
+        fontCombo->SetSelectedIndex(selectedFont);
+        fontCombo->SetHorizontalStretchWeight(1.0f);
+        StyleComboBox(fontCombo);
+
+        auto codeSizeBox = std::make_shared<ZufyUI::NumberBox>(
+            syntax::ClampCodeFontSize(settings.codeFontSize));
+        codeSizeBox->SetRange(9, 32);
+        codeSizeBox->SetStep(1);
+        codeSizeBox->SetDecimals(0);
+        codeSizeBox->SetWidth(92.0f);
+        StyleNumberBox(codeSizeBox);
+
+        auto fontRow = std::make_shared<ZufyUI::RowBox>();
+        fontRow->SetHeight(34.0f);
+        fontRow->SetSpacing(10.0f);
+        fontRow->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+        auto fontLabel = MakeLabel(L"字体", 12.0f, GetUiPalette().text);
+        fontLabel->SetWidth(48.0f);
+        fontRow->AddChild(fontLabel);
+        fontRow->AddChild(fontCombo);
+        auto sizeLabel = MakeLabel(L"字号", 12.0f, GetUiPalette().text);
+        sizeLabel->SetWidth(40.0f);
+        fontRow->AddChild(sizeLabel);
+        fontRow->AddChild(codeSizeBox);
+        root->AddChild(fontRow);
+
+        auto spacer = std::make_shared<ZufyUI::Label>(L"");
+        spacer->SetHeight(1.0f);
+        spacer->SetVerticalStretchWeight(1.0f);
+        root->AddChild(spacer);
+
+        auto footer = std::make_shared<ZufyUI::RowBox>();
+        footer->SetHeight(36.0f);
+        footer->SetSpacing(10.0f);
+        footer->SetJustify(ZufyUI::Justify::End);
+        footer->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+
+        auto cancel = MakeGhostButton(L"取消", 88.0f);
+        cancel->Connect(cancel->Clicked, [dialog]() { dialog->Close(); });
+        footer->AddChild(cancel);
+
+        auto confirm = MakePrimaryButton(L"保存", 96.0f);
+        confirm->Connect(confirm->Clicked,
+            [&, dialog]()
+            {
+                commitLanguage(lastLanguageIndex);
+                settings.codeFont = fontOptions[static_cast<std::size_t>(
+                    std::clamp(fontCombo->GetSelectedIndex(), 0,
+                        static_cast<int>(fontOptions.size()) - 1))].second;
+                settings.codeFontSize = syntax::ClampCodeFontSize(
+                    static_cast<int>(std::lround(codeSizeBox->GetValue())));
+                state.settings = settings;
+                state.selectedLanguage =
+                    syntax::LanguageId(languages[static_cast<std::size_t>(languageIndex())]);
+                accepted = true;
+                dialog->Close();
+            });
+        footer->AddChild(confirm);
+        root->AddChild(footer);
+
+        RunDialog(dialog, owner);
+        return accepted;
+    }
 }

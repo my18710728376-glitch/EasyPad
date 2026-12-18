@@ -251,6 +251,11 @@ namespace easypad
             config.syntax.code = ColorOf(syntax, "code", config.syntax.code);
             config.syntax.marker = ColorOf(syntax, "marker", config.syntax.marker);
             config.syntax.whitespace = ColorOf(syntax, "whitespace", config.syntax.whitespace);
+            // 旧主题没有独立类型 / 控制流色：分别回退到属性色与关键字色，保持主题兼容。
+            config.syntax.type = syntax.contains("type")
+                ? ColorOf(syntax, "type", config.syntax.property) : config.syntax.property;
+            config.syntax.control = syntax.contains("control")
+                ? ColorOf(syntax, "control", config.syntax.keyword) : config.syntax.keyword;
         }
 
         out = config;
@@ -305,6 +310,8 @@ namespace easypad
         Json syntax;
         syntax["comment"] = FormatThemeColor(config.syntax.comment);
         syntax["keyword"] = FormatThemeColor(config.syntax.keyword);
+        syntax["type"] = FormatThemeColor(config.syntax.type);
+        syntax["control"] = FormatThemeColor(config.syntax.control);
         syntax["property"] = FormatThemeColor(config.syntax.property);
         syntax["string"] = FormatThemeColor(config.syntax.string);
         syntax["number"] = FormatThemeColor(config.syntax.number);

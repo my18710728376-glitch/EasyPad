@@ -4,6 +4,8 @@
 
 #include <vector>
 
+#include "core/TextUtils.h"
+
 namespace easypad
 {
     namespace fonts
@@ -106,10 +108,11 @@ namespace easypad
             }
         }
 
-        ZufyUI::FontSpec make(float size, bool bold, bool italic, Role role)
+        ZufyUI::FontSpec make(float size, bool bold, bool italic, Role role,
+            const std::wstring& familyOverride)
         {
             ZufyUI::FontSpec spec;
-            spec.familyName = family(role);
+            spec.familyName = familyOverride.empty() ? family(role) : familyOverride;
             spec.size = size;
             spec.weight = bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL;
             spec.style = italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
@@ -134,6 +137,37 @@ namespace easypad
         std::string familyUtf8(Role role)
         {
             return ToUtf8(family(role));
+        }
+
+        std::string resolveFamilyUtf8(const std::string& preferredUtf8, Role fallbackRole)
+        {
+            if (preferredUtf8.empty())
+            {
+                return familyUtf8(fallbackRole);
+            }
+            const std::wstring preferred = text::utf8ToWide(preferredUtf8);
+            if (preferred.empty())
+            {
+                return familyUtf8(fallbackRole);
+            }
+
+            IDWriteFactory* factory = nullptr;
+            if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,
+                __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&factory)))
+                || factory == nullptr)
+            {
+                return familyUtf8(fallbackRole);
+            }
+            IDWriteFontCollection* collection = nullptr;
+            bool available = false;
+            if (SUCCEEDED(factory->GetSystemFontCollection(&collection, FALSE))
+                && collection != nullptr)
+            {
+                available = IsFamilyAvailable(collection, preferred.c_str());
+                collection->Release();
+            }
+            factory->Release();
+            return available ? ToUtf8(preferred) : familyUtf8(fallbackRole);
         }
     }
 }

@@ -5,6 +5,8 @@
 #include <iomanip>
 #include <sstream>
 
+#include "SyntaxHighlight.h"
+
 namespace easypad::text
 {
     namespace
@@ -503,59 +505,51 @@ namespace easypad::text
 
     TextLanguage detectLanguageFromName(const std::string& fileName)
     {
-        const std::size_t dot = fileName.find_last_of('.');
-        const std::size_t separator = fileName.find_last_of("/\\");
-        if (dot == std::string::npos || (separator != std::string::npos && dot < separator))
+        const std::string lower = toLowerAscii(fileName);
+        const std::size_t separator = lower.find_last_of("/\\");
+        const std::string base = separator == std::string::npos
+            ? lower : lower.substr(separator + 1);
+
+        for (const syntax::LanguageDefinition& definition : syntax::Languages())
+        {
+            for (const char* name : definition.fileNames)
+            {
+                if (base == name)
+                {
+                    return definition.language;
+                }
+            }
+        }
+
+        const std::size_t dot = base.find_last_of('.');
+        if (dot == std::string::npos)
         {
             return TextLanguage::PLAIN_TEXT;
         }
-
-        const std::string extension = toLowerAscii(fileName.substr(dot));
-        if (extension == ".md" || extension == ".markdown" || extension == ".mdown" || extension == ".mkd")
+        const std::string extension = base.substr(dot);
+        for (const syntax::LanguageDefinition& definition : syntax::Languages())
         {
-            return TextLanguage::MARKDOWN;
-        }
-        if (extension == ".json")
-        {
-            return TextLanguage::JSON;
-        }
-        if (extension == ".yaml" || extension == ".yml")
-        {
-            return TextLanguage::YAML;
+            for (const char* candidate : definition.extensions)
+            {
+                if (extension == candidate)
+                {
+                    return definition.language;
+                }
+            }
         }
         return TextLanguage::PLAIN_TEXT;
     }
 
     const char* languageDisplayName(TextLanguage language)
     {
-        switch (language)
-        {
-        case TextLanguage::MARKDOWN:
-            return "Markdown";
-        case TextLanguage::JSON:
-            return "JSON";
-        case TextLanguage::YAML:
-            return "YAML";
-        case TextLanguage::PLAIN_TEXT:
-        default:
-            return "纯文本";
-        }
+        const syntax::LanguageDefinition* definition = syntax::FindLanguage(language);
+        return definition != nullptr ? definition->displayName : "纯文本";
     }
 
     const char* languageExtension(TextLanguage language)
     {
-        switch (language)
-        {
-        case TextLanguage::MARKDOWN:
-            return ".md";
-        case TextLanguage::JSON:
-            return ".json";
-        case TextLanguage::YAML:
-            return ".yaml";
-        case TextLanguage::PLAIN_TEXT:
-        default:
-            return ".txt";
-        }
+        const syntax::LanguageDefinition* definition = syntax::FindLanguage(language);
+        return definition != nullptr ? definition->defaultExtension : ".txt";
     }
 
     std::string formatByteSize(std::uintmax_t bytes)

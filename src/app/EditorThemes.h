@@ -28,6 +28,8 @@ namespace easypad
         int selection = 0;
         int comment = 0;
         int keyword = 0;
+        int type = 0;
+        int control = 0;
         int property = 0;
         int string = 0;
         int number = 0;

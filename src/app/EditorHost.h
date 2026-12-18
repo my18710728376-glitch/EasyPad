@@ -10,8 +10,14 @@
 #include "ZufyUIWindowTool.h"
 
 #include "core/MarkdownListService.h"
+#include "core/SyntaxHighlight.h"
 #include "core/TextTypes.h"
 #include "EditorThemes.h"
+
+namespace Scintilla
+{
+    class ILexer5;
+}
 
 namespace easypad
 {
@@ -66,6 +72,9 @@ namespace easypad
         void ApplyTheme(EditorThemeId themeId);
         /** @brief 应用主题 JSON 解析出的自定义调色板。 */
         void ApplyPalette(const EditorPalette& palette);
+        /** @brief 应用用户自定义高亮规则、配色覆盖与解析后的代码字体。 */
+        void SetCodeHighlightSettings(const syntax::SyntaxHighlightSettings& settings,
+            const std::string& resolvedCodeFont);
         EditorThemeId GetTheme() const { return theme_; }
         void SetWhitespaceVisible(bool visible);
         bool IsWhitespaceVisible() const { return showWhitespace_; }
@@ -147,8 +156,12 @@ namespace easypad
 
         void CreateScintilla();
         void ConfigureEditor();
+        void ApplyLanguageRules();
+        void Recolourize();
         void ApplyColors();
         void ApplyLexerStyles();
+        void UpdateBraceHighlight();
+        void UpdateLineNumberMarginWidth();
         void ApplyStyle(int style, int foreground, bool bold = false, bool italic = false);
         void SetDefaultStyles();
         std::string GetRange(std::size_t from, std::size_t to) const;
@@ -162,6 +175,31 @@ namespace easypad
         /** @brief 删除有序列表项后延迟重排剩余项编号（避免在修改通知中重入改文档）。 */
         void ApplyPendingOrderedListRenumber();
 
+        enum class StyleRole
+        {
+            COMMENT,
+            KEYWORD,
+            TYPE,
+            CONTROL,
+            STRING,
+            NUMBER,
+            OPERATOR,
+            ERROR_STYLE,
+            PROPERTY,
+            LINK
+        };
+
+        struct StyleRule
+        {
+            int style = 0;
+            StyleRole role = StyleRole::PROPERTY;
+            bool bold = false;
+            bool italic = false;
+        };
+
+        void CollectMetadataStyles(Scintilla::ILexer5& lexer);
+        void ApplyStyleRule(const StyleRule& rule);
+
         ZufyUI::Window* window_ = nullptr;
         Callbacks callbacks_;
         std::shared_ptr<ZufyUI::HwndView> view_;
@@ -170,6 +208,10 @@ namespace easypad
         TextLanguage language_ = TextLanguage::PLAIN_TEXT;
         EditorThemeId theme_ = EditorThemeId::LIGHT;
         EditorPalette palette_;
+        syntax::SyntaxHighlightSettings highlightSettings_;
+        std::string codeFontFamily_;
+        int codeFontSize_ = 12;
+        std::vector<StyleRule> metadataStyleRules_;
         bool showWhitespace_ = false;
         bool wrap_ = false;
         bool loading_ = false;

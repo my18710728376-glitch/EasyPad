@@ -23,6 +23,7 @@
 #include "core/MarkdownPreview.h"
 #include "core/ScrollSync.h"
 #include "core/SessionStore.h"
+#include "core/SyntaxHighlight.h"
 #include "core/TabReorder.h"
 #include "core/TextUtils.h"
 #include "core/YamlService.h"
@@ -120,6 +121,14 @@ TEST_CASE("文本工具：语言识别与位置换算", "[text]")
     REQUIRE(text::detectLanguageFromName("config.yml") == TextLanguage::YAML);
     REQUIRE(text::detectLanguageFromName("data.JSON") == TextLanguage::JSON);
     REQUIRE(text::detectLanguageFromName("notes.txt") == TextLanguage::PLAIN_TEXT);
+    REQUIRE(text::detectLanguageFromName("app.js") == TextLanguage::JAVASCRIPT);
+    REQUIRE(text::detectLanguageFromName("module.mjs") == TextLanguage::JAVASCRIPT);
+    REQUIRE(text::detectLanguageFromName("main.py") == TextLanguage::PYTHON);
+    REQUIRE(text::detectLanguageFromName("Service.java") == TextLanguage::JAVA);
+    REQUIRE(text::detectLanguageFromName("main.cpp") == TextLanguage::CPP);
+    REQUIRE(text::detectLanguageFromName("widget.h") == TextLanguage::CPP);
+    REQUIRE(std::string(text::languageDisplayName(TextLanguage::PYTHON)) == "Python");
+    REQUIRE(std::string(text::languageExtension(TextLanguage::JAVA)) == ".java");
 
     const std::string value = "ab\n中文";
     const TextPosition atChinese = text::positionAt(value, 3);
@@ -130,6 +139,105 @@ TEST_CASE("文本工具：语言识别与位置换算", "[text]")
     REQUIRE(text::detectEol("a\r\nb") == EolStyle::CRLF);
     REQUIRE(text::convertEol("a\r\nb", EolStyle::LF) == "a\nb");
     REQUIRE(text::countWords("hello 世界 123") == 4);
+}
+
+TEST_CASE("语言注册表：覆盖全部目标语言", "[syntax][languages]")
+{
+    using namespace easypad;
+
+    const std::vector<std::string> targetIds = {
+        "c", "cpp", "csharp",
+        "java", "javascript", "typescript",
+        "python", "ruby", "perl", "php",
+        "go", "rust", "swift", "kotlin",
+        "objective_c", "pascal", "d",
+        "vb", "vbscript", "asp", "jsp",
+        "html", "css", "scss", "xml", "json", "json5", "yaml",
+        "batch", "powershell", "shell", "autoit", "nsis",
+        "ini", "properties", "makefile", "cmake", "sql", "mssql",
+    };
+    REQUIRE(targetIds.size() == 39);
+    for (const std::string& id : targetIds)
+    {
+        INFO("language id: " << id);
+        REQUIRE(syntax::ParseLanguageId(id).has_value());
+    }
+
+    std::set<std::string> ids;
+    for (const syntax::LanguageDefinition& definition : syntax::Languages())
+    {
+        REQUIRE(ids.insert(definition.id).second);
+        REQUIRE(definition.lexer != nullptr);
+        REQUIRE(definition.displayName != nullptr);
+    }
+
+    struct DetectionCase
+    {
+        const char* fileName;
+        TextLanguage language;
+    };
+    const DetectionCase cases[] = {
+        { "main.c", TextLanguage::C },
+        { "main.cpp", TextLanguage::CPP },
+        { "Program.cs", TextLanguage::CSHARP },
+        { "Main.java", TextLanguage::JAVA },
+        { "app.js", TextLanguage::JAVASCRIPT },
+        { "app.ts", TextLanguage::TYPESCRIPT },
+        { "main.py", TextLanguage::PYTHON },
+        { "main.rb", TextLanguage::RUBY },
+        { "script.pl", TextLanguage::PERL },
+        { "index.php", TextLanguage::PHP },
+        { "main.go", TextLanguage::GO },
+        { "main.rs", TextLanguage::RUST },
+        { "main.swift", TextLanguage::SWIFT },
+        { "Main.kt", TextLanguage::KOTLIN },
+        { "View.m", TextLanguage::OBJECTIVE_C },
+        { "Unit1.pas", TextLanguage::PASCAL_LANG },
+        { "main.d", TextLanguage::D },
+        { "Form.vb", TextLanguage::VB },
+        { "script.vbs", TextLanguage::VBSCRIPT },
+        { "page.asp", TextLanguage::ASP },
+        { "page.jsp", TextLanguage::JSP },
+        { "index.html", TextLanguage::HTML },
+        { "style.css", TextLanguage::CSS },
+        { "style.scss", TextLanguage::SCSS },
+        { "data.xml", TextLanguage::XML },
+        { "data.json", TextLanguage::JSON },
+        { "data.json5", TextLanguage::JSON5 },
+        { "config.yaml", TextLanguage::YAML },
+        { "build.bat", TextLanguage::BATCH },
+        { "script.ps1", TextLanguage::POWERSHELL },
+        { "run.sh", TextLanguage::SHELL },
+        { "script.au3", TextLanguage::AUTOIT },
+        { "installer.nsi", TextLanguage::NSIS },
+        { "app.ini", TextLanguage::INI },
+        { "app.properties", TextLanguage::PROPERTIES },
+        { "Makefile", TextLanguage::MAKEFILE },
+        { "CMakeLists.txt", TextLanguage::CMAKE },
+        { "query.sql", TextLanguage::SQL },
+        { "query.mssql", TextLanguage::MSSQL },
+    };
+    for (const DetectionCase& test : cases)
+    {
+        INFO("file: " << test.fileName);
+        REQUIRE(text::detectLanguageFromName(test.fileName) == test.language);
+    }
+
+    const std::vector<TextLanguage> configurable = syntax::CodeLanguages();
+    const auto hasConfigurable = [&configurable](TextLanguage language)
+    {
+        return std::find(configurable.begin(), configurable.end(), language)
+            != configurable.end();
+    };
+    REQUIRE(hasConfigurable(TextLanguage::CSHARP));
+    REQUIRE(hasConfigurable(TextLanguage::TYPESCRIPT));
+    REQUIRE(hasConfigurable(TextLanguage::RUST));
+    REQUIRE(hasConfigurable(TextLanguage::PHP));
+    REQUIRE(hasConfigurable(TextLanguage::SQL));
+    REQUIRE_FALSE(syntax::BuiltinRules(TextLanguage::CSHARP).keywords.empty());
+    REQUIRE_FALSE(syntax::BuiltinRules(TextLanguage::RUST).types.empty());
+    REQUIRE_FALSE(syntax::BuiltinRules(TextLanguage::SQL).types.empty());
+    REQUIRE_FALSE(syntax::BuiltinRules(TextLanguage::SWIFT).controlFlow.empty());
 }
 
 TEST_CASE("文本工具：UTF 编码往返", "[text]")
@@ -145,6 +253,51 @@ TEST_CASE("文本工具：UTF 编码往返", "[text]")
     REQUIRE(text::utf16ToUtf8(bigEndian, false) == original);
 
     REQUIRE(text::wideToUtf8(text::utf8ToWide(original)) == original);
+}
+
+TEST_CASE("代码高亮：内置规则与自定义词表合并", "[syntax]")
+{
+    using namespace easypad;
+
+    REQUIRE(syntax::IsCodeLanguage(TextLanguage::CPP));
+    REQUIRE(syntax::IsCodeLanguage(TextLanguage::JAVASCRIPT));
+    REQUIRE_FALSE(syntax::IsCodeLanguage(TextLanguage::MARKDOWN));
+    REQUIRE(std::string(syntax::LanguageId(TextLanguage::JAVA)) == "java");
+    REQUIRE(syntax::ParseLanguageId("python") == TextLanguage::PYTHON);
+    REQUIRE_FALSE(syntax::ParseLanguageId("cobol").has_value());
+
+    const syntax::SyntaxRuleSet cpp = syntax::BuiltinRules(TextLanguage::CPP);
+    REQUIRE(std::find(cpp.keywords.begin(), cpp.keywords.end(), "constexpr") != cpp.keywords.end());
+    REQUIRE(std::find(cpp.types.begin(), cpp.types.end(), "int") != cpp.types.end());
+    REQUIRE(std::find(cpp.controlFlow.begin(), cpp.controlFlow.end(), "for")
+        != cpp.controlFlow.end());
+
+    syntax::SyntaxRuleOverrides overrides;
+    overrides.keywords = syntax::SplitKeywordInput("my_kw, my_kw; customType  foo");
+    REQUIRE(overrides.keywords.size() == 3);
+    REQUIRE(overrides.keywords[0] == "my_kw");
+    overrides.types = { "MyType" };
+    overrides.controlFlow = { "foreach" };
+    const syntax::SyntaxRuleSet merged = syntax::MergeRules(TextLanguage::CPP, overrides);
+    REQUIRE(std::count(merged.keywords.begin(), merged.keywords.end(), "my_kw") == 1);
+    REQUIRE(std::find(merged.keywords.begin(), merged.keywords.end(), "foo") != merged.keywords.end());
+    REQUIRE(std::find(merged.types.begin(), merged.types.end(), "MyType") != merged.types.end());
+    REQUIRE(std::find(merged.controlFlow.begin(), merged.controlFlow.end(), "foreach")
+        != merged.controlFlow.end());
+
+    std::vector<std::string> many;
+    for (int i = 0; i < 2000; ++i)
+    {
+        many.push_back("user_kw_" + std::to_string(i));
+    }
+    syntax::SyntaxRuleOverrides largeOverrides;
+    largeOverrides.keywords = std::move(many);
+    const syntax::SyntaxRuleSet large = syntax::MergeRules(TextLanguage::JAVASCRIPT, largeOverrides);
+    REQUIRE(large.keywords.size() >= 2000);
+    REQUIRE(syntax::JoinWordList(large.keywords).find("user_kw_1999") != std::string::npos);
+
+    REQUIRE(syntax::ClampCodeFontSize(1) == 9);
+    REQUIRE(syntax::ClampCodeFontSize(99) == 32);
 }
 
 TEST_CASE("单实例：文件路径载荷往返", "[ipc]")
@@ -1740,7 +1893,14 @@ TEST_CASE("主题：forest 为默认且切换可持久化", "[theme]")
     CHECK(forest.selection == 0xDCECD6u);
     CHECK(forest.editorBackground == 0xFDFFFCu);
     CHECK(forest.editorText == 0x303831u);
-    CHECK(forest.syntax.keyword == 0x287A3Du);
+    CHECK(forest.gutterForeground == 0x5F7266u);
+    CHECK(forest.syntax.comment == 0x64776Bu);
+    CHECK(forest.syntax.keyword == 0x1D4ED8u);
+    CHECK(forest.syntax.type == 0x0F766Eu);
+    CHECK(forest.syntax.control == 0x7C3AEDu);
+    CHECK(forest.syntax.property == 0x3D5A80u);
+    CHECK(forest.syntax.string == 0xB45309u);
+    CHECK(forest.syntax.number == 0xBE185Du);
     CHECK(forest.syntax.code == 0x4A6352u);
     CHECK(forest.softSage == 0xDCE7DFu);
     CHECK(forest.softBlue == 0xDCE6ECu);
@@ -1905,6 +2065,178 @@ TEST_CASE("设置持久化：自动换行保存、重载与损坏回退", "[sett
         CHECK_FALSE(corrupted.WordWrap());
         CHECK(corrupted.ActiveId() == kDefaultThemeId);
     }
+
+    std::filesystem::remove_all(tempRoot, ignored);
+}
+
+TEST_CASE("主题：类型与控制流配色兼容旧主题", "[theme]")
+{
+    using namespace easypad;
+
+    ThemeConfig config;
+    std::string error;
+    const std::string legacy =
+        R"({"id":"legacy","name":"Legacy","syntax":{"keyword":"#112233","property":"#445566"}})";
+    REQUIRE(ParseThemeConfig(legacy, config, error));
+    REQUIRE(config.syntax.type == config.syntax.property);
+    REQUIRE(config.syntax.control == config.syntax.keyword);
+    REQUIRE(config.syntax.type == 0x445566u);
+    REQUIRE(config.syntax.control == 0x112233u);
+
+    ThemeConfig reparsed;
+    REQUIRE(ParseThemeConfig(SerializeThemeConfig(config), reparsed, error));
+    REQUIRE(reparsed.syntax.type == config.syntax.type);
+    REQUIRE(reparsed.syntax.control == config.syntax.control);
+}
+
+TEST_CASE("主题与排版：语法配色可读性与缩进宽度", "[theme][syntax]")
+{
+    using namespace easypad;
+
+    // 每个内置主题：语法角色需在编辑区背景上达到 WCAG AA，并保持角色间可区分。
+    for (const std::string& json : BuiltinThemeJson())
+    {
+        ThemeConfig config;
+        std::string error;
+        INFO(error);
+        REQUIRE(ParseThemeConfig(json, config, error));
+        INFO("theme=" << config.id);
+
+        const std::pair<const char*, uint32_t> roles[] = {
+            { "comment", config.syntax.comment },
+            { "keyword", config.syntax.keyword },
+            { "type", config.syntax.type },
+            { "control", config.syntax.control },
+            { "property", config.syntax.property },
+            { "string", config.syntax.string },
+            { "number", config.syntax.number },
+            { "operator", config.syntax.op },
+            { "error", config.syntax.error },
+        };
+        for (const auto& role : roles)
+        {
+            INFO("role=" << role.first);
+            CHECK(ContrastRatio(role.second, config.editorBackground) >= 4.5);
+        }
+        CHECK(config.syntax.keyword != config.syntax.control);
+        CHECK(config.syntax.type != config.syntax.property);
+        CHECK(config.syntax.keyword != config.syntax.string);
+        CHECK(config.syntax.comment != config.syntax.string);
+        CHECK(config.syntax.string != config.syntax.number);
+        CHECK(config.gutterForeground != config.gutterBackground);
+    }
+
+    CHECK(syntax::IndentWidth(TextLanguage::CPP) == 4);
+    CHECK(syntax::IndentWidth(TextLanguage::PYTHON) == 4);
+    CHECK(syntax::IndentWidth(TextLanguage::CSHARP) == 4);
+    CHECK(syntax::IndentWidth(TextLanguage::JSON) == 2);
+    CHECK(syntax::IndentWidth(TextLanguage::YAML) == 2);
+    CHECK(syntax::IndentWidth(TextLanguage::MARKDOWN) == 2);
+    CHECK(syntax::IndentWidth(TextLanguage::PLAIN_TEXT) == 2);
+}
+
+TEST_CASE("设置持久化：代码高亮规则、配色与字体", "[settings][syntax]")
+{
+    using namespace easypad;
+
+    ScopedEnvironmentVariable appData(L"APPDATA");
+    const std::filesystem::path tempRoot =
+        std::filesystem::temp_directory_path() / "easypad-highlight-settings-test";
+    std::error_code ignored;
+    std::filesystem::remove_all(tempRoot, ignored);
+    std::filesystem::create_directories(tempRoot, ignored);
+    _wputenv_s(L"APPDATA", tempRoot.wstring().c_str());
+
+    syntax::SyntaxHighlightSettings settings;
+    syntax::SyntaxRuleOverrides rules;
+    rules.keywords = { "my_kw", "other" };
+    rules.types = { "MyType" };
+    rules.controlFlow = { "foreach" };
+    settings.rules["cpp"] = rules;
+    settings.colors.keyword = 0x112233;
+    settings.colors.type = 0x445566;
+    settings.colors.control = 0x778899;
+    settings.codeFont = "Cascadia Mono";
+    settings.codeFontSize = 15;
+
+    {
+        ThemeSystem system;
+        system.Load();
+        CHECK(system.HighlightSettings().codeFontSize == 12);
+        system.SetHighlightSettings(settings, true);
+        const ThemeConfig resolved = system.Resolved();
+        CHECK(resolved.syntax.keyword == 0x112233u);
+        CHECK(resolved.syntax.type == 0x445566u);
+        CHECK(resolved.syntax.control == 0x778899u);
+    }
+    {
+        ThemeSystem reloaded;
+        reloaded.Load();
+        const syntax::SyntaxHighlightSettings& loaded = reloaded.HighlightSettings();
+        REQUIRE(loaded.rules.count("cpp") == 1);
+        CHECK(loaded.rules.at("cpp").keywords == rules.keywords);
+        CHECK(loaded.rules.at("cpp").types == rules.types);
+        CHECK(loaded.rules.at("cpp").controlFlow == rules.controlFlow);
+        CHECK(loaded.colors.keyword == 0x112233u);
+        CHECK(loaded.colors.type == 0x445566u);
+        CHECK(loaded.colors.control == 0x778899u);
+        CHECK(loaded.codeFont == "Cascadia Mono");
+        CHECK(loaded.codeFontSize == 15);
+        REQUIRE(reloaded.SetActiveId("dracula", true));
+        CHECK(reloaded.Resolved().syntax.keyword == 0x112233u);
+        CHECK(reloaded.HighlightSettings().colors.type == 0x445566u);
+    }
+    {
+        ThemeSystem clamped;
+        clamped.Load();
+        syntax::SyntaxHighlightSettings huge = clamped.HighlightSettings();
+        huge.codeFontSize = 99;
+        clamped.SetHighlightSettings(huge, false);
+        CHECK(clamped.HighlightSettings().codeFontSize == 32);
+        clamped.SetHighlightSettings(huge, true);
+    }
+    {
+        ThemeSystem reloaded;
+        reloaded.Load();
+        CHECK(reloaded.HighlightSettings().codeFontSize == 32);
+    }
+
+    std::filesystem::remove_all(tempRoot, ignored);
+}
+
+TEST_CASE("会话：代码语言可保存并恢复", "[session][syntax]")
+{
+    using namespace easypad;
+
+    const std::filesystem::path tempRoot =
+        std::filesystem::temp_directory_path() / "easypad-session-code-language-test";
+    std::error_code ignored;
+    std::filesystem::remove_all(tempRoot, ignored);
+    std::filesystem::create_directories(tempRoot, ignored);
+    const std::wstring path = (tempRoot / L"session.json").wstring();
+
+    SessionState state;
+    state.activeIndex = 1;
+    SessionDocumentState python;
+    python.name = L"main.py";
+    python.path = L"C:\\docs\\main.py";
+    python.language = TextLanguage::PYTHON;
+    python.text = "print('ok')\n";
+    SessionDocumentState script;
+    script.name = L"app.js";
+    script.path = L"C:\\docs\\app.js";
+    script.language = TextLanguage::JAVASCRIPT;
+    script.text = "const x = 1;\n";
+    state.documents = { python, script };
+
+    std::string error;
+    REQUIRE(SaveSessionState(state, path, error));
+    SessionState loaded;
+    REQUIRE(LoadSessionState(path, loaded, error));
+    REQUIRE(loaded.documents.size() == 2);
+    CHECK(loaded.documents[0].language == TextLanguage::PYTHON);
+    CHECK(loaded.documents[1].language == TextLanguage::JAVASCRIPT);
+    CHECK(loaded.activeIndex == 1);
 
     std::filesystem::remove_all(tempRoot, ignored);
 }

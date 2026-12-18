@@ -11,6 +11,7 @@
 #include <windows.h>
 #endif
 
+#include "SyntaxHighlight.h"
 #include "TextUtils.h"
 
 namespace easypad
@@ -23,35 +24,13 @@ namespace easypad
 
         const char* LanguageName(TextLanguage language)
         {
-            switch (language)
-            {
-            case TextLanguage::MARKDOWN:
-                return "markdown";
-            case TextLanguage::JSON:
-                return "json";
-            case TextLanguage::YAML:
-                return "yaml";
-            case TextLanguage::PLAIN_TEXT:
-            default:
-                return "plain_text";
-            }
+            return syntax::LanguageId(language);
         }
 
         TextLanguage ParseLanguage(const std::string& value)
         {
-            if (value == "markdown")
-            {
-                return TextLanguage::MARKDOWN;
-            }
-            if (value == "json")
-            {
-                return TextLanguage::JSON;
-            }
-            if (value == "yaml")
-            {
-                return TextLanguage::YAML;
-            }
-            return TextLanguage::PLAIN_TEXT;
+            const std::optional<TextLanguage> parsed = syntax::ParseLanguageId(value);
+            return parsed.value_or(TextLanguage::PLAIN_TEXT);
         }
 
         const char* EncodingName(TextEncoding encoding)

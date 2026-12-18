@@ -8,6 +8,8 @@
 #include "ZufyUIWindowTool.h"
 #include "UiTheme.h"
 #include "core/MarkdownInsertService.h"
+#include "core/SyntaxHighlight.h"
+#include "core/ThemeConfig.h"
 
 namespace easypad
 {
@@ -156,6 +158,19 @@ namespace easypad
      * @brief 代码块插入对话框：语言、缩进风格。
      */
     void ShowInsertCodeBlockDialog(ZufyUI::Window& owner, CodeBlockInsertHost host);
+
+    /** @brief 代码高亮设置对话框的输入与输出。 */
+    struct CodeHighlightDialogState
+    {
+        syntax::SyntaxHighlightSettings settings;
+        ThemeSyntaxColors themeColors;
+        std::string selectedLanguage = "cpp";
+    };
+
+    /**
+     * @brief 代码高亮设置：语言词表、语法配色与代码字体；确定时写回 state 并返回 true。
+     */
+    bool ShowCodeHighlightSettingsDialog(ZufyUI::Window& owner, CodeHighlightDialogState& state);
 
     /** @brief 退出确认对话框，选择是否保存未保存的修改。 */
     ExitChoice ShowExitDialog(ZufyUI::Window& owner);

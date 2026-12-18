@@ -134,6 +134,7 @@ namespace easypad
             setting = SoftAccentSetting{};
         }
         wordWrap_ = false;
+        highlightSettings_ = syntax::SyntaxHighlightSettings{};
 
         std::error_code error;
         if (!std::filesystem::exists(settingsPath_, error))
@@ -182,6 +183,70 @@ namespace easypad
             {
                 wordWrap_ = root["wordWrap"].get<bool>();
             }
+            if (root.contains("customRules") && root["customRules"].is_object())
+            {
+                const nlohmann::json& rules = root["customRules"];
+                for (const TextLanguage language : syntax::CodeLanguages())
+                {
+                    const std::string id = syntax::LanguageId(language);
+                    if (!rules.contains(id) || !rules[id].is_object())
+                    {
+                        continue;
+                    }
+                    const nlohmann::json& entry = rules[id];
+                    syntax::SyntaxRuleOverrides overrides;
+                    const auto readWords = [&entry](const char* key,
+                        std::vector<std::string>& out)
+                    {
+                        if (!entry.contains(key) || !entry[key].is_array())
+                        {
+                            return;
+                        }
+                        for (const nlohmann::json& item : entry[key])
+                        {
+                            if (item.is_string() && !item.get<std::string>().empty())
+                            {
+                                out.push_back(item.get<std::string>());
+                            }
+                        }
+                    };
+                    readWords("keywords", overrides.keywords);
+                    readWords("types", overrides.types);
+                    readWords("controlFlow", overrides.controlFlow);
+                    if (!overrides.keywords.empty() || !overrides.types.empty()
+                        || !overrides.controlFlow.empty())
+                    {
+                        highlightSettings_.rules[id] = overrides;
+                    }
+                }
+            }
+            if (root.contains("syntaxColors") && root["syntaxColors"].is_object())
+            {
+                const nlohmann::json& colors = root["syntaxColors"];
+                const auto readColor = [&colors](const char* key) -> uint32_t
+                {
+                    if (!colors.contains(key) || !colors[key].is_string())
+                    {
+                        return 0;
+                    }
+                    return ParseThemeColor(colors[key].get<std::string>(), 0);
+                };
+                highlightSettings_.colors.keyword = readColor("keyword");
+                highlightSettings_.colors.type = readColor("type");
+                highlightSettings_.colors.control = readColor("control");
+                highlightSettings_.colors.comment = readColor("comment");
+                highlightSettings_.colors.string = readColor("string");
+                highlightSettings_.colors.number = readColor("number");
+            }
+            if (root.contains("codeFont") && root["codeFont"].is_string())
+            {
+                highlightSettings_.codeFont = root["codeFont"].get<std::string>();
+            }
+            if (root.contains("codeFontSize") && root["codeFontSize"].is_number_integer())
+            {
+                highlightSettings_.codeFontSize =
+                    syntax::ClampCodeFontSize(root["codeFontSize"].get<int>());
+            }
         }
         catch (const std::exception&)
         {
@@ -209,6 +274,36 @@ namespace easypad
             }
             root["softAccents"] = accents;
             root["wordWrap"] = wordWrap_;
+            nlohmann::ordered_json customRules = nlohmann::ordered_json::object();
+            for (const TextLanguage language : syntax::CodeLanguages())
+            {
+                const std::string id = syntax::LanguageId(language);
+                const auto found = highlightSettings_.rules.find(id);
+                if (found == highlightSettings_.rules.end())
+                {
+                    continue;
+                }
+                nlohmann::ordered_json entry;
+                entry["keywords"] = found->second.keywords;
+                entry["types"] = found->second.types;
+                entry["controlFlow"] = found->second.controlFlow;
+                customRules[id] = entry;
+            }
+            root["customRules"] = customRules;
+            nlohmann::ordered_json colors;
+            const auto colorText = [](uint32_t rgb)
+            {
+                return rgb != 0 ? FormatThemeColor(rgb) : std::string();
+            };
+            colors["keyword"] = colorText(highlightSettings_.colors.keyword);
+            colors["type"] = colorText(highlightSettings_.colors.type);
+            colors["control"] = colorText(highlightSettings_.colors.control);
+            colors["comment"] = colorText(highlightSettings_.colors.comment);
+            colors["string"] = colorText(highlightSettings_.colors.string);
+            colors["number"] = colorText(highlightSettings_.colors.number);
+            root["syntaxColors"] = colors;
+            root["codeFont"] = highlightSettings_.codeFont;
+            root["codeFontSize"] = highlightSettings_.codeFontSize;
 
             // 先写临时文件再整体替换：写入失败或进程中断时不会截断已有配置。
             const std::string content = root.dump(2);
@@ -379,6 +474,17 @@ namespace easypad
         }
     }
 
+    void ThemeSystem::SetHighlightSettings(const syntax::SyntaxHighlightSettings& settings,
+        bool save)
+    {
+        highlightSettings_ = settings;
+        highlightSettings_.codeFontSize = syntax::ClampCodeFontSize(settings.codeFontSize);
+        if (save)
+        {
+            SaveSettings();
+        }
+    }
+
     ThemeConfig ThemeSystem::Resolved() const
     {
         ThemeConfig config = Active();
@@ -413,6 +519,32 @@ namespace easypad
         applySoft(softAccents_[static_cast<int>(SoftAccentRole::ROSE)],
             config.softRose, config.softRoseTextOnLight, config.softRoseTextOnDark,
             config.softRoseEnabled);
+
+        const syntax::SyntaxColorOverrides& colors = highlightSettings_.colors;
+        if (colors.keyword != 0)
+        {
+            config.syntax.keyword = colors.keyword;
+        }
+        if (colors.type != 0)
+        {
+            config.syntax.type = colors.type;
+        }
+        if (colors.control != 0)
+        {
+            config.syntax.control = colors.control;
+        }
+        if (colors.comment != 0)
+        {
+            config.syntax.comment = colors.comment;
+        }
+        if (colors.string != 0)
+        {
+            config.syntax.string = colors.string;
+        }
+        if (colors.number != 0)
+        {
+            config.syntax.number = colors.number;
+        }
         return config;
     }
 

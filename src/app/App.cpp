@@ -23,6 +23,7 @@
 #include "core/MarkdownPreview.h"
 #include "core/ScrollSync.h"
 #include "core/SessionStore.h"
+#include "core/SyntaxHighlight.h"
 #include "core/TabReorder.h"
 #include "core/TextUtils.h"
 #include "core/YamlService.h"
@@ -322,9 +323,9 @@ namespace easypad
         };
 
         ZufyUI::FontSpec MakeFont(float size, bool bold = false, bool italic = false,
-            fonts::Role role = fonts::Role::UI)
+            fonts::Role role = fonts::Role::UI, const std::wstring& familyOverride = L"")
         {
-            return fonts::make(size, bold, italic, role);
+            return fonts::make(size, bold, italic, role, familyOverride);
         }
 
         ZufyUI::Color Transparent()
@@ -632,6 +633,8 @@ namespace easypad
             palette.selection = bgr(config.selection);
             palette.comment = bgr(config.syntax.comment);
             palette.keyword = bgr(config.syntax.keyword);
+            palette.type = bgr(config.syntax.type);
+            palette.control = bgr(config.syntax.control);
             palette.property = bgr(config.syntax.property);
             palette.string = bgr(config.syntax.string);
             palette.number = bgr(config.syntax.number);
@@ -739,8 +742,21 @@ namespace easypad
 
             ZufyUI::FileFilter textFilter;
             textFilter.label = L"文本文件";
-            textFilter.patterns = { L"*.txt", L"*.log", L"*.csv", L"*.ini", L"*.conf",
-                L"*.xml", L"*.html", L"*.css", L"*.js", L"*.ts", L"*.py", L"*.cpp", L"*.h" };
+            textFilter.patterns = { L"*.txt", L"*.log", L"*.csv", L"*.ini", L"*.cfg", L"*.conf",
+                L"*.properties", L"*.props", L"*.xml", L"*.xsl", L"*.xslt", L"*.svg",
+                L"*.plist", L"*.csproj", L"*.vcxproj", L"*.html", L"*.htm", L"*.shtml",
+                L"*.xhtml", L"*.css", L"*.scss", L"*.sass", L"*.js", L"*.mjs", L"*.cjs",
+                L"*.jsx", L"*.ts", L"*.tsx", L"*.mts", L"*.cts", L"*.py", L"*.pyw",
+                L"*.java", L"*.cpp", L"*.cc", L"*.cxx", L"*.c", L"*.h", L"*.hh", L"*.hpp",
+                L"*.hxx", L"*.cs", L"*.rb", L"*.rake", L"*.gemspec", L"*.pl", L"*.pm",
+                L"*.t", L"*.php", L"*.phtml", L"*.php3", L"*.php4", L"*.php5", L"*.phps",
+                L"*.go", L"*.rs", L"*.swift", L"*.kt", L"*.kts", L"*.m", L"*.mm",
+                L"*.pas", L"*.pp", L"*.dpr", L"*.lpr", L"*.d", L"*.di", L"*.vb", L"*.bas",
+                L"*.frm", L"*.cls", L"*.vbs", L"*.vbe", L"*.wsf", L"*.asp", L"*.asa",
+                L"*.jsp", L"*.jspx", L"*.json", L"*.json5", L"*.yaml", L"*.yml", L"*.bat",
+                L"*.cmd", L"*.ps1", L"*.psm1", L"*.psd1", L"*.sh", L"*.bash", L"*.zsh",
+                L"*.ksh", L"*.au3", L"*.nsi", L"*.nsh", L"*.mk", L"*.make", L"*.cmake",
+                L"*.sql", L"*.mssql", L"*.ms-sql" };
             filters.push_back(textFilter);
 
             ZufyUI::FileFilter markdownFilter;
@@ -2058,6 +2074,7 @@ namespace easypad
         BuildProblemsPanel();
         BuildSearchResultsPanel();
         BuildStatusBar();
+        ApplyCodeHighlightSettings();
 
         ApplyWindowIcon();
         SetupFileDrop();
@@ -2330,6 +2347,7 @@ namespace easypad
 
         auto settingsMenu = std::make_shared<ZufyUI::Menu>();
         settingsMenu->AddItem(L"主题预览中心…", [this]() { OpenThemeCenter(); });
+        settingsMenu->AddItem(L"代码高亮设置…", [this]() { OpenCodeHighlightSettings(); });
         menuBar_->AddMenu(L"设置(S)", settingsMenu);
 
         auto helpMenu = std::make_shared<ZufyUI::Menu>();
@@ -5579,6 +5597,43 @@ namespace easypad
         ShowThemeCenterDialog(window_, std::move(host));
     }
 
+    void App::ApplyCodeHighlightSettings()
+    {
+        if (!editor_)
+        {
+            return;
+        }
+        const syntax::SyntaxHighlightSettings& settings = themeSystem_.HighlightSettings();
+        const std::string codeFont = fonts::resolveFamilyUtf8(settings.codeFont, fonts::Role::CODE);
+        editor_->SetCodeHighlightSettings(settings, codeFont);
+        if (previewCard_ && previewCard_->IsVisible())
+        {
+            BuildPreview();
+        }
+    }
+
+    void App::OpenCodeHighlightSettings()
+    {
+        CodeHighlightDialogState state;
+        state.settings = themeSystem_.HighlightSettings();
+        state.themeColors = themeSystem_.Active().syntax;
+        const TextLanguage current = editor_ ? editor_->GetLanguage() : TextLanguage::CPP;
+        if (syntax::IsCodeLanguage(current))
+        {
+            state.selectedLanguage = syntax::LanguageId(current);
+        }
+        if (!ShowCodeHighlightSettingsDialog(window_, state))
+        {
+            return;
+        }
+        themeSystem_.SetHighlightSettings(state.settings, true);
+        ApplyCodeHighlightSettings();
+        if (editor_)
+        {
+            editor_->FocusEditor();
+        }
+    }
+
     void App::ApplyChromeColors()
     {
         const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
@@ -5798,19 +5853,27 @@ namespace easypad
             : UiColor(themeSystem_.Resolved().syntax.code);
         const ThemeSyntaxColors& syntax = themeSystem_.Resolved().syntax;
 
+        const syntax::SyntaxHighlightSettings& highlightSettings = themeSystem_.HighlightSettings();
+        const std::wstring codeFontFamily = text::utf8ToWide(
+            fonts::resolveFamilyUtf8(highlightSettings.codeFont, fonts::Role::CODE));
+        const float codeFontSize = static_cast<float>(
+            syntax::ClampCodeFontSize(highlightSettings.codeFontSize));
+
         const ZufyUI::FontSpec bodyFont = MakeFont(14.5f, false, false, fonts::Role::UI);
-        const ZufyUI::FontSpec monoFont = MakeFont(13.0f, false, false, fonts::Role::CODE);
+        const ZufyUI::FontSpec monoFont = MakeFont(codeFontSize + 1.0f, false, false,
+            fonts::Role::CODE, codeFontFamily);
         // 表格用等宽字体：单元格按等宽单元补齐空格，列宽与字符位置一一对应，
         // 换成比例字体后同一字符数的行宽会不同，网格线与文字就无法对齐。
-        const ZufyUI::FontSpec tableFont = MakeFont(14.0f, false, false, fonts::Role::CODE);
+        const ZufyUI::FontSpec tableFont = MakeFont(codeFontSize + 2.0f, false, false,
+            fonts::Role::CODE, codeFontFamily);
         // 预览表格按 Velora forest 主题排版：17px 正文字号、42px 最小行高、10/7 内边距。
         const PreviewTableStyle tableStyle;
         const ZufyUI::FontSpec tableCellFont = MakeFont(tableStyle.textSize, false, false,
             fonts::Role::UI);
         const ZufyUI::FontSpec tableHeaderFont = MakeFont(tableStyle.textSize, true, false,
             fonts::Role::UI);
-        const ZufyUI::FontSpec tableCodeFont = MakeFont(tableStyle.codeSize, false, false,
-            fonts::Role::CODE);
+        const ZufyUI::FontSpec tableCodeFont = MakeFont(codeFontSize + 3.0f, false, false,
+            fonts::Role::CODE, codeFontFamily);
 
         // 纯文本同样识别并渲染表格与代码块，无需预览/编辑切换即可直接查看结构化效果。
         // 预览中的表格表头与代码块使用中性浅灰（而非主题强调蓝灰），与常见 Markdown 预览保持一致。
