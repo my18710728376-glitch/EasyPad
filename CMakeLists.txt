@@ -47,6 +47,7 @@ add_library(easypad_core STATIC
     src/core/MarkdownInsertService.cpp
     src/core/ScrollSync.cpp
     src/core/SyntaxHighlight.cpp
+    src/core/FunctionListService.cpp
     src/core/ThemeConfig.cpp
 )
 target_include_directories(easypad_core PUBLIC

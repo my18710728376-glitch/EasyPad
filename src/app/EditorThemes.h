@@ -40,6 +40,21 @@ namespace easypad
         int code = 0;
         int marker = 0;
         int whitespace = 0;
+        // 主题 Token 扩展：代码语义色与完整语法角色；0 表示旧主题未提供，由使用处回退。
+        int gutterActive = 0;
+        int indentGuide = 0;
+        int ruler = 0;
+        int codeBorder = 0;
+        int scrollbar = 0;
+        int function = 0;
+        int variable = 0;
+        int macro = 0;
+        int builtin = 0;
+        int constant = 0;
+        int punctuation = 0;
+        int warning = 0;
+        int success = 0;
+        int info = 0;
     };
 
     /** @brief 获取指定主题的编辑器配色。 */

@@ -59,6 +59,8 @@ namespace easypad
         std::string GetText() const;
         void ReplaceAllText(const std::string& utf8Text);
         void SetCursorPosition(std::size_t position);
+        /** @brief 跳转到指定行（0 基）：移动光标到行首并滚动到可见位置。 */
+        void GoToLine(int line);
         std::size_t GetCursorPosition() const;
         std::size_t GetSelectionStart() const;
         std::size_t GetSelectionEnd() const;
@@ -79,7 +81,10 @@ namespace easypad
         void SetWhitespaceVisible(bool visible);
         bool IsWhitespaceVisible() const { return showWhitespace_; }
         void SetWrap(bool wrap);
-        bool IsWrapEnabled() const { return wrap_; }
+        /** @brief 自动换行模式：不换行 / 视口换行 / 参考列宽换行。 */
+        void SetWrapMode(syntax::WrapMode mode);
+        syntax::WrapMode GetWrapMode() const { return wrapMode_; }
+        bool IsWrapEnabled() const { return wrapMode_ != syntax::WrapMode::NONE; }
 
         void Undo();
         void Redo();
@@ -157,6 +162,7 @@ namespace easypad
         void CreateScintilla();
         void ConfigureEditor();
         void ApplyLanguageRules();
+        void ApplyWrapLayout();
         void Recolourize();
         void ApplyColors();
         void ApplyLexerStyles();
@@ -181,6 +187,7 @@ namespace easypad
             KEYWORD,
             TYPE,
             CONTROL,
+            FUNCTION,
             STRING,
             NUMBER,
             OPERATOR,
@@ -210,10 +217,10 @@ namespace easypad
         EditorPalette palette_;
         syntax::SyntaxHighlightSettings highlightSettings_;
         std::string codeFontFamily_;
-        int codeFontSize_ = 12;
+        int codeFontSize_ = 14;
         std::vector<StyleRule> metadataStyleRules_;
         bool showWhitespace_ = false;
-        bool wrap_ = false;
+        syntax::WrapMode wrapMode_ = syntax::WrapMode::NONE;
         bool loading_ = false;
         bool suppressNextChar_ = false;
         bool pendingListRenumber_ = false;

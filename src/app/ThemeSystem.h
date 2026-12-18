@@ -47,8 +47,11 @@ namespace easypad
         void SetSoftAccentFill(SoftAccentRole role, uint32_t rgb, bool save);
 
         /** @brief 编辑器自动换行偏好（全局设置，随 settings.json 持久化）。 */
-        bool WordWrap() const { return wordWrap_; }
+        bool WordWrap() const { return highlightSettings_.wrapMode != 0; }
         void SetWordWrap(bool on, bool save);
+        /** @brief 自动换行模式：0 不换行 / 1 视口换行 / 2 参考列宽换行。 */
+        int WrapMode() const { return highlightSettings_.wrapMode; }
+        void SetWrapMode(int mode, bool save);
 
         /** @brief 代码高亮用户偏好：自定义规则、语法色覆盖与代码字体。 */
         const syntax::SyntaxHighlightSettings& HighlightSettings() const
@@ -86,7 +89,6 @@ namespace easypad
         bool hasAccent_ = false;
         uint32_t accent_ = 0;
         SoftAccentSetting softAccents_[static_cast<int>(SoftAccentRole::COUNT)];
-        bool wordWrap_ = false;
         syntax::SyntaxHighlightSettings highlightSettings_;
         std::filesystem::path userDir_;
         std::filesystem::path settingsPath_;

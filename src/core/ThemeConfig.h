@@ -32,6 +32,13 @@ namespace easypad
         uint32_t code = 0x4A6352;
         uint32_t marker = 0x9AA89C;
         uint32_t whitespace = 0xD8E3D4;
+        // 完整语法 Token 角色；旧主题缺少这些字段时按既有配色回退推导。
+        uint32_t function = 0x7C3AED;
+        uint32_t variable = 0x303831;
+        uint32_t macro = 0x3D5A80;
+        uint32_t builtin = 0x0F766E;
+        uint32_t constant = 0xBE185D;
+        uint32_t punctuation = 0x52606D;
     };
 
     /** @brief 一套完整主题的 JSON 可序列化配置。 */
@@ -82,8 +89,14 @@ namespace easypad
         uint32_t editorText = 0x303831;
         uint32_t gutterBackground = 0xF5F8F3;
         uint32_t gutterForeground = 0x5F7266;
+        uint32_t gutterActive = 0x303831;
         uint32_t caret = 0x287A3D;
         uint32_t currentLine = 0xEFF5EA;
+        // 代码展示语义色：旧主题缺少时分别按 gutter/边框/背景推导。
+        uint32_t indentGuide = 0x96A39B;
+        uint32_t ruler = 0xDDE7D8;
+        uint32_t codeBorder = 0xDDE7D8;
+        uint32_t scrollbar = 0xA6B1AA;
 
         ThemeSyntaxColors syntax;
     };

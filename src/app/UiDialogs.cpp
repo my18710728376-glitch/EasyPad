@@ -813,6 +813,7 @@ namespace easypad
             { L"新建 Markdown", { L"Ctrl", L"Shift", L"N" } },
             { L"打开文件", { L"Ctrl", L"O" } },
             { L"保存文件", { L"Ctrl", L"S" } },
+            { L"另存为", { L"Ctrl", L"Shift", L"S" } },
             { L"撤销", { L"Ctrl", L"Z" } },
             { L"重做", { L"Ctrl", L"Y" } }
         };
@@ -825,12 +826,17 @@ namespace easypad
             { L"插入代码块", { L"Ctrl", L"Shift", L"C" } }
         };
         const std::vector<ShortcutEntry> viewing = {
+            { L"显示/隐藏侧边栏", { L"Ctrl", L"Shift", L"B" } },
             { L"切换预览", { L"Ctrl", L"Shift", L"V" } },
             { L"自动换行", { L"Alt", L"Z" } },
             { L"下一个标签", { L"Ctrl", L"Tab" } },
-            { L"关闭标签", { L"Ctrl", L"W" } }
+            { L"上一个标签", { L"Ctrl", L"Shift", L"Tab" } },
+            { L"关闭标签", { L"Ctrl", L"W" } },
+            { L"文档对比", { L"Ctrl", L"Shift", L"D" } }
         };
         const std::vector<ShortcutEntry> other = {
+            { L"查找", { L"Ctrl", L"F" } },
+            { L"替换", { L"Ctrl", L"H" } },
             { L"格式化数据", { L"Ctrl", L"Shift", L"F" } },
             { L"校验数据", { L"Ctrl", L"Shift", L"K" } },
             { L"显示快捷键", { L"Ctrl", L"/" } },
@@ -913,7 +919,7 @@ namespace easypad
         auto hintIcon = MakeLabel(L"", 12.0f, GetUiPalette().accent);
         hintIcon->SetIcon(ZufyUI::Icon::Info, 14.0f);
         hintRow->AddChild(hintIcon);
-        auto hintText = MakeLabel(L"提示：更多快捷键请参考官方文档", 11.0f, GetUiPalette().textSecondary);
+        auto hintText = MakeLabel(L"提示：快捷键分全局与编辑器内两类，完整说明请参考官方文档", 11.0f, GetUiPalette().textSecondary);
         hintText->SetHorizontalStretchWeight(1.0f);
         hintRow->AddChild(hintText);
         auto ok = MakePrimaryButton(L"确定", 88.0f);
@@ -2624,7 +2630,7 @@ namespace easypad
     bool ShowCodeHighlightSettingsDialog(ZufyUI::Window& owner, CodeHighlightDialogState& state)
     {
         bool accepted = false;
-        auto dialog = CreateModalWindow(owner, 640, 540, L"代码高亮设置");
+        auto dialog = CreateModalWindow(owner, 660, 680, L"代码展示设置");
         if (!dialog)
         {
             return false;
@@ -2879,6 +2885,130 @@ namespace easypad
         fontRow->AddChild(codeSizeBox);
         root->AddChild(fontRow);
 
+        // ---- 代码排版（Editor Configuration）：只影响展示，与颜色主题互不影响 ----
+        root->AddChild(MakeLabel(L"代码排版（与主题颜色分开保存，切换主题不会重置）", 11.5f,
+            GetUiPalette().textSecondary));
+
+        struct CheckItem
+        {
+            std::shared_ptr<ZufyUI::RowBox> row;
+            std::shared_ptr<ZufyUI::CheckBox> box;
+        };
+        const auto makeCheck = [](const std::wstring& text, bool checked) -> CheckItem
+        {
+            CheckItem item;
+            item.box = std::make_shared<ZufyUI::CheckBox>(checked);
+            item.box->SetSize(16.0f);
+            item.box->SetCornerRadius(5.0f);
+            item.box->SetBoxColor(GetUiPalette().accent);
+            item.box->SetHoverBoxColor(GetUiPalette().accentHover);
+            item.box->SetBorderColor(GetUiPalette().border);
+            item.box->SetCheckColor(Hex(0xFFFFFF));
+            item.row = std::make_shared<ZufyUI::RowBox>();
+            item.row->SetHeight(24.0f);
+            item.row->SetSpacing(6.0f);
+            item.row->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+            item.row->AddChild(item.box);
+            item.row->AddChild(MakeLabel(text, 12.0f, GetUiPalette().text));
+            return item;
+        };
+
+        auto lineNumberSizeBox = std::make_shared<ZufyUI::NumberBox>(
+            static_cast<double>(std::clamp(settings.lineNumberFontSize, 9, 32)));
+        lineNumberSizeBox->SetRange(9, 32);
+        lineNumberSizeBox->SetStep(1);
+        lineNumberSizeBox->SetDecimals(0);
+        lineNumberSizeBox->SetWidth(92.0f);
+        StyleNumberBox(lineNumberSizeBox);
+
+        auto lineHeightBox = std::make_shared<ZufyUI::NumberBox>(
+            static_cast<double>(std::clamp(settings.lineHeightRatio, 1.0f, 2.5f)));
+        lineHeightBox->SetRange(1.0, 2.5);
+        lineHeightBox->SetStep(0.05);
+        lineHeightBox->SetDecimals(2);
+        lineHeightBox->SetWidth(92.0f);
+        StyleNumberBox(lineHeightBox);
+
+        auto wrapCombo = std::make_shared<ZufyUI::ComboBox>();
+        wrapCombo->AddItem(L"不换行");
+        wrapCombo->AddItem(L"视口换行");
+        wrapCombo->AddItem(L"参考列宽换行");
+        wrapCombo->SetSelectedIndex(std::clamp(settings.wrapMode, 0, 2));
+        wrapCombo->SetHorizontalStretchWeight(1.0f);
+        StyleComboBox(wrapCombo);
+
+        auto typographyRow = std::make_shared<ZufyUI::RowBox>();
+        typographyRow->SetHeight(34.0f);
+        typographyRow->SetSpacing(10.0f);
+        typographyRow->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+        auto lineNumberSizeLabel = MakeLabel(L"行号字号", 12.0f, GetUiPalette().text);
+        lineNumberSizeLabel->SetWidth(64.0f);
+        typographyRow->AddChild(lineNumberSizeLabel);
+        typographyRow->AddChild(lineNumberSizeBox);
+        auto lineHeightLabel = MakeLabel(L"行高比例", 12.0f, GetUiPalette().text);
+        lineHeightLabel->SetWidth(64.0f);
+        typographyRow->AddChild(lineHeightLabel);
+        typographyRow->AddChild(lineHeightBox);
+        auto wrapLabel = MakeLabel(L"换行模式", 12.0f, GetUiPalette().text);
+        wrapLabel->SetWidth(64.0f);
+        typographyRow->AddChild(wrapLabel);
+        typographyRow->AddChild(wrapCombo);
+        root->AddChild(typographyRow);
+
+        auto tabCombo = std::make_shared<ZufyUI::ComboBox>();
+        tabCombo->AddItem(L"跟随语言（Go 用 Tab，JS/TS/HTML/CSS 等 2 空格，其余 4 空格）");
+        tabCombo->AddItem(L"2 空格");
+        tabCombo->AddItem(L"4 空格");
+        tabCombo->AddItem(L"8 空格");
+        const int tabOptions[] = { 0, 2, 4, 8 };
+        int tabIndex = 0;
+        for (int i = 0; i < 4; ++i)
+        {
+            if (tabOptions[i] == settings.tabSize)
+            {
+                tabIndex = i;
+            }
+        }
+        tabCombo->SetSelectedIndex(tabIndex);
+        tabCombo->SetWidth(230.0f);
+        StyleComboBox(tabCombo);
+
+        auto rulerColumnBox = std::make_shared<ZufyUI::NumberBox>(
+            static_cast<double>(std::clamp(settings.rulerColumn, 20, 300)));
+        rulerColumnBox->SetRange(20, 300);
+        rulerColumnBox->SetStep(1);
+        rulerColumnBox->SetDecimals(0);
+        rulerColumnBox->SetWidth(92.0f);
+        StyleNumberBox(rulerColumnBox);
+        const CheckItem rulerCheck = makeCheck(L"参考列线", settings.showRuler);
+
+        auto optionsRow = std::make_shared<ZufyUI::RowBox>();
+        optionsRow->SetHeight(34.0f);
+        optionsRow->SetSpacing(10.0f);
+        optionsRow->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+        auto tabLabel = MakeLabel(L"Tab 宽度", 12.0f, GetUiPalette().text);
+        tabLabel->SetWidth(64.0f);
+        optionsRow->AddChild(tabLabel);
+        optionsRow->AddChild(tabCombo);
+        optionsRow->AddChild(rulerCheck.row);
+        auto rulerColumnLabel = MakeLabel(L"列宽", 12.0f, GetUiPalette().text);
+        rulerColumnLabel->SetWidth(40.0f);
+        optionsRow->AddChild(rulerColumnLabel);
+        optionsRow->AddChild(rulerColumnBox);
+        root->AddChild(optionsRow);
+
+        const CheckItem lineNumbersCheck = makeCheck(L"显示行号", settings.showLineNumbers);
+        const CheckItem indentGuidesCheck = makeCheck(L"缩进辅助线", settings.indentGuides);
+        const CheckItem currentLineCheck = makeCheck(L"当前行高亮", settings.highlightCurrentLine);
+        auto checksRow = std::make_shared<ZufyUI::RowBox>();
+        checksRow->SetHeight(24.0f);
+        checksRow->SetSpacing(18.0f);
+        checksRow->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+        checksRow->AddChild(lineNumbersCheck.row);
+        checksRow->AddChild(indentGuidesCheck.row);
+        checksRow->AddChild(currentLineCheck.row);
+        root->AddChild(checksRow);
+
         auto spacer = std::make_shared<ZufyUI::Label>(L"");
         spacer->SetHeight(1.0f);
         spacer->SetVerticalStretchWeight(1.0f);
@@ -2904,6 +3034,18 @@ namespace easypad
                         static_cast<int>(fontOptions.size()) - 1))].second;
                 settings.codeFontSize = syntax::ClampCodeFontSize(
                     static_cast<int>(std::lround(codeSizeBox->GetValue())));
+                settings.lineNumberFontSize = std::clamp(
+                    static_cast<int>(std::lround(lineNumberSizeBox->GetValue())), 9, 32);
+                settings.lineHeightRatio = std::clamp(
+                    static_cast<float>(lineHeightBox->GetValue()), 1.0f, 2.5f);
+                settings.wrapMode = std::clamp(wrapCombo->GetSelectedIndex(), 0, 2);
+                settings.tabSize = tabOptions[std::clamp(tabCombo->GetSelectedIndex(), 0, 3)];
+                settings.showRuler = rulerCheck.box->IsChecked();
+                settings.rulerColumn = std::clamp(
+                    static_cast<int>(std::lround(rulerColumnBox->GetValue())), 20, 300);
+                settings.showLineNumbers = lineNumbersCheck.box->IsChecked();
+                settings.indentGuides = indentGuidesCheck.box->IsChecked();
+                settings.highlightCurrentLine = currentLineCheck.box->IsChecked();
                 state.settings = settings;
                 state.selectedLanguage =
                     syntax::LanguageId(languages[static_cast<std::size_t>(languageIndex())]);
@@ -2913,7 +3055,8 @@ namespace easypad
         footer->AddChild(confirm);
         root->AddChild(footer);
 
-        RunDialog(dialog, owner);
+        // 选项较多：收紧外边距与行间距，保证 680 高度内完整展示不裁切。
+        RunDialog(dialog, owner, nullptr, ZufyUI::Thickness(26, 14, 26, 14), 8.0f);
         return accepted;
     }
 }

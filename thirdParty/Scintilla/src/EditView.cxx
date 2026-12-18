@@ -78,9 +78,9 @@ PrintParameters::PrintParameters() noexcept {
 
 namespace {
 
-// 空格显示宽度倍率：指令类纯文本中空格是高频误读点，统一按 3 倍宽度渲染。
+// 空格显示宽度倍率：按默认宽度的 1.5 倍渲染（由 3 倍收紧 50%，保留辨识度同时更紧凑）。
 // 只放大空白字符的布局宽度与绘制占位，不改动文本内容、复制结果与其它字符度量。
-constexpr XYPOSITION spaceWidthMultiplier = 3.0f;
+constexpr XYPOSITION spaceWidthMultiplier = 1.5f;
 
 int WidthStyledText(Surface *surface, const ViewStyle &vs, int styleOffset,
 	const char *text, const unsigned char *styles, size_t len) {

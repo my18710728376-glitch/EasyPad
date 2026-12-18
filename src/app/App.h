@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
@@ -14,10 +15,12 @@
 
 #include "EditorHost.h"
 #include "EditorThemes.h"
+#include "SidebarState.h"
 #include "ThemeSystem.h"
 #include "UiDialogs.h"
 #include "UiTheme.h"
 #include "ViewModeToggle.h"
+#include "core/FunctionListService.h"
 #include "core/MarkdownInsertService.h"
 #include "core/MarkdownPreview.h"
 #include "core/TextTypes.h"
@@ -26,6 +29,10 @@
 namespace easypad
 {
     class TabStripRow;
+    class OutlineToggleButton;
+    class SidebarPanelHost;
+    class SidebarToggleIcon;
+    class SymbolRowElement;
 
     /** @brief 主窗口：拦截系统消息，用于「跟随系统明暗」的实时切换。 */
     class AppWindow final : public ZufyUI::Window
@@ -171,20 +178,42 @@ namespace easypad
             int previewLine = 0;
         };
 
-        /** @brief 用当前文档标题重建大纲侧边栏；内容未变化时只刷新样式。 */
+        /** @brief 用当前文档标题重建大纲面板；内容未变化时只刷新样式。 */
         void RefreshOutline();
+        /** @brief 刷新侧边栏当前可见面板（大纲 / 函数列表）。 */
+        void RefreshSidebar();
+        /** @brief 提取当前代码文档函数并重建函数列表面板。 */
+        void RefreshFunctionList();
+        /** @brief 按函数数据重建函数列表行（名称按钮 + 行号）。 */
+        void RebuildFunctionRows();
         /** @brief 从文档源码提取标题（编辑模式下无预览行坐标时使用）。 */
         void RebuildOutlineFromSource();
         /** @brief 按折叠状态重建可见行（每个可见标题一行，含展开箭头）。 */
         void RebuildOutlineRows();
-        /** @brief 统一刷新大纲按钮、展开箭头与标题栏按钮的配色。 */
-        void StyleOutlineButtons();
+        /** @brief 统一刷新侧边栏标签按钮、大纲/函数行与标题栏按钮的配色。 */
+        void StyleSidebarButtons();
+        /** @brief 按当前激活面板刷新对应高亮（大纲章节 / 函数定义）。 */
+        void UpdateSidebarHighlight();
         /** @brief 按滚动位置高亮当前章节（命中被折叠的祖先时高亮该祖先）。 */
         void UpdateOutlineHighlight();
+        /** @brief 按光标所在行高亮当前函数定义。 */
+        void UpdateFunctionHighlight();
+        /** @brief 点击函数条目：跳转到对应源码行。 */
+        void OnFunctionClicked(int index);
+        /** @brief 展开 / 折叠函数树中的容器节点（类 / 含嵌套函数的函数）。 */
+        void ToggleFunctionCollapsed(int entryIndex);
         /** @brief 点击大纲条目：预览滚动到对应标题，必要时同步编辑区。 */
         void OnOutlineHeadingClicked(int index);
-        /** @brief 显示 / 隐藏大纲侧边栏；animate=false 用于启动初始化。 */
-        void SetOutlineSidebarVisible(bool visible, bool animate = true);
+        /** @brief 显示 / 隐藏侧边栏；animate=false 用于启动初始化。 */
+        void SetSidebarVisible(bool visible, bool animate = true);
+        /** @brief 切换侧边栏显隐状态。 */
+        void ToggleSidebar();
+        /** @brief 切换侧边栏当前激活面板；animate=true 时带滑入过渡。 */
+        void SetSidebarPanel(SidebarPanel panel, bool animate = true);
+        /** @brief 同步侧边栏功能按钮组的激活态。 */
+        void UpdateSidebarTabs();
+        /** @brief 同步主视图侧边栏显隐入口的激活态配色。 */
+        void UpdateSidebarToggleVisual();
         /** @brief 切换单条大纲的展开 / 收起状态。 */
         void ToggleOutlineExpanded(int index);
         /** @brief 一键展开或收起所有含子级的章节。 */
@@ -311,19 +340,39 @@ namespace easypad
         std::shared_ptr<ZufyUI::TextEdit> previewEdit_;
         /** @brief 编辑器自定义纵向滚动条：与预览使用同一 ScrollBar 实现与主题色。 */
         std::shared_ptr<ZufyUI::ScrollBar> editorScroll_;
-        /** @brief 大纲侧边栏：与编辑区同高的右侧栏，宽度随窗口响应式调整。 */
+        /** @brief 右侧侧边栏：与编辑区同高的右侧栏，宽度随窗口响应式调整。 */
         std::shared_ptr<ZufyUI::RowBox> workspaceRow_;
         std::shared_ptr<ZufyUI::Card> outlineSidebar_;
         std::shared_ptr<ZufyUI::ScrollViewer> outlineScroll_;
         std::shared_ptr<ZufyUI::ColumnBox> outlineList_;
-        std::shared_ptr<ZufyUI::Label> outlineTitle_;
-        std::shared_ptr<ZufyUI::Button> outlineCollapseAllButton_;
+        /** @brief 侧边栏独立状态：显隐与当前激活面板（默认隐藏、大纲）。 */
+        SidebarState sidebarState_;
+        std::shared_ptr<SidebarPanelHost> sidebarPanelHost_;
+        std::shared_ptr<ZufyUI::ColumnBox> outlinePanel_;
+        std::shared_ptr<ZufyUI::ColumnBox> functionPanel_;
+        std::shared_ptr<ZufyUI::ColumnBox> functionList_;
+        std::shared_ptr<OutlineToggleButton> sidebarTabOutline_;
+        std::shared_ptr<OutlineToggleButton> sidebarTabFunctions_;
+        std::shared_ptr<OutlineToggleButton> outlineCollapseAllButton_;
         std::shared_ptr<ZufyUI::Button> outlineCloseButton_;
-        /** @brief 视图菜单中的「显示大纲侧边栏」勾选项，关闭按钮隐藏时同步回写。 */
+        /** @brief 主视图工具栏中的侧边栏显隐入口。 */
+        std::shared_ptr<ZufyUI::Button> sidebarToggleButton_;
+        std::shared_ptr<SidebarToggleIcon> sidebarToggleIcon_;
+        /** @brief 视图菜单中的「显示侧边栏」勾选项，隐藏时同步回写。 */
         std::shared_ptr<ZufyUI::MenuItem> outlineSidebarMenuItem_;
-        bool outlineSidebarVisible_ = true;
         std::vector<std::shared_ptr<ZufyUI::Button>> outlineButtons_;
-        std::vector<std::shared_ptr<ZufyUI::Button>> outlineExpanders_;
+        std::vector<std::shared_ptr<OutlineToggleButton>> outlineExpanders_;
+        /** @brief 函数列表面板数据与 VS Code 大纲风格符号行。 */
+        std::vector<FunctionEntry> functions_;
+        std::vector<std::shared_ptr<SymbolRowElement>> functionRows_;
+        std::vector<int> functionRowEntries_;
+        std::set<int> functionCollapsed_;
+        int functionCurrentIndex_ = -1;
+        int functionDocumentIndex_ = -1;
+        std::size_t functionSourceLength_ = 0;
+        std::uint64_t functionSourceHash_ = 0;
+        std::wstring functionSignature_;
+        bool functionRowsValid_ = false;
         std::vector<int> outlineRowEntries_;
         std::vector<int> outlineParent_;
         std::vector<int> outlineChildCount_;

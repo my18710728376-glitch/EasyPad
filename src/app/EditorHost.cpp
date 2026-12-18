@@ -45,6 +45,62 @@ namespace easypad
             return red | (green << 8) | (blue << 16);
         }
 
+        /** @brief 按主题色生成抗锯齿折线箭头标记，效果接近 VS Code 的折叠箭头。 */
+        void DefineFoldChevronMarker(HWND sciWindow, int marker, bool expanded, int rgb)
+        {
+            constexpr int kSize = 16;
+            constexpr float kHalfStroke = 0.85f;
+            const float red = static_cast<float>(GetRValue(rgb));
+            const float green = static_cast<float>(GetGValue(rgb));
+            const float blue = static_cast<float>(GetBValue(rgb));
+
+            const auto distanceToSegment = [](float px, float py,
+                float ax, float ay, float bx, float by)
+            {
+                const float dx = bx - ax;
+                const float dy = by - ay;
+                const float lengthSq = dx * dx + dy * dy;
+                const float t = lengthSq > 0.0f
+                    ? std::clamp(((px - ax) * dx + (py - ay) * dy) / lengthSq, 0.0f, 1.0f)
+                    : 0.0f;
+                const float cx = ax + t * dx;
+                const float cy = ay + t * dy;
+                return std::hypot(px - cx, py - cy);
+            };
+
+            const float ax = expanded ? 4.0f : 5.5f;
+            const float ay = expanded ? 5.5f : 4.0f;
+            const float bx = expanded ? 8.0f : 10.0f;
+            const float by = expanded ? 10.0f : 8.0f;
+            const float cx = expanded ? 12.0f : 5.5f;
+            const float cy = expanded ? 5.5f : 12.0f;
+
+            unsigned char pixels[kSize * kSize * 4] = {};
+            for (int y = 0; y < kSize; ++y)
+            {
+                for (int x = 0; x < kSize; ++x)
+                {
+                    const float px = static_cast<float>(x) + 0.5f;
+                    const float py = static_cast<float>(y) + 0.5f;
+                    const float distance = std::min(
+                        distanceToSegment(px, py, ax, ay, bx, by),
+                        distanceToSegment(px, py, bx, by, cx, cy));
+                    const float alpha = std::clamp(kHalfStroke + 0.5f - distance, 0.0f, 1.0f);
+                    const int offset = (y * kSize + x) * 4;
+                    pixels[offset] = static_cast<unsigned char>(red + 0.5f);
+                    pixels[offset + 1] = static_cast<unsigned char>(green + 0.5f);
+                    pixels[offset + 2] = static_cast<unsigned char>(blue + 0.5f);
+                    pixels[offset + 3] = static_cast<unsigned char>(alpha * 255.0f + 0.5f);
+                }
+            }
+
+            SendMessageW(sciWindow, SCI_RGBAIMAGESETWIDTH, kSize, 0);
+            SendMessageW(sciWindow, SCI_RGBAIMAGESETHEIGHT, kSize, 0);
+            SendMessageW(sciWindow, SCI_RGBAIMAGESETSCALE, 100, 0);
+            SendMessageW(sciWindow, SCI_MARKERDEFINERGBAIMAGE, marker,
+                reinterpret_cast<LPARAM>(pixels));
+        }
+
         /** @brief 换行匹配模式下把查询中的字面量 \n 转为实际换行。 */
         std::string ExpandSearchQuery(const std::string& query, bool newlineMode)
         {
@@ -187,6 +243,7 @@ namespace easypad
             {
                 SetWindowPos(sciWindow_, nullptr, 0, 0, width, height,
                     SWP_NOZORDER | SWP_NOACTIVATE);
+                ApplyWrapLayout();   // 列宽换行依赖实际视口宽度
             }
         });
     }
@@ -200,30 +257,34 @@ namespace easypad
 
         SendMessageW(sciWindow_, SCI_SETCODEPAGE, SC_CP_UTF8, 0);
         SendMessageW(sciWindow_, SCI_SETEOLMODE, SC_EOL_LF, 0);
-        SendMessageW(sciWindow_, SCI_SETTABWIDTH, 2, 0);
+        // 代码文件始终走原生 Scintilla 展示；默认先按代码基线配置，
+        // SetLanguage 会再按 JSON/YAML/Markdown 等语言覆盖缩进宽度。
+        SendMessageW(sciWindow_, SCI_SETTABWIDTH, 4, 0);
         SendMessageW(sciWindow_, SCI_SETUSETABS, 0, 0);
-        SendMessageW(sciWindow_, SCI_SETINDENT, 2, 0);
+        SendMessageW(sciWindow_, SCI_SETINDENT, 4, 0);
         SendMessageW(sciWindow_, SCI_SETTABINDENTS, TRUE, 0);
         SendMessageW(sciWindow_, SCI_SETBACKSPACEUNINDENTS, TRUE, 0);
         SendMessageW(sciWindow_, SCI_SETMARGINTYPEN, 0, SC_MARGIN_NUMBER);
         SendMessageW(sciWindow_, SCI_SETMARGINWIDTHN, 0, 40);
         SendMessageW(sciWindow_, SCI_SETMARGINWIDTHN, 1, 0);
-        // 行号右侧保留窄折叠边距：与 Notepad++ 类似，点击可展开/收起代码块。
+        // 行号右侧保留窄折叠边距：参考 VS Code 使用向右/向下箭头指示折叠状态，不绘制连接线；
+        // 这里先定义内置箭头作为兜底，SetDefaultStyles 会按主题色生成平滑箭头图像。
         SendMessageW(sciWindow_, SCI_SETMARGINTYPEN, 2, SC_MARGIN_SYMBOL);
         SendMessageW(sciWindow_, SCI_SETMARGINMASKN, 2, SC_MASK_FOLDERS);
         SendMessageW(sciWindow_, SCI_SETMARGINWIDTHN, 2, 16);
         SendMessageW(sciWindow_, SCI_SETMARGINSENSITIVEN, 2, TRUE);
         SendMessageW(sciWindow_, SCI_SETAUTOMATICFOLD,
             SC_AUTOMATICFOLD_SHOW | SC_AUTOMATICFOLD_CLICK | SC_AUTOMATICFOLD_CHANGE, 0);
-        SendMessageW(sciWindow_, SCI_MARKERDEFINE, SC_MARKNUM_FOLDEROPEN, SC_MARK_BOXMINUS);
-        SendMessageW(sciWindow_, SCI_MARKERDEFINE, SC_MARKNUM_FOLDER, SC_MARK_BOXPLUS);
-        SendMessageW(sciWindow_, SCI_MARKERDEFINE, SC_MARKNUM_FOLDERSUB, SC_MARK_VLINE);
-        SendMessageW(sciWindow_, SCI_MARKERDEFINE, SC_MARKNUM_FOLDERTAIL, SC_MARK_LCORNER);
-        SendMessageW(sciWindow_, SCI_MARKERDEFINE, SC_MARKNUM_FOLDEREND, SC_MARK_BOXPLUSCONNECTED);
-        SendMessageW(sciWindow_, SCI_MARKERDEFINE, SC_MARKNUM_FOLDEROPENMID, SC_MARK_BOXMINUSCONNECTED);
-        SendMessageW(sciWindow_, SCI_MARKERDEFINE, SC_MARKNUM_FOLDERMIDTAIL, SC_MARK_TCORNER);
-        SendMessageW(sciWindow_, SCI_SETMARGINLEFT, 1, 6);
-        SendMessageW(sciWindow_, SCI_SETMARGINRIGHT, 1, 0);
+        SendMessageW(sciWindow_, SCI_MARKERDEFINE, SC_MARKNUM_FOLDEROPEN, SC_MARK_ARROWDOWN);
+        SendMessageW(sciWindow_, SCI_MARKERDEFINE, SC_MARKNUM_FOLDER, SC_MARK_ARROW);
+        SendMessageW(sciWindow_, SCI_MARKERDEFINE, SC_MARKNUM_FOLDERSUB, SC_MARK_EMPTY);
+        SendMessageW(sciWindow_, SCI_MARKERDEFINE, SC_MARKNUM_FOLDERTAIL, SC_MARK_EMPTY);
+        SendMessageW(sciWindow_, SCI_MARKERDEFINE, SC_MARKNUM_FOLDEREND, SC_MARK_EMPTY);
+        SendMessageW(sciWindow_, SCI_MARKERDEFINE, SC_MARKNUM_FOLDEROPENMID, SC_MARK_EMPTY);
+        SendMessageW(sciWindow_, SCI_MARKERDEFINE, SC_MARKNUM_FOLDERMIDTAIL, SC_MARK_EMPTY);
+        // 代码区域左右内边距默认 8 / 16 px，SetDefaultStyles 会按用户设置重新应用。
+        SendMessageW(sciWindow_, SCI_SETMARGINLEFT, 1, 8);
+        SendMessageW(sciWindow_, SCI_SETMARGINRIGHT, 1, 16);
         SendMessageW(sciWindow_, SCI_SETCARETLINEVISIBLE, TRUE, 0);
         SendMessageW(sciWindow_, SCI_SETCARETLINEVISIBLEALWAYS, TRUE, 0);
         SendMessageW(sciWindow_, SCI_SETCARETLINEFRAME, 0, 0);
@@ -244,7 +305,7 @@ namespace easypad
         SendMessageW(sciWindow_, SCI_INDICSETUNDER, 0, TRUE);
         SendMessageW(sciWindow_, SCI_INDICSETSTYLE, 1, INDIC_SQUIGGLE);
         SendMessageW(sciWindow_, SCI_INDICSETUNDER, 1, TRUE);
-        SendMessageW(sciWindow_, SCI_SETWRAPMODE, wrap_ ? SC_WRAP_WORD : SC_WRAP_NONE, 0);
+        SendMessageW(sciWindow_, SCI_SETWRAPMODE, SC_WRAP_NONE, 0);
         SendMessageW(sciWindow_, SCI_SETIDLESTYLING, SC_IDLESTYLING_ALL, 0);
     }
 
@@ -268,6 +329,8 @@ namespace easypad
         }
         SendMessageW(sciWindow_, SCI_SETILEXER, 0, reinterpret_cast<sptr_t>(lexer));
         ApplyLanguageRules();
+        // 换行模式来自代码展示设置：默认 No Wrap 保留源码真实换行，长行交给横向滚动。
+        ApplyWrapLayout();
         ApplyColors();
         Recolourize();
     }
@@ -304,6 +367,7 @@ namespace easypad
                 || text.find("literal") != std::string::npos;
             const bool op = text.find("operator") != std::string::npos
                 || text.find("symbol") != std::string::npos;
+            const bool function = text.find("function") != std::string::npos;
             const bool property = text.find("preprocessor") != std::string::npos
                 || text.find("macro") != std::string::npos
                 || text.find("directive") != std::string::npos
@@ -311,7 +375,6 @@ namespace easypad
                 || text.find("decorator") != std::string::npos
                 || text.find("identifier") != std::string::npos
                 || text.find("variable") != std::string::npos
-                || text.find("function") != std::string::npos
                 || text.find("property") != std::string::npos
                 || text.find("label") != std::string::npos;
 
@@ -346,6 +409,10 @@ namespace easypad
             {
                 rule.role = StyleRole::OPERATOR;
             }
+            else if (function)
+            {
+                rule.role = StyleRole::FUNCTION;
+            }
             else if (property)
             {
                 rule.role = StyleRole::PROPERTY;
@@ -374,6 +441,9 @@ namespace easypad
             break;
         case StyleRole::CONTROL:
             color = palette_.control != 0 ? palette_.control : palette_.keyword;
+            break;
+        case StyleRole::FUNCTION:
+            color = palette_.function != 0 ? palette_.function : palette_.property;
             break;
         case StyleRole::STRING:
             color = palette_.string;
@@ -404,6 +474,7 @@ namespace easypad
         highlightSettings_ = settings;
         codeFontFamily_ = resolvedCodeFont;
         codeFontSize_ = syntax::ClampCodeFontSize(settings.codeFontSize);
+        wrapMode_ = static_cast<syntax::WrapMode>(std::clamp(settings.wrapMode, 0, 2));
         if (sciWindow_ == nullptr)
         {
             return;
@@ -451,13 +522,16 @@ namespace easypad
             return result;
         };
 
-        // 代码按 4 空格缩进，JSON / YAML / Markdown / 纯文本保持 2 空格与既有行为一致。
+        // 缩进规则：用户指定 Tab 宽度时优先；否则跟随语言默认（Go 用 Tab，JS/TS/HTML/CSS 等 2 空格）。
         const bool codeDocument = syntax::IsCodeLanguage(language_);
-        const int indentWidth = syntax::IndentWidth(language_);
+        const int indentWidth = highlightSettings_.tabSize > 0
+            ? highlightSettings_.tabSize : syntax::IndentWidth(language_);
+        const bool useTabs = syntax::UseTabs(language_) || !highlightSettings_.insertSpaces;
         SendMessageW(sciWindow_, SCI_SETTABWIDTH, indentWidth, 0);
         SendMessageW(sciWindow_, SCI_SETINDENT, indentWidth, 0);
+        SendMessageW(sciWindow_, SCI_SETUSETABS, useTabs ? 1 : 0, 0);
         SendMessageW(sciWindow_, SCI_SETINDENTATIONGUIDES,
-            codeDocument ? SC_IV_LOOKBOTH : SC_IV_NONE, 0);
+            codeDocument && highlightSettings_.indentGuides ? SC_IV_LOOKBOTH : SC_IV_NONE, 0);
         setProperty("fold", codeDocument ? "1" : "0");
         if (codeDocument)
         {
@@ -650,13 +724,22 @@ namespace easypad
         {
             return;
         }
+        if (!highlightSettings_.showLineNumbers)
+        {
+            if (static_cast<int>(SendMessageW(sciWindow_, SCI_GETMARGINWIDTHN, 0, 0)) != 0)
+            {
+                SendMessageW(sciWindow_, SCI_SETMARGINWIDTHN, 0, 0);
+            }
+            return;
+        }
         const int lineCount = std::max(1,
             static_cast<int>(SendMessageW(sciWindow_, SCI_GETLINECOUNT, 0, 0)));
         const int digits = std::max(2, static_cast<int>(std::to_string(lineCount).size()));
         const std::string sample(static_cast<std::size_t>(digits), '9');
         const int textWidth = static_cast<int>(SendMessageW(sciWindow_, SCI_TEXTWIDTH,
             STYLE_LINENUMBER, reinterpret_cast<LPARAM>(sample.c_str())));
-        const int desired = std::max(40, textWidth + 24);
+        // 行号栏宽度按位数动态计算，最小 48px。
+        const int desired = std::max(48, textWidth + 24);
         if (static_cast<int>(SendMessageW(sciWindow_, SCI_GETMARGINWIDTHN, 0, 0)) != desired)
         {
             SendMessageW(sciWindow_, SCI_SETMARGINWIDTHN, 0, desired);
@@ -828,6 +911,19 @@ namespace easypad
         SendMessageW(sciWindow_, SCI_SCROLLCARET, 0, 0);
     }
 
+    void EditorHost::GoToLine(int line)
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+        const int lineCount = GetLineCount();
+        const int target = std::max(0, std::min(line, lineCount - 1));
+        SendMessageW(sciWindow_, SCI_GOTOLINE, static_cast<WPARAM>(target), 0);
+        SendMessageW(sciWindow_, SCI_SCROLLCARET, 0, 0);
+        FocusEditor();
+    }
+
     std::size_t EditorHost::GetCursorPosition() const
     {
         if (sciWindow_ == nullptr)
@@ -933,12 +1029,40 @@ namespace easypad
 
     void EditorHost::SetWrap(bool wrap)
     {
-        wrap_ = wrap;
+        SetWrapMode(wrap ? syntax::WrapMode::VIEWPORT : syntax::WrapMode::NONE);
+    }
+
+    void EditorHost::SetWrapMode(syntax::WrapMode mode)
+    {
+        wrapMode_ = mode;
+        ApplyWrapLayout();
+    }
+
+    void EditorHost::ApplyWrapLayout()
+    {
         displayLineCacheValid_ = false;
-        if (sciWindow_ != nullptr)
+        if (sciWindow_ == nullptr)
         {
-            SendMessageW(sciWindow_, SCI_SETWRAPMODE, wrap ? SC_WRAP_WORD : SC_WRAP_NONE, 0);
+            return;
         }
+        const bool wrapped = wrapMode_ != syntax::WrapMode::NONE;
+        SendMessageW(sciWindow_, SCI_SETWRAPMODE, wrapped ? SC_WRAP_WORD : SC_WRAP_NONE, 0);
+
+        // 右侧文本边距 = 内边距；列宽换行时额外预留右侧空白，把折行宽度限制在参考列宽内。
+        int rightMargin = std::clamp(highlightSettings_.paddingRight, 0, 48);
+        if (wrapMode_ == syntax::WrapMode::BOUNDED)
+        {
+            const int charWidth = std::max(1, static_cast<int>(SendMessageW(sciWindow_,
+                SCI_TEXTWIDTH, STYLE_DEFAULT, reinterpret_cast<LPARAM>("M"))));
+            RECT client{};
+            GetClientRect(sciWindow_, &client);
+            const int available = (client.right - client.left)
+                - std::clamp(highlightSettings_.paddingLeft, 0, 48) - rightMargin;
+            const int bounded = std::clamp(highlightSettings_.preferredLineWidth, 20, 300)
+                * charWidth;
+            rightMargin += std::max(0, available - bounded);
+        }
+        SendMessageW(sciWindow_, SCI_SETMARGINRIGHT, 1, rightMargin);
     }
 
     void EditorHost::SetDefaultStyles()
@@ -950,9 +1074,15 @@ namespace easypad
             || language_ == TextLanguage::YAML || syntax::IsCodeLanguage(language_);
         const std::string codeFont = codeFontFamily_.empty()
             ? fonts::familyUtf8(fonts::Role::CODE) : codeFontFamily_;
-        const int codeSize = syntax::ClampCodeFontSize(codeFontSize_);
+        const int codeSizePx = syntax::ClampCodeFontSize(codeFontSize_);
+        // Scintilla 字号以磅为单位：设置值按像素语义换算为磅（96 DPI 下 1px = 0.75pt）。
+        const auto toPoints = [](int px)
+        {
+            return std::max(6, (px * 3 + 2) / 4);
+        };
+        const int codePoints = toPoints(codeSizePx);
         const std::string textFont = codeDocument ? codeFont : fonts::familyUtf8(fonts::Role::UI);
-        const int textSize = codeDocument ? codeSize : 12;
+        const int textSize = codeDocument ? codePoints : 12;
 
         SendMessageW(sciWindow_, SCI_STYLESETFONT, STYLE_DEFAULT,
             reinterpret_cast<LPARAM>(textFont.c_str()));
@@ -961,23 +1091,47 @@ namespace easypad
         SendMessageW(sciWindow_, SCI_STYLESETBACK, STYLE_DEFAULT, palette.background);
         SendMessageW(sciWindow_, SCI_STYLECLEARALL, 0, 0);
 
-        // 代码行距更紧凑，接近 Notepad++ 的紧凑代码行；正文保留较舒展的段间距。
-        const int lineSpacing = codeDocument ? 2 : 3;
-        SendMessageW(sciWindow_, SCI_SETEXTRAASCENT, lineSpacing, 0);
-        SendMessageW(sciWindow_, SCI_SETEXTRADESCENT, lineSpacing, 0);
+        // 行高：代码按「字号 × 行高比例」计算目标像素行高，扣除字体自然高度后均分到上下行距，
+        // 字号变化时同步重算；正文保留较舒展的段间距。
+        int extraAscent = codeDocument ? 0 : 3;
+        int extraDescent = codeDocument ? 0 : 3;
+        if (codeDocument && highlightSettings_.lineHeightRatio > 0.0f)
+        {
+            SendMessageW(sciWindow_, SCI_SETEXTRAASCENT, 0, 0);
+            SendMessageW(sciWindow_, SCI_SETEXTRADESCENT, 0, 0);
+            const int natural = static_cast<int>(SendMessageW(sciWindow_, SCI_TEXTHEIGHT, 0, 0));
+            const int target = static_cast<int>(std::lround(
+                codeSizePx * highlightSettings_.lineHeightRatio));
+            const int extra = std::max(0, target - natural);
+            extraAscent = extra / 2;
+            extraDescent = extra - extraAscent;
+        }
+        SendMessageW(sciWindow_, SCI_SETEXTRAASCENT, extraAscent, 0);
+        SendMessageW(sciWindow_, SCI_SETEXTRADESCENT, extraDescent, 0);
 
+        // 行号：字号默认 12px，颜色与背景取自主题 Token。
+        const int lineNumberPx = highlightSettings_.lineNumberFontSize > 0
+            ? highlightSettings_.lineNumberFontSize : std::max(9, codeSizePx - 2);
         SendMessageW(sciWindow_, SCI_STYLESETFORE, STYLE_LINENUMBER, palette.gutterForeground);
         SendMessageW(sciWindow_, SCI_STYLESETBACK, STYLE_LINENUMBER, palette.gutterBackground);
         SendMessageW(sciWindow_, SCI_STYLESETFONT, STYLE_LINENUMBER,
             reinterpret_cast<LPARAM>(codeFont.c_str()));
-        SendMessageW(sciWindow_, SCI_STYLESETSIZE, STYLE_LINENUMBER,
-            std::max(9, codeSize - 1));
+        SendMessageW(sciWindow_, SCI_STYLESETSIZE, STYLE_LINENUMBER, toPoints(lineNumberPx));
+        SendMessageW(sciWindow_, SCI_STYLESETWEIGHT, STYLE_LINENUMBER, 400);
         SendMessageW(sciWindow_, SCI_STYLESETBOLD, STYLE_LINENUMBER, FALSE);
         SendMessageW(sciWindow_, SCI_SETMARGINBACKN, 0, palette.gutterBackground);
 
+        // 代码区域左右内边距（列宽换行时会由 ApplyWrapLayout 追加右侧留白）。
+        SendMessageW(sciWindow_, SCI_SETMARGINLEFT, 1,
+            static_cast<WPARAM>(std::clamp(highlightSettings_.paddingLeft, 0, 48)));
+        SendMessageW(sciWindow_, SCI_SETMARGINRIGHT, 1,
+            static_cast<WPARAM>(std::clamp(highlightSettings_.paddingRight, 0, 48)));
+
         SendMessageW(sciWindow_, SCI_SETCARETFORE, palette.caret, 0);
         SendMessageW(sciWindow_, SCI_SETCARETLINEBACK, palette.currentLine, 0);
-        SendMessageW(sciWindow_, SCI_SETCARETLINEVISIBLEALWAYS, TRUE, 0);
+        const bool showCurrentLine = highlightSettings_.highlightCurrentLine;
+        SendMessageW(sciWindow_, SCI_SETCARETLINEVISIBLE, showCurrentLine ? TRUE : FALSE, 0);
+        SendMessageW(sciWindow_, SCI_SETCARETLINEVISIBLEALWAYS, showCurrentLine ? TRUE : FALSE, 0);
         // 选中背景：完全不透明，边界清晰；前景沿用语法颜色，保证文字可读性
         SendMessageW(sciWindow_, SCI_SETSELBACK, TRUE, palette.selection);
         SendMessageW(sciWindow_, SCI_SETSELALPHA, SC_ALPHA_NOALPHA, 0);
@@ -990,10 +1144,21 @@ namespace easypad
         SendMessageW(sciWindow_, SCI_STYLESETBOLD, STYLE_BRACELIGHT, TRUE);
         SendMessageW(sciWindow_, SCI_STYLESETFORE, STYLE_BRACEBAD, palette.error);
         SendMessageW(sciWindow_, SCI_STYLESETBOLD, STYLE_BRACEBAD, TRUE);
-        // 缩进参考线使用比正文更淡的派生色，保留结构提示而不干扰语法高亮。
-        const int guideColor = BlendColor(palette.gutterForeground, palette.background, 0.35f);
+        // 缩进参考线颜色优先取主题 Token；旧主题缺省时回退为淡化的派生色。
+        const int guideColor = palette.indentGuide != 0
+            ? palette.indentGuide
+            : BlendColor(palette.gutterForeground, palette.background, 0.35f);
         SendMessageW(sciWindow_, SCI_STYLESETFORE, STYLE_INDENTGUIDE, guideColor);
         SendMessageW(sciWindow_, SCI_STYLESETBACK, STYLE_INDENTGUIDE, palette.background);
+
+        // 参考列线：显示在指定列宽处，使用低对比度主题色。
+        const int rulerColor = palette.ruler != 0
+            ? palette.ruler : BlendColor(palette.gutterForeground, palette.background, 0.70f);
+        SendMessageW(sciWindow_, SCI_SETEDGECOLUMN,
+            static_cast<WPARAM>(std::clamp(highlightSettings_.rulerColumn, 20, 300)), 0);
+        SendMessageW(sciWindow_, SCI_SETEDGEMODE,
+            highlightSettings_.showRuler ? EDGE_LINE : EDGE_NONE, 0);
+        SendMessageW(sciWindow_, SCI_SETEDGECOLOUR, rulerColor, 0);
 
         // 括号匹配：圆角描边 + 轻底色；错误括号使用错误色提示。
         const auto configureBoxIndicator = [this](int indicator, int color, int fillAlpha,
@@ -1008,7 +1173,7 @@ namespace easypad
         configureBoxIndicator(3, palette.link, 64, 235);
         configureBoxIndicator(4, palette.error, 64, 240);
 
-        // 折叠边距与折叠按钮：沿用行号栏底色，用淡化的前景色绘制连接线与 +/- 方块。
+        // 折叠边距与折叠按钮：沿用行号栏底色，用淡化的前景色绘制向右/向下折叠箭头。
         const int foldMarkerColor = BlendColor(palette.gutterForeground, palette.background, 0.20f);
         SendMessageW(sciWindow_, SCI_SETMARGINBACKN, 2, palette.gutterBackground);
         SendMessageW(sciWindow_, SCI_SETFOLDMARGINCOLOUR, TRUE, palette.gutterBackground);
@@ -1019,10 +1184,13 @@ namespace easypad
             SendMessageW(sciWindow_, SCI_MARKERSETFORE, marker, foldMarkerColor);
             SendMessageW(sciWindow_, SCI_MARKERSETBACK, marker, palette.gutterBackground);
         }
+        DefineFoldChevronMarker(sciWindow_, SC_MARKNUM_FOLDEROPEN, true, foldMarkerColor);
+        DefineFoldChevronMarker(sciWindow_, SC_MARKNUM_FOLDER, false, foldMarkerColor);
 
         SendMessageW(sciWindow_, SCI_INDICSETFORE, 0, palette.error);
-        SendMessageW(sciWindow_, SCI_INDICSETFORE, 1,
-            palette.isDark ? RGB(255, 184, 108) : RGB(154, 103, 0));
+        SendMessageW(sciWindow_, SCI_INDICSETFORE, 1, palette.warning != 0
+            ? palette.warning
+            : (palette.isDark ? RGB(255, 184, 108) : RGB(154, 103, 0)));
         SendMessageW(sciWindow_, SCI_SETWHITESPACEFORE, TRUE, palette.whitespace);
         SendMessageW(sciWindow_, SCI_SETWHITESPACESIZE, 2, 0);
     }
@@ -1030,7 +1198,8 @@ namespace easypad
     void EditorHost::ApplyStyle(int style, int foreground, bool bold, bool italic)
     {
         SendMessageW(sciWindow_, SCI_STYLESETFORE, style, foreground);
-        SendMessageW(sciWindow_, SCI_STYLESETBOLD, style, bold ? TRUE : FALSE);
+        // 排版规范：普通代码 400 字重，关键字/强调使用 500 字重。
+        SendMessageW(sciWindow_, SCI_STYLESETWEIGHT, style, bold ? 500 : 400);
         SendMessageW(sciWindow_, SCI_STYLESETITALIC, style, italic ? TRUE : FALSE);
     }
 
@@ -1039,14 +1208,21 @@ namespace easypad
         const EditorPalette& palette = palette_;
         const int typeColor = palette.type != 0 ? palette.type : palette.property;
         const int controlColor = palette.control != 0 ? palette.control : palette.keyword;
+        const int functionColor = palette.function != 0 ? palette.function : palette.property;
+        const int macroColor = palette.macro != 0 ? palette.macro : palette.property;
+        const int builtinColor = palette.builtin != 0 ? palette.builtin : typeColor;
+        const int constantColor = palette.constant != 0 ? palette.constant : palette.number;
+        (void)builtinColor;
+        (void)constantColor;
         const std::string codeFont = codeFontFamily_.empty()
             ? fonts::familyUtf8(fonts::Role::CODE) : codeFontFamily_;
-        const int codeSize = syntax::ClampCodeFontSize(codeFontSize_);
-        const auto applyCodeFont = [this, &codeFont, codeSize](int style)
+        const int codeSizePx = syntax::ClampCodeFontSize(codeFontSize_);
+        const int codePoints = std::max(6, (codeSizePx * 3 + 2) / 4);
+        const auto applyCodeFont = [this, &codeFont, codePoints](int style)
         {
             SendMessageW(sciWindow_, SCI_STYLESETFONT, style,
                 reinterpret_cast<LPARAM>(codeFont.c_str()));
-            SendMessageW(sciWindow_, SCI_STYLESETSIZE, style, codeSize);
+            SendMessageW(sciWindow_, SCI_STYLESETSIZE, style, codePoints);
         };
         const std::string lexer = LexerName(language_);
 
@@ -1074,7 +1250,7 @@ namespace easypad
             ApplyStyle(SCE_C_HASHQUOTEDSTRING, palette.string);
             ApplyStyle(SCE_C_ESCAPESEQUENCE, palette.string);
             ApplyStyle(SCE_C_REGEX, palette.string);
-            ApplyStyle(SCE_C_PREPROCESSOR, palette.property);
+            ApplyStyle(SCE_C_PREPROCESSOR, macroColor);
             ApplyStyle(SCE_C_OPERATOR, palette.op);
             ApplyStyle(SCE_C_IDENTIFIER, palette.foreground);
             ApplyStyle(SCE_C_STRINGEOL, palette.error);
@@ -1138,7 +1314,7 @@ namespace easypad
             ApplyStyle(SCE_P_WORD, palette.keyword, true);
             ApplyStyle(SCE_P_WORD2, typeColor);
             ApplyStyle(SCE_P_CLASSNAME, typeColor, true);
-            ApplyStyle(SCE_P_DEFNAME, palette.property, true);
+            ApplyStyle(SCE_P_DEFNAME, functionColor, true);
             ApplyStyle(SCE_P_DECORATOR, palette.property);
             ApplyStyle(SCE_P_ATTRIBUTE, palette.property);
             ApplyStyle(SCE_P_OPERATOR, palette.op);
@@ -1166,7 +1342,7 @@ namespace easypad
             ApplyStyle(SCE_RUST_OPERATOR, palette.op);
             ApplyStyle(SCE_RUST_IDENTIFIER, palette.foreground);
             ApplyStyle(SCE_RUST_LIFETIME, palette.property);
-            ApplyStyle(SCE_RUST_MACRO, palette.property);
+            ApplyStyle(SCE_RUST_MACRO, macroColor);
             ApplyStyle(SCE_RUST_LEXERROR, palette.error, true);
             ApplyStyle(SCE_RUST_BYTESTRING, palette.string);
             ApplyStyle(SCE_RUST_BYTESTRINGR, palette.string);
@@ -1437,6 +1613,8 @@ namespace easypad
         SendMessageW(sciWindow_, SCI_INDICSETALPHA, 2, 80);
         SendMessageW(sciWindow_, SCI_INDICSETOUTLINEALPHA, 2, 170);
         SendMessageW(sciWindow_, SCI_INDICSETUNDER, 2, FALSE);
+        // 样式变化后按新字体宽度重算列宽换行的右侧留白。
+        ApplyWrapLayout();
     }
 
     void EditorHost::Undo()
@@ -2205,7 +2383,7 @@ namespace easypad
             SendMessageW(sciWindow_, SCI_GETLINECOUNT, 0, 0));
         const int visibleLines = std::max(1, static_cast<int>(
             SendMessageW(sciWindow_, SCI_LINESONSCREEN, 0, 0)));
-        if (!wrap_)
+        if (wrapMode_ == syntax::WrapMode::NONE)
         {
             return std::max(0, lineCount - visibleLines);
         }

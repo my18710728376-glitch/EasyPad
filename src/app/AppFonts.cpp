@@ -72,8 +72,10 @@ namespace easypad
                 families.ui = ResolveFamily(collection,
                     { L"Noto Sans SC", L"Microsoft YaHei UI", L"Microsoft YaHei", L"Segoe UI" });
                 families.latin = ResolveFamily(collection, { L"Inter", L"Segoe UI" });
+                // 代码字体优先级：JetBrains Mono → Cascadia Code → Fira Code → IBM Plex Mono → Consolas。
                 families.code = ResolveFamily(collection,
-                    { L"JetBrains Mono", L"Cascadia Mono", L"Consolas" });
+                    { L"JetBrains Mono", L"Cascadia Code", L"Cascadia Mono", L"Fira Code",
+                      L"IBM Plex Mono", L"Consolas" });
 
                 if (collection != nullptr)
                 {

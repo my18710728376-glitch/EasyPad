@@ -31,6 +31,7 @@
 #include "AppFonts.h"
 #include "SingleInstance.h"
 #include "DiffWindow.h"
+#include "OutlineToggleStyle.h"
 #include "PreviewTableStyle.h"
 #include "UiDialogs.h"
 
@@ -39,6 +40,934 @@
 
 namespace easypad
 {
+    /**
+     * @brief 大纲展开/折叠按钮：自绘圆角底、箭头/文字，提供悬浮底色、描边、轻微缩放与按压反馈。
+     * @details 悬浮意图延迟 40ms（低于 100ms 上限）后以 120ms 缓出进入悬浮态；
+     *          按下时缩放回落并加深底色，抬起后回弹，常态保持透明底。
+     */
+    class OutlineToggleButton final : public ZufyUI::UIElement
+    {
+    public:
+        ZufyUI::ZSignal<> Clicked;
+
+        OutlineToggleButton(float width, float height, bool expanded, const std::wstring& text,
+            float fontSize)
+            : expanded_(expanded), text_(text), fontSize_(fontSize)
+        {
+            SetWidth(width);
+            SetHeight(height);
+            Animations().Add(&hover_);
+            Animations().Add(&press_);
+            Animations().Add(&arrow_);
+            Animations().Add(&currentAnim_);
+            hover_.Snap(0.0f);
+            press_.Snap(0.0f);
+            arrow_.Snap(expanded ? 1.0f : 0.0f);
+            currentAnim_.Snap(0.0f);
+        }
+
+        void SetText(const std::wstring& text)
+        {
+            if (text_ == text)
+            {
+                return;
+            }
+            text_ = text;
+            RequestRepaint();
+        }
+        std::wstring GetText() const { return text_; }
+
+        void SetExpanded(bool expanded)
+        {
+            if (expanded_ == expanded)
+            {
+                return;
+            }
+            expanded_ = expanded;
+            arrow_.To(expanded ? 1.0f : 0.0f, OutlineToggleTiming::kArrowDuration,
+                ZufyUI::Easing::EaseOut);
+            RequestRepaint();
+        }
+
+        /** @brief 标记是否为当前章节 / 当前激活面板（底色与前景平滑过渡到强调色）。 */
+        void SetCurrent(bool current)
+        {
+            if (current_ == current)
+            {
+                return;
+            }
+            current_ = current;
+            currentAnim_.To(current ? 1.0f : 0.0f, OutlineToggleTiming::kHoverDuration,
+                ZufyUI::Easing::EaseOut);
+            RequestRepaint();
+        }
+
+        ZufyUI::AccessibleRole DefaultAccessibleRole() const override
+        {
+            return ZufyUI::AccessibleRole::Button;
+        }
+        std::wstring DefaultAccessibleName() const override
+        {
+            return text_.empty() ? (expanded_ ? L"折叠" : L"展开") : text_;
+        }
+        std::wstring_view GetStyleControlType() const override { return L"Button"; }
+        void AccessibilityInvoke() override { Clicked(); }
+
+        ZufyUI::Size MeasureOverride(const ZufyUI::Size& availableSize) override
+        {
+            float width = GetWidth();
+            if (GetFillWidth() && availableSize.width != FLT_MAX && availableSize.width > 0.0f)
+            {
+                width = availableSize.width;
+            }
+            if (width <= 0.0f)
+            {
+                width = (availableSize.width > 0.0f && availableSize.width != FLT_MAX)
+                    ? availableSize.width : 60.0f;
+            }
+            return ZufyUI::Size(width, GetHeight() > 0.0f ? GetHeight() : 24.0f);
+        }
+
+        /** @brief 自绘动画元素不走离屏缓存：缓存上下文带平移变换，会干扰缩放/旋转中心。 */
+        bool UseCache() const override { return false; }
+
+        void ReleaseDeviceResources() override
+        {
+            brush_.Reset();
+            ZufyUI::UIElement::ReleaseDeviceResources();
+        }
+
+        void OnMouseEnter() override
+        {
+            if (!IsEffectivelyEnabled())
+            {
+                return;
+            }
+            hovered_ = true;
+            hoverPending_ = true;
+            hoverDelayElapsed_ = 0.0f;
+            RequestRepaint();
+        }
+
+        void OnMouseLeave() override
+        {
+            hovered_ = false;
+            hoverPending_ = false;
+            pressed_ = false;
+            hover_.To(0.0f, OutlineToggleTiming::kReleaseDuration, ZufyUI::Easing::EaseOut);
+            press_.To(0.0f, OutlineToggleTiming::kReleaseDuration, ZufyUI::Easing::EaseOut);
+            RequestRepaint();
+        }
+
+        void OnMouseDown(float, float) override
+        {
+            if (!IsEffectivelyEnabled())
+            {
+                return;
+            }
+            pressed_ = true;
+            hoverPending_ = false;
+            hover_.To(1.0f, OutlineToggleTiming::kHoverDuration, ZufyUI::Easing::EaseOut);
+            press_.To(1.0f, OutlineToggleTiming::kPressDuration, ZufyUI::Easing::EaseOut);
+            RequestRepaint();
+        }
+
+        void OnMouseUp(float x, float y) override
+        {
+            const bool wasPressed = pressed_;
+            pressed_ = false;
+            press_.To(0.0f, OutlineToggleTiming::kReleaseDuration, ZufyUI::Easing::EaseOut);
+            const bool inside = GetArrangedRect().Contains(x, y);
+            if (inside)
+            {
+                hovered_ = true;
+            }
+            if (wasPressed && inside)
+            {
+                auto life = lifetime_;
+                Clicked();
+                if (!life->alive.load(std::memory_order_acquire))
+                {
+                    return;   // 点击回调重建大纲行后本元素已销毁
+                }
+            }
+            RequestRepaint();
+        }
+
+        void OnPointerCancel() override
+        {
+            pressed_ = false;
+            hoverPending_ = false;
+            hover_.To(0.0f, OutlineToggleTiming::kReleaseDuration, ZufyUI::Easing::EaseOut);
+            press_.To(0.0f, OutlineToggleTiming::kReleaseDuration, ZufyUI::Easing::EaseOut);
+            RequestRepaint();
+        }
+
+        void UpdateAnimation(float deltaTime) override
+        {
+            if (hoverPending_)
+            {
+                if (!visible_ || !IsEffectivelyEnabled())
+                {
+                    hoverPending_ = false;
+                }
+                else
+                {
+                    hoverDelayElapsed_ += deltaTime;
+                    if (hoverDelayElapsed_ >= OutlineToggleTiming::kHoverDelay)
+                    {
+                        hoverPending_ = false;
+                        hover_.To(1.0f, OutlineToggleTiming::kHoverDuration,
+                            ZufyUI::Easing::EaseOut);
+                    }
+                }
+            }
+            ZufyUI::UIElement::UpdateAnimation(deltaTime);
+        }
+
+        bool HasActiveAnimation() const override
+        {
+            return hoverPending_ || ZufyUI::UIElement::HasActiveAnimation();
+        }
+
+        void Draw(ID2D1RenderTarget* rt) override
+        {
+            if (!visible_ || rt == nullptr)
+            {
+                return;
+            }
+            const ZufyUI::Rect rect = GetArrangedRect();
+            if (rect.width <= 0.0f || rect.height <= 0.0f)
+            {
+                return;
+            }
+
+            const float hover = std::clamp(hover_.Value(), 0.0f, 1.0f);
+            const float press = std::clamp(press_.Value(), 0.0f, 1.0f);
+            const float current = std::clamp(currentAnim_.Value(), 0.0f, 1.0f);
+            const OutlineToggleVisual visual = ComputeOutlineToggleVisual(hover, press, current);
+            const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
+            const ZufyUI::Color accent = theme.Get(ZufyUI::ThemeRole::Accent);
+            const ZufyUI::Color secondary = theme.Get(ZufyUI::ThemeRole::TextSecondary);
+
+            const float cx = rect.x + rect.width * 0.5f;
+            const float cy = rect.y + rect.height * 0.5f;
+            D2D1::Matrix3x2F oldTransform;
+            rt->GetTransform(&oldTransform);
+            const D2D1::Matrix3x2F scaled = oldTransform
+                * D2D1::Matrix3x2F::Scale(visual.scale, visual.scale, D2D1::Point2F(cx, cy));
+            rt->SetTransform(scaled);
+
+            const float radius = std::min(rect.width, rect.height) * 0.32f;
+            const D2D1_ROUNDED_RECT box = D2D1::RoundedRect(rect.ToD2D(), radius, radius);
+            if (visual.fillAlpha > 0.002f)
+            {
+                SetBrushColor(rt, ZufyUI::Color(accent.r, accent.g, accent.b, visual.fillAlpha));
+                if (brush_)
+                {
+                    rt->FillRoundedRectangle(box, brush_.Get());
+                }
+            }
+            if (visual.borderAlpha > 0.002f)
+            {
+                SetBrushColor(rt, ZufyUI::Color(accent.r, accent.g, accent.b, visual.borderAlpha));
+                if (brush_)
+                {
+                    rt->DrawRoundedRectangle(box, brush_.Get(), 1.0f);
+                }
+            }
+
+            // 前景色：次要文字色 → 强调色（激活 / 悬浮 / 按下按进度混合）。
+            const float textT = visual.textBlend;
+            const ZufyUI::Color textColor(
+                secondary.r + (accent.r - secondary.r) * textT,
+                secondary.g + (accent.g - secondary.g) * textT,
+                secondary.b + (accent.b - secondary.b) * textT,
+                1.0f);
+
+            if (text_.empty())
+            {
+                // 箭头：收起时指向右、展开时指向下，旋转 90°；悬浮时线条略加粗。
+                const float angle = 90.0f * std::clamp(arrow_.Value(), 0.0f, 1.0f);
+                rt->SetTransform(scaled
+                    * D2D1::Matrix3x2F::Rotation(angle, D2D1::Point2F(cx, cy)));
+                SetBrushColor(rt, textColor);
+                if (brush_)
+                {
+                    const float half = std::min(rect.width, rect.height) * 0.22f;
+                    const float stroke = visual.strokeWidth;
+                    const D2D1_POINT_2F top = D2D1::Point2F(cx - half * 0.55f, cy - half);
+                    const D2D1_POINT_2F tip = D2D1::Point2F(cx + half * 0.55f, cy);
+                    const D2D1_POINT_2F bottom = D2D1::Point2F(cx - half * 0.55f, cy + half);
+                    rt->DrawLine(top, tip, brush_.Get(), stroke);
+                    rt->DrawLine(tip, bottom, brush_.Get(), stroke);
+                }
+            }
+            else
+            {
+                DrawCenteredText(rt, rect, textColor);
+            }
+            rt->SetTransform(oldTransform);
+        }
+
+    private:
+        void SetBrushColor(ID2D1RenderTarget* rt, const ZufyUI::Color& color)
+        {
+            if (!brush_)
+            {
+                rt->CreateSolidColorBrush(color.ToD2D(), brush_.GetAddressOf());
+            }
+            else
+            {
+                brush_->SetColor(color.ToD2D());
+            }
+        }
+
+        void DrawCenteredText(ID2D1RenderTarget* rt, const ZufyUI::Rect& rect,
+            const ZufyUI::Color& color)
+        {
+            ZufyUI::FontSpec spec;
+            spec.familyName = fonts::family(fonts::Role::UI);
+            spec.size = fontSize_;
+            ZufyUI::FontManager& manager = ZufyUI::FontManager::Instance();
+            IDWriteTextFormat* format = manager.GetFormat(spec);
+            IDWriteFactory* factory = manager.GetFactory();
+            if (format == nullptr || factory == nullptr)
+            {
+                return;
+            }
+            Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+            if (FAILED(factory->CreateTextLayout(text_.c_str(),
+                static_cast<UINT32>(text_.size()), format, rect.width, rect.height,
+                layout.GetAddressOf())) || !layout)
+            {
+                return;
+            }
+            DWRITE_TEXT_METRICS metrics{};
+            layout->GetMetrics(&metrics);
+            const float x = rect.x + (rect.width - metrics.width) * 0.5f;
+            const float y = rect.y + (rect.height - metrics.height) * 0.5f;
+            SetBrushColor(rt, color);
+            if (brush_)
+            {
+                rt->DrawTextLayout(D2D1::Point2F(ZufyUI::Snap(x), ZufyUI::Snap(y)),
+                    layout.Get(), brush_.Get());
+            }
+        }
+
+        bool expanded_ = false;
+        bool current_ = false;
+        std::wstring text_;
+        float fontSize_ = 11.0f;
+        bool hovered_ = false;
+        bool hoverPending_ = false;
+        float hoverDelayElapsed_ = 0.0f;
+        bool pressed_ = false;
+        ZufyUI::FloatAnimation hover_;
+        ZufyUI::FloatAnimation press_;
+        ZufyUI::FloatAnimation arrow_;
+        ZufyUI::FloatAnimation currentAnim_;
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;
+    };
+
+    /**
+     * @brief 侧边栏面板宿主：在同一展示区域内切换大纲 / 函数列表，切换时带轻微滑入过渡。
+     * @details 只切换子面板可见性并用绘制变换做 10px 滑入，不改变布局尺寸、不重建面板。
+     */
+    class SidebarPanelHost final : public ZufyUI::ColumnBox
+    {
+    public:
+        SidebarPanelHost()
+        {
+            SetSpacing(0.0f);
+            SetFillWidth(true);
+            SetVerticalStretchWeight(1.0f);
+            Animations().Add(&slide_);
+            slide_.Snap(1.0f);
+        }
+
+        void AddPanel(const std::shared_ptr<ZufyUI::UIElement>& panel)
+        {
+            panels_.push_back(panel);
+            AddChild(panel);
+            if (panel)
+            {
+                panel->SetVisible(false);
+            }
+        }
+
+        void SwitchTo(int panelIndex, bool animate)
+        {
+            activeIndex_ = panelIndex;
+            for (std::size_t i = 0; i < panels_.size(); ++i)
+            {
+                if (panels_[i])
+                {
+                    panels_[i]->SetVisible(static_cast<int>(i) == panelIndex);
+                }
+            }
+            if (animate)
+            {
+                slide_.Snap(0.0f);
+                slide_.To(1.0f, 0.14f, ZufyUI::Easing::EaseOut);
+            }
+            else
+            {
+                slide_.Snap(1.0f);
+            }
+            InvalidateLayout();
+            RequestRepaint();
+        }
+
+        int ActiveIndex() const { return activeIndex_; }
+
+        D2D1::Matrix3x2F GetChildRenderTransform(ZufyUI::UIElement* child) const override
+        {
+            if (activeIndex_ < 0 || activeIndex_ >= static_cast<int>(panels_.size())
+                || panels_[static_cast<std::size_t>(activeIndex_)].get() != child)
+            {
+                return D2D1::Matrix3x2F::Identity();
+            }
+            const float t = slide_.Value();
+            if (t >= 0.999f)
+            {
+                return D2D1::Matrix3x2F::Identity();
+            }
+            // 新面板从右侧 10px 滑入；只影响绘制，不改变布局尺寸。
+            return D2D1::Matrix3x2F::Translation((1.0f - t) * 10.0f, 0.0f);
+        }
+
+        void UpdateAnimation(float deltaTime) override
+        {
+            // Layout 基类只推进子元素动画，这里同时推进宿主自身的滑入动画。
+            ZufyUI::UIElement::UpdateAnimation(deltaTime);
+            ZufyUI::ColumnBox::UpdateAnimation(deltaTime);
+        }
+
+        bool HasActiveAnimation() const override
+        {
+            return ZufyUI::UIElement::HasActiveAnimation()
+                || ZufyUI::ColumnBox::HasActiveAnimation();
+        }
+
+    private:
+        std::vector<std::shared_ptr<ZufyUI::UIElement>> panels_;
+        int activeIndex_ = -1;
+        ZufyUI::FloatAnimation slide_;
+    };
+
+    /** @brief 工具栏侧边栏显隐入口图标：右侧停靠面板轮廓；侧边栏可见时以强调色高亮。 */
+    class SidebarToggleIcon final : public ZufyUI::UIElement
+    {
+    public:
+        SidebarToggleIcon()
+        {
+            SetWidth(16.0f);
+            SetHeight(16.0f);
+        }
+
+        void SetActive(bool active)
+        {
+            if (active_ == active)
+            {
+                return;
+            }
+            active_ = active;
+            RequestRepaint();
+        }
+
+        ZufyUI::Size MeasureOverride(const ZufyUI::Size&) override
+        {
+            return ZufyUI::Size(GetWidth() > 0.0f ? GetWidth() : 16.0f,
+                GetHeight() > 0.0f ? GetHeight() : 16.0f);
+        }
+
+        void ArrangeOverride(const ZufyUI::Rect& finalRect) override
+        {
+            const float width = std::min(GetWidth() > 0.0f ? GetWidth() : 16.0f,
+                finalRect.width);
+            const float height = std::min(GetHeight() > 0.0f ? GetHeight() : 16.0f,
+                finalRect.height);
+            ZufyUI::UIElement::ArrangeOverride(ZufyUI::Rect(
+                finalRect.x + (finalRect.width - width) * 0.5f,
+                finalRect.y + (finalRect.height - height) * 0.5f,
+                width, height));
+        }
+
+        void Draw(ID2D1RenderTarget* rt) override
+        {
+            if (!visible_ || rt == nullptr)
+            {
+                return;
+            }
+            const ZufyUI::Rect rect = GetArrangedRect();
+            if (rect.width <= 0.0f || rect.height <= 0.0f)
+            {
+                return;
+            }
+            ZufyUI::Color color = active_
+                ? ZufyUI::ThemeManager::AppTheme().Get(ZufyUI::ThemeRole::Accent)
+                : ZufyUI::ThemeManager::AppTheme().Get(ZufyUI::ThemeRole::TextSecondary);
+            if (!IsEffectivelyEnabled())
+            {
+                color.a *= 0.4f;
+            }
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
+            if (FAILED(rt->CreateSolidColorBrush(color.ToD2D(), brush.GetAddressOf())) || !brush)
+            {
+                return;
+            }
+            const float left = rect.x + 2.0f;
+            const float top = rect.y + 2.5f;
+            const float right = rect.x + rect.width - 2.0f;
+            const float bottom = rect.y + rect.height - 2.5f;
+            // 外框：圆角矩形。
+            rt->DrawRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(left, top, right, bottom), 2.2f, 2.2f),
+                brush.Get(), 1.2f);
+            // 右侧面板分隔线与列表短横线。
+            const float splitX = right - 4.6f;
+            rt->DrawLine(D2D1::Point2F(splitX, top + 0.9f),
+                D2D1::Point2F(splitX, bottom - 0.9f), brush.Get(), 1.2f);
+            const float lineLeft = splitX + 1.4f;
+            const float lineRight = right - 1.4f;
+            rt->DrawLine(D2D1::Point2F(lineLeft, top + 4.4f),
+                D2D1::Point2F(lineRight, top + 4.4f), brush.Get(), 1.0f);
+            rt->DrawLine(D2D1::Point2F(lineLeft, top + 7.2f),
+                D2D1::Point2F(lineRight, top + 7.2f), brush.Get(), 1.0f);
+        }
+
+    private:
+        bool active_ = false;
+    };
+
+    /**
+     * @brief VS Code 大纲风格符号行：缩进 + 折叠箭头 + 类型图标 + 单行名称，整行悬浮底色。
+     * @details 缩进 10px/层；函数 / 方法 / 类使用不同图标与颜色；悬浮底色采用 20% 文字色混合
+     *          （明显区别于过淡的 10% 旧配色），按下加深，当前符号使用强调色底纹。
+     */
+    class SymbolRowElement final : public ZufyUI::UIElement
+    {
+    public:
+        ZufyUI::ZSignal<> Activated;
+        ZufyUI::ZSignal<> Toggled;
+
+        SymbolRowElement(int entryIndex, FunctionKind kind, int depth, bool hasChildren,
+            bool expanded, const std::wstring& name)
+            : entryIndex_(entryIndex), kind_(kind), depth_(depth), hasChildren_(hasChildren),
+              expanded_(expanded), name_(name)
+        {
+            SetHeight(kRowHeight);
+            SetFillWidth(true);
+            Animations().Add(&hover_);
+            Animations().Add(&press_);
+            Animations().Add(&currentAnim_);
+            Animations().Add(&chevron_);
+            hover_.Snap(0.0f);
+            press_.Snap(0.0f);
+            currentAnim_.Snap(0.0f);
+            chevron_.Snap(expanded ? 1.0f : 0.0f);
+        }
+
+        int EntryIndex() const { return entryIndex_; }
+
+        void SetCurrent(bool current)
+        {
+            if (current_ == current)
+            {
+                return;
+            }
+            current_ = current;
+            currentAnim_.To(current ? 1.0f : 0.0f, 0.12f, ZufyUI::Easing::EaseOut);
+            RequestRepaint();
+        }
+
+        ZufyUI::AccessibleRole DefaultAccessibleRole() const override
+        {
+            return ZufyUI::AccessibleRole::TreeItem;
+        }
+        std::wstring DefaultAccessibleName() const override { return name_; }
+        std::wstring_view GetStyleControlType() const override { return L"TreeItem"; }
+        void AccessibilityInvoke() override { Activated(); }
+
+        ZufyUI::Size MeasureOverride(const ZufyUI::Size& availableSize) override
+        {
+            float width = GetWidth();
+            if (GetFillWidth() && availableSize.width != FLT_MAX && availableSize.width > 0.0f)
+            {
+                width = availableSize.width;
+            }
+            if (width <= 0.0f)
+            {
+                width = (availableSize.width > 0.0f && availableSize.width != FLT_MAX)
+                    ? availableSize.width : 120.0f;
+            }
+            return ZufyUI::Size(width, kRowHeight);
+        }
+
+        /** @brief 自绘动画行不走离屏缓存，保证悬浮底色与图标即时刷新。 */
+        bool UseCache() const override { return false; }
+
+        void ReleaseDeviceResources() override
+        {
+            brush_.Reset();
+            ZufyUI::UIElement::ReleaseDeviceResources();
+        }
+
+        void OnMouseEnter() override
+        {
+            if (!IsEffectivelyEnabled())
+            {
+                return;
+            }
+            hovered_ = true;
+            hoverPending_ = true;
+            hoverDelayElapsed_ = 0.0f;
+            RequestRepaint();
+        }
+
+        void OnMouseLeave() override
+        {
+            hovered_ = false;
+            hoverPending_ = false;
+            pressed_ = false;
+            chevronPressed_ = false;
+            hover_.To(0.0f, kReleaseDuration, ZufyUI::Easing::EaseOut);
+            press_.To(0.0f, kReleaseDuration, ZufyUI::Easing::EaseOut);
+            RequestRepaint();
+        }
+
+        void OnMouseDown(float x, float) override
+        {
+            if (!IsEffectivelyEnabled())
+            {
+                return;
+            }
+            pressed_ = true;
+            chevronPressed_ = hasChildren_ && IsChevronHit(x);
+            hoverPending_ = false;
+            hover_.To(1.0f, kHoverDuration, ZufyUI::Easing::EaseOut);
+            press_.To(1.0f, kPressDuration, ZufyUI::Easing::EaseOut);
+            RequestRepaint();
+        }
+
+        void OnMouseUp(float x, float y) override
+        {
+            const bool wasPressed = pressed_;
+            const bool onChevron = chevronPressed_;
+            pressed_ = false;
+            chevronPressed_ = false;
+            press_.To(0.0f, kReleaseDuration, ZufyUI::Easing::EaseOut);
+            const bool inside = GetArrangedRect().Contains(x, y);
+            if (inside)
+            {
+                hovered_ = true;
+            }
+            if (wasPressed && inside)
+            {
+                auto life = lifetime_;
+                if (onChevron)
+                {
+                    Toggled();
+                }
+                else
+                {
+                    Activated();
+                }
+                if (!life->alive.load(std::memory_order_acquire))
+                {
+                    return;   // 回调重建列表后本元素已销毁
+                }
+            }
+            RequestRepaint();
+        }
+
+        void OnPointerCancel() override
+        {
+            pressed_ = false;
+            chevronPressed_ = false;
+            hoverPending_ = false;
+            hover_.To(0.0f, kReleaseDuration, ZufyUI::Easing::EaseOut);
+            press_.To(0.0f, kReleaseDuration, ZufyUI::Easing::EaseOut);
+            RequestRepaint();
+        }
+
+        void UpdateAnimation(float deltaTime) override
+        {
+            if (hoverPending_)
+            {
+                if (!visible_ || !IsEffectivelyEnabled())
+                {
+                    hoverPending_ = false;
+                }
+                else
+                {
+                    hoverDelayElapsed_ += deltaTime;
+                    if (hoverDelayElapsed_ >= kHoverDelay)
+                    {
+                        hoverPending_ = false;
+                        hover_.To(1.0f, kHoverDuration, ZufyUI::Easing::EaseOut);
+                    }
+                }
+            }
+            ZufyUI::UIElement::UpdateAnimation(deltaTime);
+        }
+
+        bool HasActiveAnimation() const override
+        {
+            return hoverPending_ || ZufyUI::UIElement::HasActiveAnimation();
+        }
+
+        void Draw(ID2D1RenderTarget* rt) override
+        {
+            if (!visible_ || rt == nullptr)
+            {
+                return;
+            }
+            const ZufyUI::Rect rect = GetArrangedRect();
+            if (rect.width <= 0.0f || rect.height <= 0.0f)
+            {
+                return;
+            }
+
+            const float hover = std::clamp(hover_.Value(), 0.0f, 1.0f);
+            const float press = std::clamp(press_.Value(), 0.0f, 1.0f);
+            const float current = std::clamp(currentAnim_.Value(), 0.0f, 1.0f);
+            const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
+            const ZufyUI::Color surface = theme.Get(ZufyUI::ThemeRole::Surface);
+            const ZufyUI::Color text = theme.Get(ZufyUI::ThemeRole::Text);
+            const ZufyUI::Color secondary = theme.Get(ZufyUI::ThemeRole::TextSecondary);
+            const ZufyUI::Color accent = theme.Get(ZufyUI::ThemeRole::Accent);
+
+            auto mix = [](const ZufyUI::Color& a, const ZufyUI::Color& b, float t)
+            {
+                return ZufyUI::Color::Lerp(a, b, t);
+            };
+            const ZufyUI::Color transparent(0.0f, 0.0f, 0.0f, 0.0f);
+            // 当前符号：强调色底纹；悬浮：20% 文字色混合（清晰可见）；按下：32% 更深。
+            const ZufyUI::Color baseFill = mix(transparent, mix(surface, accent, 0.16f), current);
+            const ZufyUI::Color hoverFill = mix(mix(surface, text, 0.20f),
+                mix(surface, accent, 0.30f), current);
+            const ZufyUI::Color pressFill = mix(mix(surface, text, 0.32f),
+                mix(surface, accent, 0.38f), current);
+            ZufyUI::Color fill = mix(baseFill, hoverFill, hover);
+            fill = mix(fill, pressFill, press);
+            if (fill.a > 0.002f)
+            {
+                SetBrushColor(rt, fill);
+                if (brush_)
+                {
+                    const D2D1_ROUNDED_RECT box = D2D1::RoundedRect(
+                        D2D1::RectF(rect.x + 1.0f, rect.y + 1.0f, rect.x + rect.width - 1.0f,
+                            rect.y + rect.height - 1.0f),
+                        4.0f, 4.0f);
+                    rt->FillRoundedRectangle(box, brush_.Get());
+                }
+            }
+
+            const float cy = rect.y + rect.height * 0.5f;
+            float contentX = rect.x + kLeftPad + static_cast<float>(depth_) * kIndentPerDepth;
+
+            // 折叠箭头（所有行保留相同宽度，保证图标列对齐）。
+            if (hasChildren_)
+            {
+                const float chevronCenterX = contentX + kChevronSlot * 0.5f;
+                const float angle = 90.0f * std::clamp(chevron_.Value(), 0.0f, 1.0f);
+                D2D1::Matrix3x2F oldTransform;
+                rt->GetTransform(&oldTransform);
+                rt->SetTransform(oldTransform * D2D1::Matrix3x2F::Rotation(angle,
+                    D2D1::Point2F(chevronCenterX, cy)));
+                SetBrushColor(rt, mix(secondary, text, hover));
+                if (brush_)
+                {
+                    const float half = 3.0f;
+                    const D2D1_POINT_2F top = D2D1::Point2F(chevronCenterX - 1.4f, cy - half);
+                    const D2D1_POINT_2F tip = D2D1::Point2F(chevronCenterX + 1.6f, cy);
+                    const D2D1_POINT_2F bottom = D2D1::Point2F(chevronCenterX - 1.4f, cy + half);
+                    rt->DrawLine(top, tip, brush_.Get(), 1.3f);
+                    rt->DrawLine(tip, bottom, brush_.Get(), 1.3f);
+                }
+                rt->SetTransform(oldTransform);
+            }
+            contentX += kChevronSlot;
+
+            // 类型图标（VS Code Codicon 风格配色：类橙色、函数/方法紫色）。
+            const ZufyUI::Color iconColor = kind_ == FunctionKind::CLASS
+                ? (theme.isDark ? ZufyUI::Color::FromArgb(255, 0xEE, 0x9D, 0x28)
+                                : ZufyUI::Color::FromArgb(255, 0xB2, 0x6A, 0x00))
+                : (theme.isDark ? ZufyUI::Color::FromArgb(255, 0xB1, 0x80, 0xD7)
+                                : ZufyUI::Color::FromArgb(255, 0x7A, 0x3E, 0x9D));
+            DrawIcon(rt, contentX + kIconSize * 0.5f, cy, iconColor);
+            contentX += kIconSize + 6.0f;
+
+            // 名称（单行省略，不改变层级与排版）。
+            const ZufyUI::Rect textRect(contentX, rect.y,
+                std::max(0.0f, rect.x + rect.width - 4.0f - contentX), rect.height);
+            DrawNameText(rt, textRect, text);
+        }
+
+    private:
+        bool IsChevronHit(float x) const
+        {
+            const ZufyUI::Rect rect = GetArrangedRect();
+            const float left = rect.x + kLeftPad + static_cast<float>(depth_) * kIndentPerDepth;
+            return x >= left && x <= left + kChevronSlot;
+        }
+
+        void SetBrushColor(ID2D1RenderTarget* rt, const ZufyUI::Color& color)
+        {
+            if (!brush_)
+            {
+                rt->CreateSolidColorBrush(color.ToD2D(), brush_.GetAddressOf());
+            }
+            else
+            {
+                brush_->SetColor(color.ToD2D());
+            }
+        }
+
+        void DrawGlyph(ID2D1RenderTarget* rt, const std::wstring& text, float centerX,
+            float centerY, float fontSize, const ZufyUI::Color& color)
+        {
+            ZufyUI::FontSpec spec;
+            spec.familyName = fonts::family(fonts::Role::UI);
+            spec.size = fontSize;
+            ZufyUI::FontManager& manager = ZufyUI::FontManager::Instance();
+            IDWriteTextFormat* format = manager.GetFormat(spec);
+            IDWriteFactory* factory = manager.GetFactory();
+            if (format == nullptr || factory == nullptr)
+            {
+                return;
+            }
+            Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+            if (FAILED(factory->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()),
+                format, 40.0f, 40.0f, layout.GetAddressOf())) || !layout)
+            {
+                return;
+            }
+            DWRITE_TEXT_METRICS metrics{};
+            layout->GetMetrics(&metrics);
+            const float x = centerX - metrics.width * 0.5f;
+            const float y = centerY - metrics.top - metrics.height * 0.5f;
+            SetBrushColor(rt, color);
+            if (brush_)
+            {
+                rt->DrawTextLayout(D2D1::Point2F(ZufyUI::Snap(x), ZufyUI::Snap(y)),
+                    layout.Get(), brush_.Get());
+            }
+        }
+
+        void DrawIcon(ID2D1RenderTarget* rt, float cx, float cy, const ZufyUI::Color& color)
+        {
+            if (kind_ == FunctionKind::CLASS)
+            {
+                // 类：圆角方框 + 顶部标题分隔线（类似类 / 结构体容器）。
+                SetBrushColor(rt, color);
+                if (!brush_)
+                {
+                    return;
+                }
+                const float left = cx - 6.0f;
+                const float right = cx + 6.0f;
+                const float top = cy - 6.0f;
+                const float bottom = cy + 6.0f;
+                rt->DrawRoundedRectangle(
+                    D2D1::RoundedRect(D2D1::RectF(left, top, right, bottom), 2.4f, 2.4f),
+                    brush_.Get(), 1.2f);
+                rt->DrawLine(D2D1::Point2F(left + 0.8f, top + 4.2f),
+                    D2D1::Point2F(right - 0.8f, top + 4.2f), brush_.Get(), 1.1f);
+                return;
+            }
+            if (kind_ == FunctionKind::METHOD)
+            {
+                // 方法：圆角方框 + 内部函数符号。
+                SetBrushColor(rt, color);
+                if (brush_)
+                {
+                    rt->DrawRoundedRectangle(
+                        D2D1::RoundedRect(D2D1::RectF(cx - 5.5f, cy - 5.5f, cx + 5.5f, cy + 5.5f),
+                            2.2f, 2.2f),
+                        brush_.Get(), 1.1f);
+                }
+                DrawGlyph(rt, L"\u0192", cx, cy, 8.0f, color);
+                return;
+            }
+            // 函数：ƒ 符号（与 VS Code symbol-function 一致的视觉语义）。
+            DrawGlyph(rt, L"\u0192", cx, cy, 12.5f, color);
+        }
+
+        void DrawNameText(ID2D1RenderTarget* rt, const ZufyUI::Rect& rect,
+            const ZufyUI::Color& color)
+        {
+            if (rect.width <= 2.0f)
+            {
+                return;
+            }
+            ZufyUI::FontSpec spec;
+            spec.familyName = fonts::family(fonts::Role::UI);
+            spec.size = 12.0f;
+            ZufyUI::FontManager& manager = ZufyUI::FontManager::Instance();
+            IDWriteTextFormat* format = manager.GetFormat(spec);
+            IDWriteFactory* factory = manager.GetFactory();
+            if (format == nullptr || factory == nullptr)
+            {
+                return;
+            }
+            Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+            if (FAILED(factory->CreateTextLayout(name_.c_str(),
+                static_cast<UINT32>(name_.size()), format, rect.width, rect.height,
+                layout.GetAddressOf())) || !layout)
+            {
+                return;
+            }
+            layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            DWRITE_TRIMMING trimming{ DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0 };
+            Microsoft::WRL::ComPtr<IDWriteInlineObject> ellipsis;
+            if (SUCCEEDED(factory->CreateEllipsisTrimmingSign(layout.Get(),
+                ellipsis.GetAddressOf())) && ellipsis)
+            {
+                layout->SetTrimming(&trimming, ellipsis.Get());
+            }
+            DWRITE_TEXT_METRICS metrics{};
+            layout->GetMetrics(&metrics);
+            const float y = rect.y + (rect.height - metrics.height) * 0.5f - metrics.top;
+            SetBrushColor(rt, color);
+            if (brush_)
+            {
+                rt->DrawTextLayout(D2D1::Point2F(ZufyUI::Snap(rect.x), ZufyUI::Snap(y)),
+                    layout.Get(), brush_.Get());
+            }
+        }
+
+        static constexpr float kRowHeight = 22.0f;
+        static constexpr float kIndentPerDepth = 10.0f;
+        static constexpr float kLeftPad = 6.0f;
+        static constexpr float kChevronSlot = 14.0f;
+        static constexpr float kIconSize = 14.0f;
+        static constexpr float kHoverDelay = 0.04f;
+        static constexpr float kHoverDuration = 0.12f;
+        static constexpr float kPressDuration = 0.06f;
+        static constexpr float kReleaseDuration = 0.10f;
+
+        int entryIndex_ = -1;
+        FunctionKind kind_ = FunctionKind::FUNCTION;
+        int depth_ = 0;
+        bool hasChildren_ = false;
+        bool expanded_ = false;
+        std::wstring name_;
+        bool current_ = false;
+        bool hovered_ = false;
+        bool hoverPending_ = false;
+        float hoverDelayElapsed_ = 0.0f;
+        bool pressed_ = false;
+        bool chevronPressed_ = false;
+        ZufyUI::FloatAnimation hover_;
+        ZufyUI::FloatAnimation press_;
+        ZufyUI::FloatAnimation currentAnim_;
+        ZufyUI::FloatAnimation chevron_;
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;
+    };
+
     namespace
     {
         const wchar_t* kAppTitle = L"EasyPad";
@@ -647,6 +1576,20 @@ namespace easypad
             palette.code = bgr(config.syntax.code);
             palette.marker = bgr(config.syntax.marker);
             palette.whitespace = bgr(config.syntax.whitespace);
+            palette.gutterActive = bgr(config.gutterActive);
+            palette.indentGuide = bgr(config.indentGuide);
+            palette.ruler = bgr(config.ruler);
+            palette.codeBorder = bgr(config.codeBorder);
+            palette.scrollbar = bgr(config.scrollbar);
+            palette.function = bgr(config.syntax.function);
+            palette.variable = bgr(config.syntax.variable);
+            palette.macro = bgr(config.syntax.macro);
+            palette.builtin = bgr(config.syntax.builtin);
+            palette.constant = bgr(config.syntax.constant);
+            palette.punctuation = bgr(config.syntax.punctuation);
+            palette.warning = bgr(config.warning);
+            palette.success = bgr(config.success);
+            palette.info = bgr(config.info);
             return palette;
         }
 
@@ -1910,7 +2853,7 @@ namespace easypad
                 return false;
             }
             if (message == WM_SIZE && ((previewCard_ && previewCard_->IsVisible())
-                || (outlineSidebar_ && outlineSidebarVisible_)))
+                || (outlineSidebar_ && sidebarState_.IsVisible())))
             {
                 // 预览折行、分屏比例与两侧留白都依赖实际宽度：窗口缩放后按新布局重新计算，
                 // 再在下一轮按最终宽度重建预览。
@@ -1969,7 +2912,12 @@ namespace easypad
             }
             if (vk == 'S')
             {
-                SaveActiveDocument(false);
+                SaveActiveDocument(shift);
+                return true;
+            }
+            if (vk == 'B' && shift)
+            {
+                ToggleSidebar();
                 return true;
             }
             if (vk == 'A')
@@ -2051,7 +2999,11 @@ namespace easypad
 
         EditorHost::Callbacks callbacks;
         callbacks.onTextModified = [this]() { OnTextModified(); };
-        callbacks.onSelectionChanged = [this]() { UpdateCursorStatus(); };
+        callbacks.onSelectionChanged = [this]()
+        {
+            UpdateCursorStatus();
+            UpdateSidebarHighlight();
+        };
         callbacks.onContentTimer = [this]() { OnContentTimer(); };
         callbacks.onValidationTimer = [this]() { OnValidationTimer(); };
         callbacks.onScroll = [this]() { UpdateEditorScrollBar(); };
@@ -2067,7 +3019,7 @@ namespace easypad
             ShowMessage(L"启动失败", L"Scintilla 编辑控件创建失败。", ZufyUI::MessageBox::Icon::Error);
             return false;
         }
-        editor_->SetWrap(wrap_);
+        editor_->SetWrapMode(static_cast<syntax::WrapMode>(themeSystem_.WrapMode()));
         editor_->ApplyPalette(BuildEditorPalette(startupTheme));
         editor_->SetWhitespaceVisible(showWhitespace_);
 
@@ -2312,12 +3264,12 @@ namespace easypad
         auto viewMenu = std::make_shared<ZufyUI::Menu>();
         outlineSidebarMenuItem_ = std::make_shared<ZufyUI::MenuItem>();
         outlineSidebarMenuItem_->type = ZufyUI::MenuItem::Type::Normal;
-        outlineSidebarMenuItem_->text = L"显示大纲侧边栏";
+        outlineSidebarMenuItem_->text = L"显示侧边栏        Ctrl+Shift+B";
         outlineSidebarMenuItem_->checkable = true;
-        outlineSidebarMenuItem_->checked = outlineSidebarVisible_;
+        outlineSidebarMenuItem_->checked = sidebarState_.IsVisible();
         window_.Connect(outlineSidebarMenuItem_->Clicked, [this]()
         {
-            SetOutlineSidebarVisible(outlineSidebarMenuItem_ && outlineSidebarMenuItem_->checked);
+            SetSidebarVisible(outlineSidebarMenuItem_ && outlineSidebarMenuItem_->checked);
         });
         viewMenu->items.push_back(outlineSidebarMenuItem_);
         // 菜单打开时以实际状态为准：关闭按钮隐藏后选项仍保持同步。
@@ -2325,18 +3277,18 @@ namespace easypad
         {
             if (outlineSidebarMenuItem_)
             {
-                outlineSidebarMenuItem_->checked = outlineSidebarVisible_;
+                outlineSidebarMenuItem_->checked = sidebarState_.IsVisible();
             }
         };
         viewMenu->AddSeparator();
         viewMenu->AddCheckItemCb(L"自动换行          Alt+Z", wrap_, [this](bool on)
         {
             wrap_ = on;
+            themeSystem_.SetWrapMode(on ? 1 : 0, true);
             if (editor_)
             {
-                editor_->SetWrap(wrap_);
+                editor_->SetWrapMode(static_cast<syntax::WrapMode>(themeSystem_.WrapMode()));
             }
-            themeSystem_.SetWordWrap(wrap_, true);
         });
         viewMenu->AddCheckItemCb(L"显示空格与 Tab 标记", showWhitespace_, [this](bool on)
         {
@@ -2347,7 +3299,7 @@ namespace easypad
 
         auto settingsMenu = std::make_shared<ZufyUI::Menu>();
         settingsMenu->AddItem(L"主题预览中心…", [this]() { OpenThemeCenter(); });
-        settingsMenu->AddItem(L"代码高亮设置…", [this]() { OpenCodeHighlightSettings(); });
+        settingsMenu->AddItem(L"代码展示设置…", [this]() { OpenCodeHighlightSettings(); });
         menuBar_->AddMenu(L"设置(S)", settingsMenu);
 
         auto helpMenu = std::make_shared<ZufyUI::Menu>();
@@ -2525,6 +3477,12 @@ namespace easypad
         stretch->SetHorizontalStretchWeight(1.0f);
         toolbar_->AddChild(stretch);
 
+        // 主视图侧边栏显隐入口：右侧停靠面板图标，侧边栏可见时图标高亮强调色。
+        sidebarToggleButton_ = makeIconButton(ZufyUI::Icon::None, L"切换侧边栏",
+            L"显示/隐藏侧边栏（Ctrl+Shift+B）", [this]() { ToggleSidebar(); });
+        sidebarToggleIcon_ = std::make_shared<SidebarToggleIcon>();
+        sidebarToggleButton_->SetContent(sidebarToggleIcon_);
+
         settingsButton_ = makeIconButton(ZufyUI::Icon::Settings, L"设置",
             L"打开主题预览中心", [this]() { OpenThemeCenter(); });
 
@@ -2626,8 +3584,13 @@ namespace easypad
 
         previewEdit_ = std::make_shared<PreviewTextEdit>();
         previewEdit_->SetBaseFont(MakeFont(14.5f));
-        previewEdit_->SetWrapMode(ZufyUI::TextEdit::WrapMode::WidgetWidth);
-        previewEdit_->SetShowLineNumbers(false);
+        // 预览正文由 BuildPreview 按可用宽度折行；控件本身保持 NoWrap，
+        // 这样代码块的原始换行和长行不会被截断，并可使用横向滚动条查看。
+        previewEdit_->SetWrapMode(ZufyUI::TextEdit::WrapMode::NoWrap);
+        previewEdit_->SetShowLineNumbers(true);
+        previewEdit_->SetTabSize(4);
+        previewEdit_->SetInsertSpaces(true);
+        previewEdit_->SetShowNewlines(false);
         previewEdit_->SetShowCurrentLine(false);
         previewEdit_->SetBackgroundColor(theme.Get(ZufyUI::ThemeRole::Surface));
         previewEdit_->SetTextColor(theme.Get(ZufyUI::ThemeRole::Text));
@@ -2718,23 +3681,49 @@ namespace easypad
         sidebar->SetBackgroundColor(theme.Get(ZufyUI::ThemeRole::Surface));
         sidebar->SetBorderColor(theme.Get(ZufyUI::ThemeRole::Border));
         sidebar->onWidthChanged = [this]() { ApplySplitRatio(); };
-        sidebar->onFrame = [this]() { UpdateOutlineHighlight(); };
+        sidebar->onFrame = [this]() { UpdateSidebarHighlight(); };
 
-        outlineTitle_ = std::make_shared<ZufyUI::Label>(L"大纲");
-        outlineTitle_->SetFont(MakeFont(12.0f, true));
-        outlineTitle_->SetTextColor(theme.Get(ZufyUI::ThemeRole::TextSecondary));
-        outlineTitle_->SetHeight(24.0f);
-        outlineTitle_->SetFillWidth(true);
-        outlineTitle_->SetHorizontalStretchWeight(1.0f);
+        // 侧边栏功能按钮组：大纲 / 函数列表（复用同一展示区域，默认隐藏）。
+        sidebarTabOutline_ = std::make_shared<OutlineToggleButton>(
+            0.0f, 24.0f, true, L"大纲", 11.5f);
+        sidebarTabOutline_->SetFillWidth(true);
+        sidebarTabOutline_->SetHorizontalStretchWeight(1.0f);
+        sidebarTabOutline_->Connect(sidebarTabOutline_->Clicked, [this]()
+        {
+            SetSidebarPanel(SidebarPanel::OUTLINE);
+        });
+        sidebarTabFunctions_ = std::make_shared<OutlineToggleButton>(
+            0.0f, 24.0f, false, L"函数列表", 11.5f);
+        sidebarTabFunctions_->SetFillWidth(true);
+        sidebarTabFunctions_->SetHorizontalStretchWeight(1.0f);
+        sidebarTabFunctions_->Connect(sidebarTabFunctions_->Clicked, [this]()
+        {
+            SetSidebarPanel(SidebarPanel::FUNCTIONS);
+        });
 
-        outlineCollapseAllButton_ = std::make_shared<ZufyUI::Button>(L"收起");
-        outlineCollapseAllButton_->SetAutoSizeToText(false);
-        outlineCollapseAllButton_->SetWidth(44.0f);
-        outlineCollapseAllButton_->SetHeight(22.0f);
-        outlineCollapseAllButton_->SetCornerRadius(6.0f);
-        outlineCollapseAllButton_->SetPadding(0.0f);
-        outlineCollapseAllButton_->SetFont(MakeFont(11.0f, false, false, fonts::Role::UI));
-        ApplyHoverTiming(outlineCollapseAllButton_);
+        outlineCloseButton_ = std::make_shared<ZufyUI::Button>(L"×");
+        outlineCloseButton_->SetAutoSizeToText(false);
+        outlineCloseButton_->SetWidth(24.0f);
+        outlineCloseButton_->SetHeight(22.0f);
+        outlineCloseButton_->SetCornerRadius(6.0f);
+        outlineCloseButton_->SetPadding(0.0f);
+        outlineCloseButton_->SetFont(MakeFont(14.0f, false, false, fonts::Role::UI));
+        ApplyHoverTiming(outlineCloseButton_);
+        outlineCloseButton_->Connect(outlineCloseButton_->Clicked, [this]()
+        {
+            SetSidebarVisible(false);
+        });
+
+        auto sidebarHeader = std::make_shared<ZufyUI::RowBox>();
+        sidebarHeader->SetSpacing(4.0f);
+        sidebarHeader->SetHeight(24.0f);
+        sidebarHeader->AddChild(sidebarTabOutline_);
+        sidebarHeader->AddChild(sidebarTabFunctions_);
+        sidebarHeader->AddChild(outlineCloseButton_);
+
+        // 展开/收起按钮：自绘悬浮反馈（强调色底纹、描边、轻微缩放），响应延迟 40ms。
+        outlineCollapseAllButton_ = std::make_shared<OutlineToggleButton>(
+            44.0f, 22.0f, false, L"收起", 11.0f);
         outlineCollapseAllButton_->Connect(outlineCollapseAllButton_->Clicked, [this]()
         {
             bool anyExpanded = false;
@@ -2750,31 +3739,39 @@ namespace easypad
             SetAllOutlineCollapsed(anyExpanded);
         });
 
-        outlineCloseButton_ = std::make_shared<ZufyUI::Button>(L"×");
-        outlineCloseButton_->SetAutoSizeToText(false);
-        outlineCloseButton_->SetWidth(24.0f);
-        outlineCloseButton_->SetHeight(22.0f);
-        outlineCloseButton_->SetCornerRadius(6.0f);
-        outlineCloseButton_->SetPadding(0.0f);
-        outlineCloseButton_->SetFont(MakeFont(14.0f, false, false, fonts::Role::UI));
-        ApplyHoverTiming(outlineCloseButton_);
-        outlineCloseButton_->Connect(outlineCloseButton_->Clicked, [this]()
-        {
-            SetOutlineSidebarVisible(false);
-        });
-
-        auto outlineHeader = std::make_shared<ZufyUI::RowBox>();
-        outlineHeader->SetSpacing(4.0f);
-        outlineHeader->SetHeight(24.0f);
-        outlineHeader->AddChild(outlineTitle_);
-        outlineHeader->AddChild(outlineCollapseAllButton_);
-        outlineHeader->AddChild(outlineCloseButton_);
+        auto outlineTools = std::make_shared<ZufyUI::RowBox>();
+        outlineTools->SetSpacing(4.0f);
+        outlineTools->SetHeight(22.0f);
+        auto toolsStretch = std::make_shared<ZufyUI::Label>(L"");
+        toolsStretch->SetHeight(1.0f);
+        toolsStretch->SetFillWidth(true);
+        toolsStretch->SetHorizontalStretchWeight(1.0f);
+        outlineTools->AddChild(toolsStretch);
+        outlineTools->AddChild(outlineCollapseAllButton_);
 
         outlineList_ = std::make_shared<ZufyUI::ColumnBox>();
         outlineList_->SetSpacing(2.0f);
 
+        outlinePanel_ = std::make_shared<ZufyUI::ColumnBox>();
+        outlinePanel_->SetSpacing(4.0f);
+        outlinePanel_->SetFillWidth(true);
+        outlinePanel_->AddChild(outlineTools);
+        outlinePanel_->AddChild(outlineList_);
+
+        functionList_ = std::make_shared<ZufyUI::ColumnBox>();
+        functionList_->SetSpacing(2.0f);
+        functionPanel_ = std::make_shared<ZufyUI::ColumnBox>();
+        functionPanel_->SetSpacing(4.0f);
+        functionPanel_->SetFillWidth(true);
+        functionPanel_->AddChild(functionList_);
+
+        // 大纲与函数列表共享同一滚动展示区域，由宿主切换可见面板并带滑入过渡。
+        sidebarPanelHost_ = std::make_shared<SidebarPanelHost>();
+        sidebarPanelHost_->AddPanel(outlinePanel_);
+        sidebarPanelHost_->AddPanel(functionPanel_);
+
         outlineScroll_ = std::make_shared<ZufyUI::ScrollViewer>();
-        outlineScroll_->SetContent(outlineList_);
+        outlineScroll_->SetContent(sidebarPanelHost_);
         outlineScroll_->SetVerticalScrollEnabled(true);
         outlineScroll_->SetHorizontalScrollEnabled(false);
         outlineScroll_->SetHorizontalScrollBarVisibility(
@@ -2783,19 +3780,24 @@ namespace easypad
         outlineScroll_->SetFillHeight(true);
         outlineScroll_->SetVerticalStretchWeight(1.0f);
 
-        auto outlineColumn = std::make_shared<ZufyUI::ColumnBox>();
-        outlineColumn->SetSpacing(6.0f);
-        outlineColumn->SetFillHeight(true);
-        outlineColumn->AddChild(outlineHeader);
-        outlineColumn->AddChild(outlineScroll_);
-        sidebar->SetContent(outlineColumn);
+        auto sidebarColumn = std::make_shared<ZufyUI::ColumnBox>();
+        sidebarColumn->SetSpacing(6.0f);
+        sidebarColumn->SetFillHeight(true);
+        sidebarColumn->AddChild(sidebarHeader);
+        sidebarColumn->AddChild(outlineScroll_);
+        sidebar->SetContent(sidebarColumn);
 
         workspaceRow_->AddChild(workspace_);
         workspaceRow_->AddChild(outlineSidebar_);
         root_->AddChild(workspaceRow_);
 
-        SetOutlineSidebarVisible(outlineSidebarVisible_, false);
-        StyleOutlineButtons();
+        UpdateSidebarTabs();
+        if (sidebarPanelHost_)
+        {
+            sidebarPanelHost_->SwitchTo(static_cast<int>(sidebarState_.ActivePanel()), false);
+        }
+        SetSidebarVisible(sidebarState_.IsVisible(), false);
+        StyleSidebarButtons();
         ApplyScrollBarPalette();
         ApplySplitRatio();
     }
@@ -2806,7 +3808,7 @@ namespace easypad
         {
             return;
         }
-        const bool sideVisible = outlineSidebar_ && outlineSidebarVisible_
+        const bool sideVisible = outlineSidebar_ && sidebarState_.IsVisible()
             && outlineSidebar_->IsVisible();
         if (!sideVisible)
         {
@@ -4902,8 +5904,8 @@ namespace easypad
         UpdateEditorScrollBar();
         // 窗口缩放后工作区显式宽需要跟着新行宽重算（侧边栏可见时尤其重要）。
         SyncOutlineWorkspaceWidth();
-        // 编辑模式下预览不刷新，但源码标题可能变化：随内容防抖同步大纲。
-        RefreshOutline();
+        // 编辑模式下预览不刷新，但源码标题 / 函数定义可能变化：随内容防抖同步侧边栏。
+        RefreshSidebar();
     }
 
     void App::OnValidationTimer()
@@ -5119,7 +6121,7 @@ namespace easypad
 
         // 模式/标签切换后旧进度不再可信，预览重建时会按编辑区重新对齐并刷新。
         ResetSplitScrollSync();
-        RefreshOutline();
+        RefreshSidebar();
         UpdateEditorScrollBar();
         UpdateViewModeToggle();
     }
@@ -5217,15 +6219,21 @@ namespace easypad
             return nullptr;
         }
         const ZufyUI::TextEdit::TableSelection selection = previewEdit_->GetTableSelection();
-        if (selection.Empty() || selection.tableId < 0
-            || selection.tableId >= static_cast<int>(previewTables_.size()))
-        {
-            return nullptr;
-        }
-        // 数量在二次确认里展示；菜单项保持短文本，避免窄菜单被省略号截断。
         auto menu = std::make_shared<ZufyUI::Menu>();
-        menu->AddItem(L"删除选中行/列", [this]() { OnPreviewTableDelete(); });
-        return menu;
+        bool hasItem = false;
+        if (previewEdit_->HasSelection())
+        {
+            menu->AddItem(L"复制选中代码", [this]() { previewEdit_->Copy(); });
+            hasItem = true;
+        }
+        if (!selection.Empty() && selection.tableId >= 0
+            && selection.tableId < static_cast<int>(previewTables_.size()))
+        {
+            // 数量在二次确认里展示；菜单项保持短文本，避免窄菜单被省略号截断。
+            menu->AddItem(L"删除选中行/列", [this]() { OnPreviewTableDelete(); });
+            hasItem = true;
+        }
+        return hasItem ? menu : nullptr;
     }
 
     void App::OnPreviewTableDelete()
@@ -5605,6 +6613,7 @@ namespace easypad
         }
         const syntax::SyntaxHighlightSettings& settings = themeSystem_.HighlightSettings();
         const std::string codeFont = fonts::resolveFamilyUtf8(settings.codeFont, fonts::Role::CODE);
+        wrap_ = settings.wrapMode != 0;
         editor_->SetCodeHighlightSettings(settings, codeFont);
         if (previewCard_ && previewCard_->IsVisible())
         {
@@ -5695,9 +6704,9 @@ namespace easypad
             outlineSidebar_->SetBackgroundColor(surface);
             outlineSidebar_->SetBorderColor(border);
         }
-        // 主题变化后同步大纲标题栏、展开箭头与条目的配色。
-        StyleOutlineButtons();
-        RefreshOutline();
+        // 主题变化后同步侧边栏标签按钮、大纲/函数行与显隐入口的配色。
+        StyleSidebarButtons();
+        RefreshSidebar();
         if (problemsCard_)
         {
             problemsCard_->SetBackgroundColor(surface);
@@ -6064,11 +7073,18 @@ namespace easypad
                 // 表格行不参与换行：每个单元格行必须严格占一个视觉行，网格才能对齐
                 lines.push_back(std::move(runs));
             }
+            else if (line.style == PreviewLineStyle::CODE)
+            {
+                // 代码行必须保持源文本的换行与空格结构；TextEdit 的 NoWrap
+                // 模式会为超宽代码行提供横向滚动。
+                lines.push_back(std::move(runs));
+            }
             else
             {
                 // 用控件排版后的真实宽度折行（左右各 5px 文本内边距），
                 // 函数入口已确保 arrangedWidth 有效，不再使用固定回退宽度。
-                const float availableWidth = arrangedWidth - 12.0f;
+                const float availableWidth = arrangedWidth
+                    - (previewEdit_->IsShowLineNumbers() ? 48.0f : 0.0f) - 12.0f;
                 std::vector<std::vector<ZufyUI::TextRun>> wrapped =
                     WrapPreviewRuns(runs, availableWidth);
                 for (std::vector<ZufyUI::TextRun>& wrappedLine : wrapped)
@@ -6176,7 +7192,7 @@ namespace easypad
         }
 
         const float previousOffset = previewEdit_->GetScrollOffsetY();
-        previewEdit_->SetWrapMode(ZufyUI::TextEdit::WrapMode::WidgetWidth);
+        previewEdit_->SetWrapMode(ZufyUI::TextEdit::WrapMode::NoWrap);
         previewEdit_->SetBaseFont(bodyFont);
         previewEdit_->SetBackgroundColor(theme.Get(ZufyUI::ThemeRole::Surface));
         previewEdit_->SetTextColor(textColor);
@@ -6401,7 +7417,7 @@ namespace easypad
         outlineEntries_ = std::move(outline);
         outlineDocumentIndex_ = activeIndex_;
         outlineCurrentIndex_ = -2;
-        RefreshOutline();
+        RefreshSidebar();
 
         previewNeedsRefresh_ = false;
     }
@@ -6475,7 +7491,7 @@ namespace easypad
         {
             RebuildOutlineFromSource();
         }
-        if (!outlineSidebarVisible_)
+        if (!sidebarState_.IsVisible())
         {
             return;
         }
@@ -6523,9 +7539,288 @@ namespace easypad
         }
         else
         {
-            StyleOutlineButtons();
+            StyleSidebarButtons();
         }
-        UpdateOutlineHighlight();
+        if (sidebarState_.ActivePanel() == SidebarPanel::OUTLINE)
+        {
+            UpdateOutlineHighlight();
+        }
+    }
+
+    void App::RefreshSidebar()
+    {
+        if (!outlineSidebar_ || !sidebarState_.IsVisible())
+        {
+            return;
+        }
+        RefreshOutline();
+        if (sidebarState_.ActivePanel() == SidebarPanel::FUNCTIONS)
+        {
+            RefreshFunctionList();
+        }
+    }
+
+    void App::RefreshFunctionList()
+    {
+        if (!functionList_ || !sidebarState_.IsVisible())
+        {
+            return;
+        }
+        const TextDocument* document = ActiveDocument();
+        const std::string text = document != nullptr ? document->text : std::string();
+        // 以长度 + FNV-1a 哈希判断源码是否变化；未变化时跳过重新扫描与重建。
+        std::uint64_t hash = 1469598103934665603ull;
+        for (const unsigned char ch : text)
+        {
+            hash ^= ch;
+            hash *= 1099511628211ull;
+        }
+        const bool sourceChanged = functionDocumentIndex_ != activeIndex_
+            || functionSourceLength_ != text.size() || functionSourceHash_ != hash
+            || !functionRowsValid_;
+        if (sourceChanged)
+        {
+            functionDocumentIndex_ = activeIndex_;
+            functionSourceLength_ = text.size();
+            functionSourceHash_ = hash;
+            functions_.clear();
+            if (document != nullptr)
+            {
+                functions_ = ExtractFunctions(text, document->language);
+            }
+            std::wstring signature;
+            for (const FunctionEntry& entry : functions_)
+            {
+                signature += text::utf8ToWide(entry.name);
+                signature += L'|';
+                signature += std::to_wstring(entry.line);
+                signature += L'\n';
+            }
+            if (signature != functionSignature_ || !functionRowsValid_)
+            {
+                functionSignature_ = std::move(signature);
+                RebuildFunctionRows();
+            }
+            else
+            {
+                StyleSidebarButtons();
+            }
+        }
+        UpdateFunctionHighlight();
+    }
+
+    void App::RebuildFunctionRows()
+    {
+        if (!functionList_)
+        {
+            return;
+        }
+        functionList_->ClearChildren();
+        functionRows_.clear();
+        functionRowEntries_.clear();
+
+        const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
+        if (functions_.empty())
+        {
+            auto empty = std::make_shared<ZufyUI::Label>(L"当前文档没有可识别的函数");
+            empty->SetFont(MakeFont(11.5f, false, false, fonts::Role::UI));
+            empty->SetTextColor(theme.Get(ZufyUI::ThemeRole::TextSecondary));
+            empty->SetHeight(48.0f);
+            empty->SetAlignment(ZufyUI::Label::HAlign::Left, ZufyUI::Label::VAlign::Center);
+            functionList_->AddChild(empty);
+            functionRowsValid_ = true;
+            return;
+        }
+
+        const std::size_t count = functions_.size();
+        std::vector<std::vector<int>> children(count);
+        std::vector<int> roots;
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            const int parent = functions_[i].parent;
+            if (parent >= 0 && parent < static_cast<int>(count))
+            {
+                children[static_cast<std::size_t>(parent)].push_back(static_cast<int>(i));
+            }
+            else
+            {
+                roots.push_back(static_cast<int>(i));
+            }
+        }
+
+        // 深度优先按层级顺序生成可见行；折叠的容器只显示自身，不展开子节点。
+        std::function<void(int)> addRow = [&](int index)
+        {
+            const FunctionEntry& entry = functions_[static_cast<std::size_t>(index)];
+            const bool hasChildren = !children[static_cast<std::size_t>(index)].empty();
+            const bool expanded = hasChildren && functionCollapsed_.count(index) == 0;
+
+            // 悬浮提示保留完整关键信息（名称 / 完整定义 / 参数 / 返回 / 行范围）。
+            std::wstring paramsText;
+            if (entry.structured)
+            {
+                if (entry.parameters.empty())
+                {
+                    paramsText = L"无";
+                }
+                else
+                {
+                    for (std::size_t k = 0; k < entry.parameters.size(); ++k)
+                    {
+                        if (k > 0)
+                        {
+                            paramsText += L"；";
+                        }
+                        const FunctionParameter& param = entry.parameters[k];
+                        paramsText += text::utf8ToWide(param.name);
+                        if (param.hasAnnotation)
+                        {
+                            paramsText += L": " + text::utf8ToWide(param.annotation);
+                        }
+                        if (param.hasDefault)
+                        {
+                            paramsText += L" = " + text::utf8ToWide(param.defaultValue);
+                        }
+                    }
+                }
+            }
+            const std::wstring returnText = entry.hasReturnType
+                ? text::utf8ToWide(entry.returnType) : std::wstring(L"未标注");
+            const std::wstring definitionText = text::utf8ToWide(entry.signature);
+            std::wstring tip = text::utf8ToWide(entry.name);
+            if (!definitionText.empty())
+            {
+                tip += L"\n" + definitionText;
+            }
+            if (entry.structured)
+            {
+                tip += L"\n参数：" + paramsText + L"\n返回：" + returnText;
+            }
+            tip += L"\n第 " + std::to_wstring(entry.line + 1) + L" 行";
+            if (entry.bodyEndLine > entry.line)
+            {
+                tip += L" - 第 " + std::to_wstring(entry.bodyEndLine + 1) + L" 行";
+            }
+
+            auto row = std::make_shared<SymbolRowElement>(index, entry.kind, entry.depth,
+                hasChildren, expanded, text::utf8ToWide(entry.name));
+            row->SetToolTip(tip);
+            row->Connect(row->Activated, [this, index]()
+            {
+                OnFunctionClicked(index);
+            });
+            row->Connect(row->Toggled, [this, index]()
+            {
+                ToggleFunctionCollapsed(index);
+            });
+            functionList_->AddChild(row);
+            functionRows_.push_back(row);
+            functionRowEntries_.push_back(index);
+            if (expanded)
+            {
+                for (const int child : children[static_cast<std::size_t>(index)])
+                {
+                    addRow(child);
+                }
+            }
+        };
+        for (const int root : roots)
+        {
+            addRow(root);
+        }
+        functionRowsValid_ = true;
+        StyleSidebarButtons();
+    }
+
+    void App::ToggleFunctionCollapsed(int entryIndex)
+    {
+        if (entryIndex < 0 || entryIndex >= static_cast<int>(functions_.size()))
+        {
+            return;
+        }
+        if (functions_[static_cast<std::size_t>(entryIndex)].childCount <= 0)
+        {
+            return;
+        }
+        if (functionCollapsed_.count(entryIndex) > 0)
+        {
+            functionCollapsed_.erase(entryIndex);
+        }
+        else
+        {
+            functionCollapsed_.insert(entryIndex);
+        }
+        RebuildFunctionRows();
+        UpdateFunctionHighlight();
+    }
+
+    void App::UpdateSidebarHighlight()
+    {
+        if (!sidebarState_.IsVisible())
+        {
+            return;
+        }
+        if (sidebarState_.ActivePanel() == SidebarPanel::FUNCTIONS)
+        {
+            UpdateFunctionHighlight();
+        }
+        else
+        {
+            UpdateOutlineHighlight();
+        }
+    }
+
+    void App::UpdateFunctionHighlight()
+    {
+        if (functions_.empty() || functionRows_.empty() || !editor_)
+        {
+            return;
+        }
+        const int cursorLine = editor_->GetCursorLine() - 1;   // 转为 0 基源码行号
+        int current = -1;
+        int bestDepth = -1;
+        for (std::size_t i = 0; i < functions_.size(); ++i)
+        {
+            const FunctionEntry& entry = functions_[i];
+            if (cursorLine >= entry.line && cursorLine <= entry.bodyEndLine
+                && entry.depth > bestDepth)
+            {
+                current = static_cast<int>(i);
+                bestDepth = entry.depth;
+            }
+        }
+        // 当前符号位于已折叠容器内时，高亮其最近的可见祖先。
+        const auto isVisibleRow = [this](int index)
+        {
+            return std::find(functionRowEntries_.begin(), functionRowEntries_.end(), index)
+                != functionRowEntries_.end();
+        };
+        if (current >= 0 && !isVisibleRow(current))
+        {
+            int parent = functions_[static_cast<std::size_t>(current)].parent;
+            while (parent >= 0 && !isVisibleRow(parent))
+            {
+                parent = functions_[static_cast<std::size_t>(parent)].parent;
+            }
+            current = parent;
+        }
+        if (current == functionCurrentIndex_)
+        {
+            return;
+        }
+        functionCurrentIndex_ = current;
+        StyleSidebarButtons();
+    }
+
+    void App::OnFunctionClicked(int index)
+    {
+        if (index < 0 || index >= static_cast<int>(functions_.size()) || !editor_)
+        {
+            return;
+        }
+        editor_->GoToLine(functions_[static_cast<std::size_t>(index)].line);
+        functionCurrentIndex_ = index;
+        StyleSidebarButtons();
     }
 
     void App::RebuildOutlineRows()
@@ -6606,19 +7901,12 @@ namespace easypad
             indent->SetHeight(1.0f);
             row->AddChild(indent);
 
-            std::shared_ptr<ZufyUI::Button> expander;
+            std::shared_ptr<OutlineToggleButton> expander;
             if (outlineChildCount_[i] > 0)
             {
-                expander = std::make_shared<ZufyUI::Button>(
-                    IsOutlineCollapsed(static_cast<int>(i)) ? L"▸" : L"▾");
-                expander->SetAutoSizeToText(false);
-                expander->SetWidth(16.0f);
-                expander->SetHeight(rowHeight);
-                expander->SetCornerRadius(4.0f);
-                expander->SetPadding(0.0f);
-                expander->SetFont(MakeFont(10.0f, false, false, fonts::Role::UI));
-                ApplyHoverTiming(expander);
                 const int index = static_cast<int>(i);
+                expander = std::make_shared<OutlineToggleButton>(16.0f, rowHeight,
+                    !IsOutlineCollapsed(index), L"", 10.0f);
                 expander->Connect(expander->Clicked, [this, index]()
                 {
                     ToggleOutlineExpanded(index);
@@ -6669,7 +7957,7 @@ namespace easypad
         outlineRowsValid_ = true;
         outlinePinnedIndex_ = -1;
         outlineCurrentIndex_ = -2;
-        StyleOutlineButtons();
+        StyleSidebarButtons();
     }
 
     void App::ToggleOutlineExpanded(int index)
@@ -6713,7 +8001,7 @@ namespace easypad
         UpdateOutlineHighlight();
     }
 
-    void App::StyleOutlineButtons()
+    void App::StyleSidebarButtons()
     {
         const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
         const ZufyUI::Color surface = theme.Get(ZufyUI::ThemeRole::Surface);
@@ -6732,17 +8020,25 @@ namespace easypad
         const ZufyUI::Color hover = mix(surface, text, 0.10f);
         const ZufyUI::Color pressed = mix(surface, text, 0.16f);
 
-        if (outlineTitle_)
+        // 功能按钮组（大纲 / 函数列表）与展开按钮：自绘控件直接读取当前主题色。
+        if (sidebarTabOutline_)
         {
-            outlineTitle_->SetTextColor(secondary);
+            sidebarTabOutline_->SetCurrent(sidebarState_.ActivePanel() == SidebarPanel::OUTLINE);
+            sidebarTabOutline_->RequestRepaint();
         }
-        for (const auto& headerButton : { outlineCollapseAllButton_, outlineCloseButton_ })
+        if (sidebarTabFunctions_)
         {
-            if (headerButton)
-            {
-                headerButton->SetColors(transparent, hover, pressed);
-                headerButton->SetTextColor(secondary);
-            }
+            sidebarTabFunctions_->SetCurrent(sidebarState_.ActivePanel() == SidebarPanel::FUNCTIONS);
+            sidebarTabFunctions_->RequestRepaint();
+        }
+        if (outlineCollapseAllButton_)
+        {
+            outlineCollapseAllButton_->RequestRepaint();
+        }
+        if (outlineCloseButton_)
+        {
+            outlineCloseButton_->SetColors(transparent, hover, pressed);
+            outlineCloseButton_->SetTextColor(secondary);
         }
 
         for (std::size_t row = 0; row < outlineButtons_.size(); ++row)
@@ -6760,10 +8056,23 @@ namespace easypad
 
             if (row < outlineExpanders_.size() && outlineExpanders_[row])
             {
-                outlineExpanders_[row]->SetColors(transparent, hover, pressed);
-                outlineExpanders_[row]->SetTextColor(current ? accent : secondary);
+                outlineExpanders_[row]->SetCurrent(current);
+                outlineExpanders_[row]->RequestRepaint();
             }
         }
+
+        for (std::size_t row = 0; row < functionRows_.size(); ++row)
+        {
+            if (!functionRows_[row])
+            {
+                continue;
+            }
+            const bool current = row < functionRowEntries_.size()
+                && functionRowEntries_[row] == functionCurrentIndex_;
+            functionRows_[row]->SetCurrent(current);
+            functionRows_[row]->RequestRepaint();
+        }
+        UpdateSidebarToggleVisual();
     }
 
     void App::UpdateOutlineHighlight()
@@ -6783,7 +8092,7 @@ namespace easypad
                 if (pinned != outlineCurrentIndex_)
                 {
                     outlineCurrentIndex_ = pinned;
-                    StyleOutlineButtons();
+                    StyleSidebarButtons();
                 }
                 return;
             }
@@ -6827,7 +8136,7 @@ namespace easypad
             return;
         }
         outlineCurrentIndex_ = current;
-        StyleOutlineButtons();
+        StyleSidebarButtons();
     }
 
     void App::OnOutlineHeadingClicked(int index)
@@ -6857,13 +8166,14 @@ namespace easypad
         UpdateOutlineHighlight();
     }
 
-    void App::SetOutlineSidebarVisible(bool visible, bool animate)
+    void App::SetSidebarVisible(bool visible, bool animate)
     {
-        outlineSidebarVisible_ = visible;
+        sidebarState_.SetVisible(visible);
         if (outlineSidebarMenuItem_)
         {
             outlineSidebarMenuItem_->checked = visible;
         }
+        UpdateSidebarToggleVisual();
         if (!outlineSidebar_)
         {
             return;
@@ -6871,7 +8181,12 @@ namespace easypad
         auto* sidebar = static_cast<OutlineSidebar*>(outlineSidebar_.get());
         if (visible)
         {
-            RefreshOutline();
+            UpdateSidebarTabs();
+            if (sidebarPanelHost_)
+            {
+                sidebarPanelHost_->SwitchTo(static_cast<int>(sidebarState_.ActivePanel()), false);
+            }
+            RefreshSidebar();
             const float target = OutlineSidebarTargetWidth();
             if (animate)
             {
@@ -6900,6 +8215,47 @@ namespace easypad
             sidebar->SetWidth(0.0f);
             sidebar->SetVisible(false);
             ApplySplitRatio();
+        }
+    }
+
+    void App::ToggleSidebar()
+    {
+        SetSidebarVisible(!sidebarState_.IsVisible());
+    }
+
+    void App::SetSidebarPanel(SidebarPanel panel, bool animate)
+    {
+        const bool changed = sidebarState_.SetPanel(panel);
+        UpdateSidebarTabs();
+        if (sidebarPanelHost_)
+        {
+            sidebarPanelHost_->SwitchTo(static_cast<int>(panel), animate && changed);
+        }
+        if (changed)
+        {
+            functionCurrentIndex_ = -1;
+            RefreshSidebar();
+            UpdateSidebarHighlight();
+        }
+    }
+
+    void App::UpdateSidebarTabs()
+    {
+        if (sidebarTabOutline_)
+        {
+            sidebarTabOutline_->SetCurrent(sidebarState_.ActivePanel() == SidebarPanel::OUTLINE);
+        }
+        if (sidebarTabFunctions_)
+        {
+            sidebarTabFunctions_->SetCurrent(sidebarState_.ActivePanel() == SidebarPanel::FUNCTIONS);
+        }
+    }
+
+    void App::UpdateSidebarToggleVisual()
+    {
+        if (sidebarToggleIcon_)
+        {
+            sidebarToggleIcon_->SetActive(sidebarState_.IsVisible());
         }
     }
 
@@ -6940,10 +8296,9 @@ namespace easypad
     void App::ApplyScrollBarPalette()
     {
         const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
-        const ZufyUI::Color secondary = theme.Get(ZufyUI::ThemeRole::TextSecondary);
+        const ThemeConfig resolved = themeSystem_.Resolved();
+        const ZufyUI::Color thumb = UiColor(resolved.scrollbar, theme.isDark ? 0.80f : 0.90f);
         const ZufyUI::Color accent = theme.Get(ZufyUI::ThemeRole::Accent);
-        const ZufyUI::Color thumb(secondary.r, secondary.g, secondary.b,
-            theme.isDark ? 0.55f : 0.50f);
         const ZufyUI::Color hover(accent.r, accent.g, accent.b, 0.85f);
         const ZufyUI::Color track(0.0f, 0.0f, 0.0f, 0.0f);
         if (editorScroll_)
@@ -6961,11 +8316,11 @@ namespace easypad
     void App::ToggleWrap()
     {
         wrap_ = !wrap_;
+        themeSystem_.SetWrapMode(wrap_ ? 1 : 0, true);
         if (editor_)
         {
-            editor_->SetWrap(wrap_);
+            editor_->SetWrapMode(static_cast<syntax::WrapMode>(themeSystem_.WrapMode()));
         }
-        themeSystem_.SetWordWrap(wrap_, true);
     }
 
     bool App::CanInsertMarkdownBlock() const
@@ -7405,6 +8760,11 @@ namespace easypad
             }
             return true;
         }
+        if (ctrl && shift && !alt && keyCode == 'B')
+        {
+            ToggleSidebar();
+            return true;
+        }
         if (ctrl && !alt && !shift && keyCode == 'I')
         {
             if (editor_)
@@ -7513,8 +8873,8 @@ namespace easypad
 
     void App::ShowDiffWindow()
     {
-        const EditorThemeId themeId = editor_ ? editor_->GetTheme() : EditorThemeId::LIGHT;
-        ShowDiffWindowDialog(window_, themeId);
+        // 文档对比窗口直接复用当前主题解析出的编辑器调色板，保证与主编辑器同一主题。
+        ShowDiffWindowDialog(window_, BuildEditorPalette(themeSystem_.Resolved()));
         PostMessageW(window_.GetHwnd(), kFocusEditorMessage, 0, 0);
     }
 

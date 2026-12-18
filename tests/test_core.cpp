@@ -13,7 +13,10 @@
 #include <vector>
 
 #include "BuiltinThemes.h"
+#include "OutlineToggleStyle.h"
+#include "SidebarState.h"
 #include "ThemeSystem.h"
+#include "core/FunctionListService.h"
 #include "ZufyUITableSelection.h"
 #include "core/DiffService.h"
 #include "core/InstanceIpc.h"
@@ -1856,12 +1859,13 @@ TEST_CASE("分屏滚动同步：进度换算、速度与边界", "[scrollsync]")
     REQUIRE(clampRatio(std::numeric_limits<float>::quiet_NaN()) == 0.0f);
 }
 
-TEST_CASE("主题：forest 为默认且切换可持久化", "[theme]")
+TEST_CASE("主题：midnight 为默认深色主题且切换可持久化", "[theme]")
 {
     using namespace easypad;
 
-    // 内置目录：forest 必须是首项，所有内置主题 JSON 均可解析且 ID 唯一。
+    // 内置目录：midnight 必须是首项，所有内置主题 JSON 均可解析且 ID 唯一。
     std::vector<std::string> ids;
+    ThemeConfig midnight;
     ThemeConfig forest;
     for (const std::string& json : BuiltinThemeJson())
     {
@@ -1871,14 +1875,42 @@ TEST_CASE("主题：forest 为默认且切换可持久化", "[theme]")
         REQUIRE(ParseThemeConfig(json, config, error));
         if (config.id == kDefaultThemeId)
         {
+            midnight = config;
+        }
+        if (config.id == "forest")
+        {
             forest = config;
         }
         ids.push_back(config.id);
     }
     REQUIRE(!ids.empty());
     CHECK(ids.front() == kDefaultThemeId);
+    CHECK(kDefaultThemeId == std::string("midnight"));
     const std::set<std::string> uniqueIds(ids.begin(), ids.end());
     CHECK(uniqueIds.size() == ids.size());
+
+    // midnight 作为默认深色主题：基础色与语法色与任务书配色一致。
+    CHECK(midnight.name == "Midnight");
+    CHECK(midnight.dark);
+    CHECK(midnight.background == 0x171D27u);
+    CHECK(midnight.surface == 0x202936u);
+    CHECK(midnight.text == 0xD6DEEBu);
+    CHECK(midnight.textSecondary == 0x8795A8u);
+    CHECK(midnight.border == 0x303A49u);
+    CHECK(midnight.selection == 0x344966u);
+    CHECK(midnight.gutterForeground == 0x68778Bu);
+    CHECK(midnight.currentLine == 0x222B38u);
+    CHECK(midnight.indentGuide == 0x344050u);
+    CHECK(midnight.editorBackground == 0x171D27u);
+    CHECK(midnight.editorText == 0xD6DEEBu);
+    CHECK(midnight.syntax.keyword == 0xC792EAu);
+    CHECK(midnight.syntax.function == 0x82AAFFu);
+    CHECK(midnight.syntax.string == 0xC3E88Du);
+    CHECK(midnight.syntax.number == 0xF78C6Cu);
+    CHECK(midnight.syntax.comment == 0x78869Bu);
+    CHECK(midnight.syntax.type == 0xFFCB6Bu);
+    CHECK(midnight.syntax.op == 0x89DDFFu);
+    CHECK(midnight.syntax.error == 0xF07178u);
 
     // forest 的关键配色与 Velora 参考一致，保证全局样式变量完整。
     CHECK(forest.name == "Forest");
@@ -1941,7 +1973,7 @@ TEST_CASE("主题：forest 为默认且切换可持久化", "[theme]")
     system.Load();
     CHECK(system.ActiveId() == kDefaultThemeId);
     CHECK(system.Active().id == kDefaultThemeId);
-    CHECK_FALSE(system.Active().dark);
+    CHECK(system.Active().dark);
     CHECK(system.IndexOf(kDefaultThemeId) == 0);
 
     REQUIRE(system.SetActiveId("dracula", true));
@@ -1954,7 +1986,7 @@ TEST_CASE("主题：forest 为默认且切换可持久化", "[theme]")
     ThemeSystem restored;
     restored.Load();
     CHECK(restored.ActiveId() == kDefaultThemeId);
-    CHECK(restored.Active().accent == 0x287A3Du);
+    CHECK(restored.Active().accent == 0x82AAFFu);
 
     std::filesystem::remove_all(tempRoot, ignored);
 }
@@ -2162,7 +2194,7 @@ TEST_CASE("设置持久化：代码高亮规则、配色与字体", "[settings][
     {
         ThemeSystem system;
         system.Load();
-        CHECK(system.HighlightSettings().codeFontSize == 12);
+        CHECK(system.HighlightSettings().codeFontSize == 14);
         system.SetHighlightSettings(settings, true);
         const ThemeConfig resolved = system.Resolved();
         CHECK(resolved.syntax.keyword == 0x112233u);
@@ -2239,4 +2271,797 @@ TEST_CASE("会话：代码语言可保存并恢复", "[session][syntax]")
     CHECK(loaded.activeIndex == 1);
 
     std::filesystem::remove_all(tempRoot, ignored);
+}
+
+TEST_CASE("主题：四种必需主题 Token 完整且可读", "[theme]")
+{
+    using namespace easypad;
+
+    std::set<std::string> builtinIds;
+    for (const std::string& json : BuiltinThemeJson())
+    {
+        ThemeConfig config;
+        std::string error;
+        INFO(error);
+        REQUIRE(ParseThemeConfig(json, config, error));
+        builtinIds.insert(config.id);
+
+        // 所有内置主题的代码语义 Token 与完整语法角色都必须有值。
+        INFO("theme=" << config.id);
+        CHECK(config.gutterActive != 0u);
+        CHECK(config.indentGuide != 0u);
+        CHECK(config.ruler != 0u);
+        CHECK(config.codeBorder != 0u);
+        CHECK(config.scrollbar != 0u);
+        CHECK(config.syntax.function != 0u);
+        CHECK(config.syntax.variable != 0u);
+        CHECK(config.syntax.macro != 0u);
+        CHECK(config.syntax.builtin != 0u);
+        CHECK(config.syntax.constant != 0u);
+        CHECK(config.syntax.punctuation != 0u);
+        CHECK(config.indentGuide != config.editorBackground);
+    }
+    CHECK(builtinIds.count("midnight") == 1);
+    CHECK(builtinIds.count("paper") == 1);
+    CHECK(builtinIds.count("violet") == 1);
+    CHECK(builtinIds.count("forest") == 1);
+
+    // 四种必需主题：语法色在编辑区背景上达到 WCAG AA，角色间可区分，状态色互不相同。
+    const char* required[] = { "midnight", "paper", "violet", "forest" };
+    for (const char* id : required)
+    {
+        ThemeConfig config;
+        bool found = false;
+        for (const std::string& json : BuiltinThemeJson())
+        {
+            ThemeConfig candidate;
+            std::string error;
+            if (ParseThemeConfig(json, candidate, error) && candidate.id == id)
+            {
+                config = candidate;
+                found = true;
+                break;
+            }
+        }
+        REQUIRE(found);
+        INFO("theme=" << id);
+        if (std::string(id) == "midnight" || std::string(id) == "violet")
+        {
+            CHECK(config.dark);
+        }
+        if (std::string(id) == "paper" || std::string(id) == "forest")
+        {
+            CHECK_FALSE(config.dark);
+        }
+        const std::pair<const char*, uint32_t> roles[] = {
+            { "comment", config.syntax.comment },
+            { "keyword", config.syntax.keyword },
+            { "type", config.syntax.type },
+            { "control", config.syntax.control },
+            { "property", config.syntax.property },
+            { "string", config.syntax.string },
+            { "number", config.syntax.number },
+            { "operator", config.syntax.op },
+            { "error", config.syntax.error },
+            { "function", config.syntax.function },
+            { "variable", config.syntax.variable },
+            { "macro", config.syntax.macro },
+            { "builtin", config.syntax.builtin },
+            { "constant", config.syntax.constant },
+            { "punctuation", config.syntax.punctuation },
+        };
+        for (const auto& role : roles)
+        {
+            INFO("role=" << role.first);
+            CHECK(ContrastRatio(role.second, config.editorBackground) >= 4.5);
+        }
+        CHECK(config.syntax.keyword != config.syntax.control);
+        CHECK(config.syntax.type != config.syntax.property);
+        CHECK(config.syntax.keyword != config.syntax.string);
+        CHECK(config.syntax.comment != config.syntax.string);
+        CHECK(config.syntax.string != config.syntax.number);
+        CHECK(config.syntax.error != config.warning);
+        CHECK(config.warning != config.success);
+        CHECK(config.success != config.info);
+    }
+}
+
+TEST_CASE("主题：新增语义色对旧主题安全回退", "[theme]")
+{
+    using namespace easypad;
+
+    ThemeConfig config;
+    std::string error;
+    const std::string legacy = R"({
+        "id": "legacy", "name": "Legacy",
+        "editorBackground": "#101010", "editorText": "#EEEEEE",
+        "gutterForeground": "#888888", "border": "#333333",
+        "syntax": { "keyword": "#112233", "property": "#445566",
+                    "control": "#778899", "type": "#AABBCC",
+                    "number": "#DDEEFF", "operator": "#010203" }
+    })";
+    REQUIRE(ParseThemeConfig(legacy, config, error));
+    CHECK(config.syntax.function == 0x778899u);
+    CHECK(config.syntax.variable == 0xEEEEEEu);
+    CHECK(config.syntax.macro == 0x445566u);
+    CHECK(config.syntax.builtin == 0xAABBCCu);
+    CHECK(config.syntax.constant == 0xDDEEFFu);
+    CHECK(config.syntax.punctuation == 0x010203u);
+    CHECK(config.gutterActive == 0xEEEEEEu);
+    CHECK(config.ruler == 0x333333u);
+    CHECK(config.codeBorder == 0x333333u);
+    CHECK(config.indentGuide != 0u);
+    CHECK(config.scrollbar != 0u);
+
+    // 新增字段可完整往返序列化。
+    ThemeConfig reparsed;
+    REQUIRE(ParseThemeConfig(SerializeThemeConfig(config), reparsed, error));
+    CHECK(reparsed.syntax.function == config.syntax.function);
+    CHECK(reparsed.syntax.variable == config.syntax.variable);
+    CHECK(reparsed.syntax.macro == config.syntax.macro);
+    CHECK(reparsed.syntax.builtin == config.syntax.builtin);
+    CHECK(reparsed.syntax.constant == config.syntax.constant);
+    CHECK(reparsed.syntax.punctuation == config.syntax.punctuation);
+    CHECK(reparsed.gutterActive == config.gutterActive);
+    CHECK(reparsed.indentGuide == config.indentGuide);
+    CHECK(reparsed.ruler == config.ruler);
+    CHECK(reparsed.codeBorder == config.codeBorder);
+    CHECK(reparsed.scrollbar == config.scrollbar);
+}
+
+TEST_CASE("代码排版：默认参数、持久化与主题解耦", "[settings][theme]")
+{
+    using namespace easypad;
+
+    ScopedEnvironmentVariable appData(L"APPDATA");
+    const std::filesystem::path tempRoot =
+        std::filesystem::temp_directory_path() / "easypad-editor-typography-test";
+    std::error_code ignored;
+    std::filesystem::remove_all(tempRoot, ignored);
+    std::filesystem::create_directories(tempRoot, ignored);
+    _wputenv_s(L"APPDATA", tempRoot.wstring().c_str());
+
+    {
+        ThemeSystem system;
+        system.Load();
+        const syntax::SyntaxHighlightSettings& defaults = system.HighlightSettings();
+        CHECK(defaults.codeFontSize == 14);
+        CHECK(defaults.lineNumberFontSize == 12);
+        CHECK(std::abs(defaults.lineHeightRatio - 1.35f) < 0.001f);
+        CHECK(defaults.showLineNumbers);
+        CHECK(defaults.indentGuides);
+        CHECK(defaults.highlightCurrentLine);
+        CHECK(defaults.tabSize == 0);
+        CHECK(defaults.insertSpaces);
+        CHECK(defaults.wrapMode == 0);
+        CHECK(defaults.rulerColumn == 100);
+        CHECK_FALSE(defaults.showRuler);
+        CHECK(defaults.paddingLeft == 8);
+        CHECK(defaults.paddingRight == 16);
+
+        syntax::SyntaxHighlightSettings custom = defaults;
+        custom.codeFont = "Cascadia Mono";
+        custom.codeFontSize = 16;
+        custom.lineNumberFontSize = 15;
+        custom.lineHeightRatio = 1.8f;
+        custom.showLineNumbers = false;
+        custom.indentGuides = false;
+        custom.highlightCurrentLine = false;
+        custom.tabSize = 2;
+        custom.wrapMode = static_cast<int>(syntax::WrapMode::BOUNDED);
+        custom.rulerColumn = 120;
+        custom.showRuler = true;
+        custom.paddingLeft = 12;
+        custom.paddingRight = 20;
+        system.SetHighlightSettings(custom, true);
+        system.SetWrapMode(2, true);
+
+        // 切换主题不得改动排版配置。
+        REQUIRE(system.SetActiveId("paper", true));
+        const syntax::SyntaxHighlightSettings& afterTheme = system.HighlightSettings();
+        CHECK(afterTheme.codeFont == "Cascadia Mono");
+        CHECK(afterTheme.codeFontSize == 16);
+        CHECK(afterTheme.lineNumberFontSize == 15);
+        CHECK(std::abs(afterTheme.lineHeightRatio - 1.8f) < 0.001f);
+        CHECK_FALSE(afterTheme.showLineNumbers);
+        CHECK_FALSE(afterTheme.indentGuides);
+        CHECK_FALSE(afterTheme.highlightCurrentLine);
+        CHECK(afterTheme.tabSize == 2);
+        CHECK(afterTheme.wrapMode == 2);
+        CHECK(afterTheme.rulerColumn == 120);
+        CHECK(afterTheme.showRuler);
+        CHECK(afterTheme.paddingLeft == 12);
+        CHECK(afterTheme.paddingRight == 20);
+    }
+    {
+        ThemeSystem reloaded;
+        reloaded.Load();
+        CHECK(reloaded.ActiveId() == "paper");
+        const syntax::SyntaxHighlightSettings& loaded = reloaded.HighlightSettings();
+        CHECK(loaded.codeFont == "Cascadia Mono");
+        CHECK(loaded.codeFontSize == 16);
+        CHECK(loaded.lineNumberFontSize == 15);
+        CHECK(std::abs(loaded.lineHeightRatio - 1.8f) < 0.001f);
+        CHECK_FALSE(loaded.showLineNumbers);
+        CHECK_FALSE(loaded.indentGuides);
+        CHECK_FALSE(loaded.highlightCurrentLine);
+        CHECK(loaded.tabSize == 2);
+        CHECK(loaded.wrapMode == 2);
+        CHECK(reloaded.WrapMode() == 2);
+        CHECK(reloaded.WordWrap());
+        CHECK(loaded.rulerColumn == 120);
+        CHECK(loaded.showRuler);
+        CHECK(loaded.paddingLeft == 12);
+        CHECK(loaded.paddingRight == 20);
+
+        // 非法数值被夹取到安全范围。
+        syntax::SyntaxHighlightSettings invalid = loaded;
+        invalid.lineHeightRatio = 9.0f;
+        invalid.tabSize = 99;
+        invalid.rulerColumn = 5;
+        invalid.wrapMode = 9;
+        invalid.lineNumberFontSize = 99;
+        reloaded.SetHighlightSettings(invalid, false);
+        const syntax::SyntaxHighlightSettings& clamped = reloaded.HighlightSettings();
+        CHECK(std::abs(clamped.lineHeightRatio - 2.5f) < 0.001f);
+        CHECK(clamped.tabSize == 8);
+        CHECK(clamped.rulerColumn == 20);
+        CHECK(clamped.wrapMode == 2);
+        CHECK(clamped.lineNumberFontSize == 32);
+    }
+    {
+        // 旧版设置文件只有 wordWrap 字段时按视口换行兼容加载；旧默认行高比例 1.57 迁移为 1.35。
+        std::ofstream stream(tempRoot / L"EasyPad" / "settings.json",
+            std::ios::binary | std::ios::trunc);
+        stream << R"({"theme":"violet","wordWrap":true,"lineHeightRatio":1.57})";
+    }
+    {
+        ThemeSystem legacy;
+        legacy.Load();
+        CHECK(legacy.ActiveId() == "violet");
+        CHECK(legacy.HighlightSettings().wrapMode == 1);
+        CHECK(legacy.WordWrap());
+        CHECK(std::abs(legacy.HighlightSettings().lineHeightRatio - 1.35f) < 0.001f);
+    }
+
+    std::filesystem::remove_all(tempRoot, ignored);
+}
+
+TEST_CASE("代码排版：语言默认缩进规则", "[syntax]")
+{
+    using namespace easypad;
+
+    CHECK(syntax::IndentWidth(TextLanguage::GO) == 4);
+    CHECK(syntax::UseTabs(TextLanguage::GO));
+    CHECK_FALSE(syntax::UseTabs(TextLanguage::CPP));
+    CHECK(syntax::IndentWidth(TextLanguage::CPP) == 4);
+    CHECK(syntax::IndentWidth(TextLanguage::RUST) == 4);
+    CHECK(syntax::IndentWidth(TextLanguage::JAVA) == 4);
+    CHECK(syntax::IndentWidth(TextLanguage::PYTHON) == 4);
+    CHECK(syntax::IndentWidth(TextLanguage::JAVASCRIPT) == 2);
+    CHECK(syntax::IndentWidth(TextLanguage::TYPESCRIPT) == 2);
+    CHECK(syntax::IndentWidth(TextLanguage::HTML) == 2);
+    CHECK(syntax::IndentWidth(TextLanguage::CSS) == 2);
+    CHECK(syntax::IndentWidth(TextLanguage::JSON) == 2);
+}
+
+TEST_CASE("大纲折叠按钮：常态/悬浮/按下三态视觉参数区分清晰", "[theme][outline]")
+{
+    using namespace easypad;
+
+    // 非当前章节：常态无底色无描边，悬浮淡强调色底纹 + 描边 + 放大，按下更深。
+    const OutlineToggleVisual normal = ComputeOutlineToggleVisual(0.0f, 0.0f, false);
+    const OutlineToggleVisual hover = ComputeOutlineToggleVisual(1.0f, 0.0f, false);
+    const OutlineToggleVisual pressed = ComputeOutlineToggleVisual(1.0f, 1.0f, false);
+    CHECK(normal.fillAlpha == 0.0f);
+    CHECK(normal.borderAlpha == 0.0f);
+    CHECK(normal.scale == 1.0f);
+    CHECK(hover.fillAlpha > normal.fillAlpha);
+    CHECK(hover.borderAlpha > normal.borderAlpha);
+    CHECK(hover.scale > 1.0f);
+    CHECK(pressed.fillAlpha > hover.fillAlpha);
+    CHECK(pressed.borderAlpha > hover.borderAlpha);
+    CHECK(pressed.scale < hover.scale);
+    CHECK(pressed.scale > 1.0f);
+    CHECK(hover.strokeWidth > normal.strokeWidth);
+
+    // 当前章节常态带淡强调色底纹，悬浮/按下依次加深且与常态可区分。
+    const OutlineToggleVisual currentNormal = ComputeOutlineToggleVisual(0.0f, 0.0f, true);
+    const OutlineToggleVisual currentHover = ComputeOutlineToggleVisual(1.0f, 0.0f, true);
+    const OutlineToggleVisual currentPressed = ComputeOutlineToggleVisual(1.0f, 1.0f, true);
+    CHECK(currentNormal.fillAlpha > 0.0f);
+    CHECK(currentHover.fillAlpha > currentNormal.fillAlpha);
+    CHECK(currentPressed.fillAlpha > currentHover.fillAlpha);
+    CHECK(currentPressed.borderAlpha > currentHover.borderAlpha);
+    CHECK(currentHover.scale > currentNormal.scale);
+    CHECK(currentPressed.scale < currentHover.scale);
+
+    // 越界输入夹取到 [0,1]，不会产生异常缩放或超界描边。
+    const OutlineToggleVisual clampedLow = ComputeOutlineToggleVisual(-2.0f, -1.0f, false);
+    CHECK(clampedLow.fillAlpha == 0.0f);
+    CHECK(clampedLow.scale == 1.0f);
+    const OutlineToggleVisual clampedHigh = ComputeOutlineToggleVisual(3.0f, 3.0f, false);
+    CHECK(clampedHigh.scale >= 1.0f);
+    CHECK(clampedHigh.borderAlpha <= 0.85f);
+
+    // 悬浮意图延迟低于 100ms 上限，其余过渡时长为正。
+    CHECK(OutlineToggleTiming::kHoverDelay < 0.1f);
+    CHECK(OutlineToggleTiming::kHoverDuration > 0.0f);
+    CHECK(OutlineToggleTiming::kPressDuration > 0.0f);
+    CHECK(OutlineToggleTiming::kReleaseDuration > 0.0f);
+}
+
+TEST_CASE("侧边栏状态：默认隐藏且显隐与面板切换互不影响", "[sidebar]")
+{
+    using namespace easypad;
+
+    SidebarState state;
+    // 默认状态：隐藏 + 激活大纲面板。
+    CHECK_FALSE(state.IsVisible());
+    CHECK(state.ActivePanel() == SidebarPanel::OUTLINE);
+
+    // 显隐切换独立于面板状态。
+    state.ToggleVisible();
+    CHECK(state.IsVisible());
+    state.ToggleVisible();
+    CHECK_FALSE(state.IsVisible());
+    state.SetVisible(true);
+    CHECK(state.IsVisible());
+
+    // 面板切换：返回是否变化，重复设置无变化，且不改变显隐状态。
+    CHECK(state.SetPanel(SidebarPanel::FUNCTIONS));
+    CHECK(state.ActivePanel() == SidebarPanel::FUNCTIONS);
+    CHECK_FALSE(state.SetPanel(SidebarPanel::FUNCTIONS));
+    CHECK(state.IsVisible());
+
+    // 隐藏后再显示，仍保持上次激活的面板。
+    state.SetVisible(false);
+    CHECK_FALSE(state.IsVisible());
+    CHECK(state.ActivePanel() == SidebarPanel::FUNCTIONS);
+    state.SetVisible(true);
+    CHECK(state.ActivePanel() == SidebarPanel::FUNCTIONS);
+
+    CHECK(state.SetPanel(SidebarPanel::OUTLINE));
+    CHECK(state.ActivePanel() == SidebarPanel::OUTLINE);
+    CHECK(state.IsVisible());
+}
+
+TEST_CASE("函数列表：常见语言函数提取与边界", "[functionlist]")
+{
+    using namespace easypad;
+
+    // C++：普通函数、类成员函数、静态修饰函数；控制流与结构体声明不应误报。
+    const std::string cpp = R"(#include <vector>
+
+struct Point { int x; int y; };
+
+int add(int a, int b) {
+    return a + b;
+}
+
+void Point::move(int dx, int dy) {
+    if (dx > 0) {
+        x += dx;
+    }
+}
+
+static inline double scale(double v) {
+    return v * 2.0;
+}
+)";
+    std::vector<FunctionEntry> funcs = ExtractFunctions(cpp, TextLanguage::CPP);
+    REQUIRE(funcs.size() == 3);
+    CHECK(funcs[0].name == "add");
+    CHECK(funcs[0].line == 4);
+    CHECK(funcs[1].name == "move");
+    CHECK(funcs[1].line == 8);
+    CHECK(funcs[2].name == "scale");
+    CHECK(funcs[2].line == 14);
+
+    // Go：方法接收者与普通函数。
+    const std::string go = R"(package main
+
+func (s *Server) Start(port int) error {
+    return nil
+}
+
+func main() {
+    fmt.Println("hi")
+}
+)";
+    funcs = ExtractFunctions(go, TextLanguage::GO);
+    REQUIRE(funcs.size() == 2);
+    CHECK(funcs[0].name == "Start");
+    CHECK(funcs[0].line == 2);
+    CHECK(funcs[1].name == "main");
+    CHECK(funcs[1].line == 6);
+
+    // Python：函数、类方法与 async 函数。
+    const std::string py = R"(import os
+
+def load(path):
+    return open(path)
+
+class Parser:
+    def parse(self, text):
+        return text
+
+async def fetch(url):
+    pass
+)";
+    funcs = ExtractFunctions(py, TextLanguage::PYTHON);
+    REQUIRE(funcs.size() == 4);
+    CHECK(funcs[0].name == "load");
+    CHECK(funcs[0].line == 2);
+    CHECK(funcs[0].kind == FunctionKind::FUNCTION);
+    CHECK(funcs[0].depth == 0);
+    CHECK(funcs[1].name == "Parser");
+    CHECK(funcs[1].line == 5);
+    CHECK(funcs[1].kind == FunctionKind::CLASS);
+    CHECK(funcs[1].childCount == 1);
+    CHECK(funcs[2].name == "parse");
+    CHECK(funcs[2].line == 6);
+    CHECK(funcs[2].kind == FunctionKind::METHOD);
+    CHECK(funcs[2].depth == 1);
+    CHECK(funcs[2].parent == 1);
+    CHECK(funcs[3].name == "fetch");
+    CHECK(funcs[3].line == 9);
+    CHECK(funcs[3].kind == FunctionKind::FUNCTION);
+    CHECK(funcs[3].depth == 0);
+
+    // JavaScript：function 声明、箭头函数、导出异步函数与类方法。
+    const std::string js = R"(function greet(name) {
+  return name;
+}
+
+const add = (a, b) => a + b;
+
+export async function fetchData(url) {
+  return url;
+}
+
+class Api {
+  request(path) {
+    return path;
+  }
+}
+)";
+    funcs = ExtractFunctions(js, TextLanguage::JAVASCRIPT);
+    REQUIRE(funcs.size() == 4);
+    CHECK(funcs[0].name == "greet");
+    CHECK(funcs[0].line == 0);
+    CHECK(funcs[1].name == "add");
+    CHECK(funcs[1].line == 4);
+    CHECK(funcs[2].name == "fetchData");
+    CHECK(funcs[2].line == 6);
+    CHECK(funcs[3].name == "request");
+    CHECK(funcs[3].line == 11);
+
+    // Rust：pub fn 与 impl 内方法。
+    const std::string rs = R"(pub fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+impl Calc {
+    fn mul(&self, x: i32) -> i32 {
+        x * 2
+    }
+}
+)";
+    funcs = ExtractFunctions(rs, TextLanguage::RUST);
+    REQUIRE(funcs.size() == 2);
+    CHECK(funcs[0].name == "add");
+    CHECK(funcs[0].line == 0);
+    CHECK(funcs[1].name == "mul");
+    CHECK(funcs[1].line == 5);
+
+    // 未知 / 非代码语言与空文本安全返回空列表。
+    CHECK(ExtractFunctions("hello world", TextLanguage::PLAIN_TEXT).empty());
+    CHECK(ExtractFunctions("", TextLanguage::CPP).empty());
+}
+
+TEST_CASE("函数列表：Python 识别完整与信息无缺失", "[functionlist][python]")
+{
+    using namespace easypad;
+
+    const std::string py = R"PY(# -*- coding: utf-8 -*-
+"""模块文档字符串
+def fake_in_docstring(x):
+    pass
+"""
+
+import os
+from typing import Optional, Callable
+
+@decorator(arg=1)
+def 计算平均值(数据: list[float], *, 权重: dict[str, float] = None) -> float:
+    """计算加权平均值"""
+    return 0.0
+
+async def fetch_data(
+    url: str,
+    timeout: float = 5.0,
+    headers: dict[str, str] = None,  # 请求头
+) -> Optional[bytes]:
+    return None
+
+def generic_first[T](items: list[T]) -> T:
+    return items[0]
+
+def long_signature(alpha: int, beta: str = "x, y", gamma: tuple[int, int] = (1, 2), delta: list[int] = [1, 2, 3], epsilon: dict[str, int] = {"a": 1, "b": 2}) -> bool:
+    return True
+
+class Service:
+    @staticmethod
+    def create(name: str = "default") -> "Service":
+        return Service()
+
+    async   def spaced(self, value: int = 0) -> None:
+        pass
+
+def positional(a: int, /, b: str = "hi", *args: float, flag: bool = True, **kwargs: object) -> Callable[[int], str]:
+    def nested(x: int) -> int:
+        return x
+    return nested
+
+def no_params():
+    pass
+)PY";
+
+    const std::vector<FunctionEntry> funcs = ExtractFunctions(py, TextLanguage::PYTHON);
+    REQUIRE(funcs.size() == 10);
+
+    // 1) docstring 中的伪定义不得被识别；Unicode 函数名可识别，参数 / 返回 / 完整定义齐全。
+    CHECK(funcs[0].name == "计算平均值");
+    CHECK(funcs[0].line == 10);
+    CHECK(funcs[0].endLine == 10);
+    CHECK(funcs[0].bodyEndLine == 12);
+    CHECK(funcs[0].kind == FunctionKind::FUNCTION);
+    CHECK(funcs[0].depth == 0);
+    CHECK(funcs[0].parent == -1);
+    CHECK(funcs[0].childCount == 0);
+    CHECK(funcs[0].structured);
+    REQUIRE(funcs[0].parameters.size() == 3);
+    CHECK(funcs[0].parameters[0].name == "数据");
+    CHECK(funcs[0].parameters[0].hasAnnotation);
+    CHECK(funcs[0].parameters[0].annotation == "list[float]");
+    CHECK_FALSE(funcs[0].parameters[0].hasDefault);
+    CHECK(funcs[0].parameters[1].name == "*");
+    CHECK_FALSE(funcs[0].parameters[1].hasAnnotation);
+    CHECK(funcs[0].parameters[2].name == "权重");
+    CHECK(funcs[0].parameters[2].annotation == "dict[str, float]");
+    CHECK(funcs[0].parameters[2].hasDefault);
+    CHECK(funcs[0].parameters[2].defaultValue == "None");
+    CHECK(funcs[0].hasReturnType);
+    CHECK(funcs[0].returnType == "float");
+    CHECK(funcs[0].signature
+        == "def 计算平均值(数据: list[float], *, 权重: dict[str, float] = None) -> float:");
+
+    // 2) 多行 async def：完整定义跨行保留，参数与返回类型解析正确（含行内注释）。
+    CHECK(funcs[1].name == "fetch_data");
+    CHECK(funcs[1].line == 14);
+    CHECK(funcs[1].endLine == 18);
+    CHECK(funcs[1].bodyEndLine == 19);
+    CHECK(funcs[1].depth == 0);
+    CHECK(funcs[1].parent == -1);
+    REQUIRE(funcs[1].parameters.size() == 3);
+    CHECK(funcs[1].parameters[0].name == "url");
+    CHECK(funcs[1].parameters[0].annotation == "str");
+    CHECK(funcs[1].parameters[1].name == "timeout");
+    CHECK(funcs[1].parameters[1].annotation == "float");
+    CHECK(funcs[1].parameters[1].hasDefault);
+    CHECK(funcs[1].parameters[1].defaultValue == "5.0");
+    CHECK(funcs[1].parameters[2].name == "headers");
+    CHECK(funcs[1].parameters[2].annotation == "dict[str, str]");
+    CHECK(funcs[1].parameters[2].defaultValue == "None");
+    CHECK(funcs[1].returnType == "Optional[bytes]");
+    CHECK(funcs[1].signature.find("async def fetch_data(") == 0);
+    CHECK(funcs[1].signature.find("timeout: float = 5.0") != std::string::npos);
+    CHECK(funcs[1].signature.find(") -> Optional[bytes]:") != std::string::npos);
+
+    // 3) PEP 695 泛型函数：def f[T](...) 可识别。
+    CHECK(funcs[2].name == "generic_first");
+    CHECK(funcs[2].line == 21);
+    REQUIRE(funcs[2].parameters.size() == 1);
+    CHECK(funcs[2].parameters[0].name == "items");
+    CHECK(funcs[2].parameters[0].annotation == "list[T]");
+    CHECK(funcs[2].returnType == "T");
+
+    // 4) 超长单行定义：不截断、不省略；含逗号/括号/字符串/字典的默认值完整保留。
+    CHECK(funcs[3].name == "long_signature");
+    CHECK(funcs[3].signature.size() > 100);
+    CHECK(funcs[3].signature ==
+        "def long_signature(alpha: int, beta: str = \"x, y\", gamma: tuple[int, int] = (1, 2), "
+        "delta: list[int] = [1, 2, 3], epsilon: dict[str, int] = {\"a\": 1, \"b\": 2}) -> bool:");
+    REQUIRE(funcs[3].parameters.size() == 5);
+    CHECK(funcs[3].parameters[1].name == "beta");
+    CHECK(funcs[3].parameters[1].defaultValue == "\"x, y\"");
+    CHECK(funcs[3].parameters[2].name == "gamma");
+    CHECK(funcs[3].parameters[2].defaultValue == "(1, 2)");
+    CHECK(funcs[3].parameters[3].name == "delta");
+    CHECK(funcs[3].parameters[3].defaultValue == "[1, 2, 3]");
+    CHECK(funcs[3].parameters[4].name == "epsilon");
+    CHECK(funcs[3].parameters[4].defaultValue == "{\"a\": 1, \"b\": 2}");
+    CHECK(funcs[3].returnType == "bool");
+
+    // 5) 类容器与类方法 / 静态方法 / 多空白 async def：层级、父级、子节点数与体结束行准确。
+    CHECK(funcs[4].name == "Service");
+    CHECK(funcs[4].line == 27);
+    CHECK(funcs[4].kind == FunctionKind::CLASS);
+    CHECK(funcs[4].depth == 0);
+    CHECK(funcs[4].parent == -1);
+    CHECK(funcs[4].childCount == 2);
+    CHECK(funcs[4].bodyEndLine == 33);
+    CHECK(funcs[5].name == "create");
+    CHECK(funcs[5].line == 29);
+    CHECK(funcs[5].kind == FunctionKind::METHOD);
+    CHECK(funcs[5].depth == 1);
+    CHECK(funcs[5].parent == 4);
+    CHECK(funcs[5].bodyEndLine == 30);
+    CHECK(funcs[5].hasReturnType);
+    CHECK(funcs[5].returnType == "\"Service\"");
+    CHECK(funcs[6].name == "spaced");
+    CHECK(funcs[6].line == 32);
+    CHECK(funcs[6].kind == FunctionKind::METHOD);
+    CHECK(funcs[6].depth == 1);
+    CHECK(funcs[6].parent == 4);
+    CHECK(funcs[6].bodyEndLine == 33);
+    REQUIRE(funcs[6].parameters.size() == 2);
+    CHECK(funcs[6].parameters[0].name == "self");
+    CHECK(funcs[6].parameters[1].name == "value");
+    CHECK(funcs[6].parameters[1].defaultValue == "0");
+    CHECK(funcs[6].returnType == "None");
+
+    // 6) 位置参数分隔符 /、关键字分隔符 *、*args、**kwargs 与嵌套函数（嵌套函数作为子节点）。
+    CHECK(funcs[7].name == "positional");
+    CHECK(funcs[7].kind == FunctionKind::FUNCTION);
+    CHECK(funcs[7].depth == 0);
+    CHECK(funcs[7].childCount == 1);
+    CHECK(funcs[7].bodyEndLine == 38);
+    REQUIRE(funcs[7].parameters.size() == 6);
+    CHECK(funcs[7].parameters[0].name == "a");
+    CHECK(funcs[7].parameters[1].name == "/");
+    CHECK(funcs[7].parameters[2].name == "b");
+    CHECK(funcs[7].parameters[2].defaultValue == "\"hi\"");
+    CHECK(funcs[7].parameters[3].name == "*args");
+    CHECK(funcs[7].parameters[3].annotation == "float");
+    CHECK(funcs[7].parameters[4].name == "flag");
+    CHECK(funcs[7].parameters[4].defaultValue == "True");
+    CHECK(funcs[7].parameters[5].name == "**kwargs");
+    CHECK(funcs[7].parameters[5].annotation == "object");
+    CHECK(funcs[7].returnType == "Callable[[int], str]");
+    CHECK(funcs[8].name == "nested");
+    CHECK(funcs[8].line == 36);
+    CHECK(funcs[8].kind == FunctionKind::FUNCTION);
+    CHECK(funcs[8].depth == 1);
+    CHECK(funcs[8].parent == 7);
+    CHECK(funcs[8].returnType == "int");
+    CHECK(funcs[8].bodyEndLine == 37);
+
+    // 7) 无参数、无返回标注的函数：结构化信息仍完整（参数为空、未标注返回类型）。
+    CHECK(funcs[9].name == "no_params");
+    CHECK(funcs[9].line == 40);
+    CHECK(funcs[9].structured);
+    CHECK(funcs[9].parameters.empty());
+    CHECK_FALSE(funcs[9].hasReturnType);
+    CHECK(funcs[9].returnType.empty());
+    CHECK(funcs[9].signature == "def no_params():");
+    CHECK(funcs[9].bodyEndLine == 41);
+}
+
+TEST_CASE("函数列表：Python 顶层 / 类方法 / 嵌套函数层级完整且不重复", "[functionlist][python]")
+{
+    using namespace easypad;
+
+    const std::string py = R"PY(
+def top_a():
+    pass
+
+class Outer:
+    def method_a(self):
+        def inner_a():
+            pass
+        return inner_a
+
+    class Inner:
+        def deep(self):
+            pass
+
+    @property
+    def value(self):
+        return 1
+
+def top_b():
+    def inner_b():
+        pass
+
+async def top_c():
+    pass
+)PY";
+    const std::vector<FunctionEntry> funcs = ExtractFunctions(py, TextLanguage::PYTHON);
+    REQUIRE(funcs.size() == 10);
+
+    // 无重复识别：名称 + 行号唯一。
+    std::set<std::pair<std::string, int>> seen;
+    for (const FunctionEntry& entry : funcs)
+    {
+        CHECK(seen.insert({ entry.name, entry.line }).second);
+    }
+
+    // 顶层函数。
+    CHECK(funcs[0].name == "top_a");
+    CHECK(funcs[0].line == 1);
+    CHECK(funcs[0].kind == FunctionKind::FUNCTION);
+    CHECK(funcs[0].depth == 0);
+    CHECK(funcs[0].parent == -1);
+    CHECK(funcs[0].childCount == 0);
+    CHECK(funcs[0].bodyEndLine == 2);
+
+    // 类容器与类方法、嵌套类、嵌套函数。
+    CHECK(funcs[1].name == "Outer");
+    CHECK(funcs[1].line == 4);
+    CHECK(funcs[1].kind == FunctionKind::CLASS);
+    CHECK(funcs[1].depth == 0);
+    CHECK(funcs[1].childCount == 3);   // method_a / Inner / value
+    CHECK(funcs[1].bodyEndLine == 16);
+
+    CHECK(funcs[2].name == "method_a");
+    CHECK(funcs[2].line == 5);
+    CHECK(funcs[2].kind == FunctionKind::METHOD);
+    CHECK(funcs[2].depth == 1);
+    CHECK(funcs[2].parent == 1);
+    CHECK(funcs[2].childCount == 1);
+    CHECK(funcs[2].bodyEndLine == 8);
+
+    CHECK(funcs[3].name == "inner_a");
+    CHECK(funcs[3].line == 6);
+    CHECK(funcs[3].kind == FunctionKind::FUNCTION);
+    CHECK(funcs[3].depth == 2);
+    CHECK(funcs[3].parent == 2);
+    CHECK(funcs[3].bodyEndLine == 7);
+
+    CHECK(funcs[4].name == "Inner");
+    CHECK(funcs[4].line == 10);
+    CHECK(funcs[4].kind == FunctionKind::CLASS);
+    CHECK(funcs[4].depth == 1);
+    CHECK(funcs[4].parent == 1);
+    CHECK(funcs[4].childCount == 1);
+    CHECK(funcs[4].bodyEndLine == 12);
+
+    CHECK(funcs[5].name == "deep");
+    CHECK(funcs[5].line == 11);
+    CHECK(funcs[5].kind == FunctionKind::METHOD);
+    CHECK(funcs[5].depth == 2);
+    CHECK(funcs[5].parent == 4);
+    CHECK(funcs[5].bodyEndLine == 12);
+
+    CHECK(funcs[6].name == "value");
+    CHECK(funcs[6].line == 15);
+    CHECK(funcs[6].kind == FunctionKind::METHOD);
+    CHECK(funcs[6].depth == 1);
+    CHECK(funcs[6].parent == 1);
+    CHECK(funcs[6].bodyEndLine == 16);
+
+    // 顶层函数与嵌套函数。
+    CHECK(funcs[7].name == "top_b");
+    CHECK(funcs[7].line == 18);
+    CHECK(funcs[7].kind == FunctionKind::FUNCTION);
+    CHECK(funcs[7].depth == 0);
+    CHECK(funcs[7].parent == -1);
+    CHECK(funcs[7].childCount == 1);
+    CHECK(funcs[7].bodyEndLine == 20);
+
+    CHECK(funcs[8].name == "inner_b");
+    CHECK(funcs[8].line == 19);
+    CHECK(funcs[8].kind == FunctionKind::FUNCTION);
+    CHECK(funcs[8].depth == 1);
+    CHECK(funcs[8].parent == 7);
+    CHECK(funcs[8].bodyEndLine == 20);
+
+    CHECK(funcs[9].name == "top_c");
+    CHECK(funcs[9].line == 22);
+    CHECK(funcs[9].kind == FunctionKind::FUNCTION);
+    CHECK(funcs[9].depth == 0);
+    CHECK(funcs[9].parent == -1);
+    CHECK(funcs[9].bodyEndLine == 23);
 }

@@ -133,7 +133,6 @@ namespace easypad
         {
             setting = SoftAccentSetting{};
         }
-        wordWrap_ = false;
         highlightSettings_ = syntax::SyntaxHighlightSettings{};
 
         std::error_code error;
@@ -181,7 +180,11 @@ namespace easypad
             }
             if (root.contains("wordWrap") && root["wordWrap"].is_boolean())
             {
-                wordWrap_ = root["wordWrap"].get<bool>();
+                highlightSettings_.wrapMode = root["wordWrap"].get<bool>() ? 1 : 0;
+            }
+            if (root.contains("wrapMode") && root["wrapMode"].is_number_integer())
+            {
+                highlightSettings_.wrapMode = std::clamp(root["wrapMode"].get<int>(), 0, 2);
             }
             if (root.contains("customRules") && root["customRules"].is_object())
             {
@@ -247,6 +250,50 @@ namespace easypad
                 highlightSettings_.codeFontSize =
                     syntax::ClampCodeFontSize(root["codeFontSize"].get<int>());
             }
+            // 代码排版参数（与主题颜色分开存储）：字段缺失或非法时保持默认值。
+            if (root.contains("lineNumberFontSize") && root["lineNumberFontSize"].is_number_integer())
+            {
+                highlightSettings_.lineNumberFontSize =
+                    std::clamp(root["lineNumberFontSize"].get<int>(), 9, 32);
+            }
+            if (root.contains("lineHeightRatio") && root["lineHeightRatio"].is_number())
+            {
+                float ratio = std::clamp(root["lineHeightRatio"].get<float>(), 1.0f, 2.5f);
+                // 旧版本默认值 1.57 迁移为更紧凑的新默认 1.35；显式选择的其他值保持不变。
+                if (std::abs(ratio - 1.57f) < 0.001f)
+                {
+                    ratio = 1.35f;
+                }
+                highlightSettings_.lineHeightRatio = ratio;
+            }
+            const auto readBool = [&root](const char* key, bool& out)
+            {
+                if (root.contains(key) && root[key].is_boolean())
+                {
+                    out = root[key].get<bool>();
+                }
+            };
+            readBool("showLineNumbers", highlightSettings_.showLineNumbers);
+            readBool("indentGuides", highlightSettings_.indentGuides);
+            readBool("highlightCurrentLine", highlightSettings_.highlightCurrentLine);
+            readBool("insertSpaces", highlightSettings_.insertSpaces);
+            readBool("showRuler", highlightSettings_.showRuler);
+            if (root.contains("tabSize") && root["tabSize"].is_number_integer())
+            {
+                highlightSettings_.tabSize = std::clamp(root["tabSize"].get<int>(), 0, 8);
+            }
+            if (root.contains("rulerColumn") && root["rulerColumn"].is_number_integer())
+            {
+                highlightSettings_.rulerColumn = std::clamp(root["rulerColumn"].get<int>(), 20, 300);
+            }
+            if (root.contains("paddingLeft") && root["paddingLeft"].is_number_integer())
+            {
+                highlightSettings_.paddingLeft = std::clamp(root["paddingLeft"].get<int>(), 0, 48);
+            }
+            if (root.contains("paddingRight") && root["paddingRight"].is_number_integer())
+            {
+                highlightSettings_.paddingRight = std::clamp(root["paddingRight"].get<int>(), 0, 48);
+            }
         }
         catch (const std::exception&)
         {
@@ -273,7 +320,8 @@ namespace easypad
                 accents[SoftAccentKey(static_cast<SoftAccentRole>(i))] = entry;
             }
             root["softAccents"] = accents;
-            root["wordWrap"] = wordWrap_;
+            root["wordWrap"] = highlightSettings_.wrapMode != 0;
+            root["wrapMode"] = highlightSettings_.wrapMode;
             nlohmann::ordered_json customRules = nlohmann::ordered_json::object();
             for (const TextLanguage language : syntax::CodeLanguages())
             {
@@ -304,6 +352,17 @@ namespace easypad
             root["syntaxColors"] = colors;
             root["codeFont"] = highlightSettings_.codeFont;
             root["codeFontSize"] = highlightSettings_.codeFontSize;
+            root["lineNumberFontSize"] = highlightSettings_.lineNumberFontSize;
+            root["lineHeightRatio"] = highlightSettings_.lineHeightRatio;
+            root["showLineNumbers"] = highlightSettings_.showLineNumbers;
+            root["indentGuides"] = highlightSettings_.indentGuides;
+            root["highlightCurrentLine"] = highlightSettings_.highlightCurrentLine;
+            root["insertSpaces"] = highlightSettings_.insertSpaces;
+            root["showRuler"] = highlightSettings_.showRuler;
+            root["tabSize"] = highlightSettings_.tabSize;
+            root["rulerColumn"] = highlightSettings_.rulerColumn;
+            root["paddingLeft"] = highlightSettings_.paddingLeft;
+            root["paddingRight"] = highlightSettings_.paddingRight;
 
             // 先写临时文件再整体替换：写入失败或进程中断时不会截断已有配置。
             const std::string content = root.dump(2);
@@ -467,7 +526,16 @@ namespace easypad
 
     void ThemeSystem::SetWordWrap(bool on, bool save)
     {
-        wordWrap_ = on;
+        highlightSettings_.wrapMode = on ? 1 : 0;
+        if (save)
+        {
+            SaveSettings();
+        }
+    }
+
+    void ThemeSystem::SetWrapMode(int mode, bool save)
+    {
+        highlightSettings_.wrapMode = std::clamp(mode, 0, 2);
         if (save)
         {
             SaveSettings();
@@ -479,6 +547,16 @@ namespace easypad
     {
         highlightSettings_ = settings;
         highlightSettings_.codeFontSize = syntax::ClampCodeFontSize(settings.codeFontSize);
+        highlightSettings_.lineNumberFontSize =
+            std::clamp(settings.lineNumberFontSize, 9, 32);
+        highlightSettings_.lineHeightRatio =
+            std::clamp(settings.lineHeightRatio > 0.0f ? settings.lineHeightRatio : 1.35f,
+                1.0f, 2.5f);
+        highlightSettings_.tabSize = std::clamp(settings.tabSize, 0, 8);
+        highlightSettings_.wrapMode = std::clamp(settings.wrapMode, 0, 2);
+        highlightSettings_.rulerColumn = std::clamp(settings.rulerColumn, 20, 300);
+        highlightSettings_.paddingLeft = std::clamp(settings.paddingLeft, 0, 48);
+        highlightSettings_.paddingRight = std::clamp(settings.paddingRight, 0, 48);
         if (save)
         {
             SaveSettings();
@@ -603,8 +681,8 @@ namespace easypad
 
     std::string ThemeSystem::SystemDefaultId() const
     {
-        // 跟随系统时：深色用深色主题，浅色回落到默认的 forest。
-        const std::string preferred = SystemPrefersDark() ? "tokyo-night" : kDefaultThemeId;
+        // 跟随系统时：深色用 Midnight，浅色用 Paper。
+        const std::string preferred = SystemPrefersDark() ? "midnight" : "paper";
         if (IndexOf(preferred) >= 0)
         {
             return preferred;

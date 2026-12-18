@@ -75,6 +75,8 @@ namespace easypad::syntax
             { TextLanguage::PERL, "perl", "Perl", ".pl", "perl", { ".pl", ".pm", ".t" }, {} },
             { TextLanguage::PHP, "php", "PHP", ".php", "phpscript",
                 { ".php", ".phtml", ".php3", ".php4", ".php5", ".phps" }, {} },
+            // Lexilla has no dedicated Go lexer in this build; the C++ lexer
+            // still provides the closest comment/string/number treatment.
             { TextLanguage::GO, "go", "Go", ".go", "cpp", { ".go" }, {} },
             { TextLanguage::RUST, "rust", "Rust", ".rs", "rust", { ".rs" }, {} },
             { TextLanguage::SWIFT, "swift", "Swift", ".swift", "cpp", { ".swift" }, {} },
@@ -537,12 +539,30 @@ namespace easypad::syntax
         return std::clamp(size, 9, 32);
     }
 
+    bool UseTabs(TextLanguage language)
+    {
+        // Go 社区规范（gofmt）使用 Tab 缩进。
+        return language == TextLanguage::GO;
+    }
+
     int IndentWidth(TextLanguage language)
     {
-        if (language == TextLanguage::JSON || language == TextLanguage::YAML
-            || language == TextLanguage::MARKDOWN || language == TextLanguage::PLAIN_TEXT)
+        switch (language)
         {
+        case TextLanguage::JAVASCRIPT:
+        case TextLanguage::TYPESCRIPT:
+        case TextLanguage::JSON:
+        case TextLanguage::JSON5:
+        case TextLanguage::YAML:
+        case TextLanguage::HTML:
+        case TextLanguage::CSS:
+        case TextLanguage::SCSS:
+        case TextLanguage::XML:
+        case TextLanguage::MARKDOWN:
+        case TextLanguage::PLAIN_TEXT:
             return 2;
+        default:
+            break;
         }
         return IsCodeLanguage(language) ? 4 : 2;
     }

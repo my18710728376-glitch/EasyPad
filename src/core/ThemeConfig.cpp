@@ -235,6 +235,18 @@ namespace easypad
         config.gutterForeground = ColorOf(root, "gutterForeground", config.gutterForeground);
         config.caret = ColorOf(root, "caret", config.caret);
         config.currentLine = ColorOf(root, "currentLine", config.currentLine);
+        // 代码展示语义色：旧主题缺少字段时按现有配色推导，不因缺字段退回错误颜色。
+        config.gutterActive = root.contains("gutterActive")
+            ? ColorOf(root, "gutterActive", config.editorText) : config.editorText;
+        config.indentGuide = root.contains("indentGuide")
+            ? ColorOf(root, "indentGuide", config.indentGuide)
+            : MixColor(config.gutterForeground, config.editorBackground, 0.35f);
+        config.ruler = root.contains("ruler") ? ColorOf(root, "ruler", config.border) : config.border;
+        config.codeBorder = root.contains("codeBorder")
+            ? ColorOf(root, "codeBorder", config.border) : config.border;
+        config.scrollbar = root.contains("scrollbar")
+            ? ColorOf(root, "scrollbar", config.scrollbar)
+            : MixColor(config.gutterForeground, config.editorBackground, 0.45f);
 
         if (root.contains("syntax") && root["syntax"].is_object())
         {
@@ -256,6 +268,18 @@ namespace easypad
                 ? ColorOf(syntax, "type", config.syntax.property) : config.syntax.property;
             config.syntax.control = syntax.contains("control")
                 ? ColorOf(syntax, "control", config.syntax.keyword) : config.syntax.keyword;
+            config.syntax.function = syntax.contains("function")
+                ? ColorOf(syntax, "function", config.syntax.control) : config.syntax.control;
+            config.syntax.variable = syntax.contains("variable")
+                ? ColorOf(syntax, "variable", config.editorText) : config.editorText;
+            config.syntax.macro = syntax.contains("macro")
+                ? ColorOf(syntax, "macro", config.syntax.property) : config.syntax.property;
+            config.syntax.builtin = syntax.contains("builtin")
+                ? ColorOf(syntax, "builtin", config.syntax.type) : config.syntax.type;
+            config.syntax.constant = syntax.contains("constant")
+                ? ColorOf(syntax, "constant", config.syntax.number) : config.syntax.number;
+            config.syntax.punctuation = syntax.contains("punctuation")
+                ? ColorOf(syntax, "punctuation", config.syntax.op) : config.syntax.op;
         }
 
         out = config;
@@ -304,8 +328,13 @@ namespace easypad
         root["editorText"] = FormatThemeColor(config.editorText);
         root["gutterBackground"] = FormatThemeColor(config.gutterBackground);
         root["gutterForeground"] = FormatThemeColor(config.gutterForeground);
+        root["gutterActive"] = FormatThemeColor(config.gutterActive);
         root["caret"] = FormatThemeColor(config.caret);
         root["currentLine"] = FormatThemeColor(config.currentLine);
+        root["indentGuide"] = FormatThemeColor(config.indentGuide);
+        root["ruler"] = FormatThemeColor(config.ruler);
+        root["codeBorder"] = FormatThemeColor(config.codeBorder);
+        root["scrollbar"] = FormatThemeColor(config.scrollbar);
 
         Json syntax;
         syntax["comment"] = FormatThemeColor(config.syntax.comment);
@@ -322,6 +351,12 @@ namespace easypad
         syntax["code"] = FormatThemeColor(config.syntax.code);
         syntax["marker"] = FormatThemeColor(config.syntax.marker);
         syntax["whitespace"] = FormatThemeColor(config.syntax.whitespace);
+        syntax["function"] = FormatThemeColor(config.syntax.function);
+        syntax["variable"] = FormatThemeColor(config.syntax.variable);
+        syntax["macro"] = FormatThemeColor(config.syntax.macro);
+        syntax["builtin"] = FormatThemeColor(config.syntax.builtin);
+        syntax["constant"] = FormatThemeColor(config.syntax.constant);
+        syntax["punctuation"] = FormatThemeColor(config.syntax.punctuation);
         root["syntax"] = syntax;
 
         return root.dump(2);

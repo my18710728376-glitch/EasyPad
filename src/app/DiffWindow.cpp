@@ -184,7 +184,7 @@ namespace easypad
         class DiffPane
         {
         public:
-            explicit DiffPane(ZufyUI::Window& window, EditorThemeId themeId)
+            explicit DiffPane(ZufyUI::Window& window, const EditorPalette& palette)
             {
                 host_ = std::make_unique<EditorHost>(window, EditorHost::Callbacks{});
                 if (!host_->IsValid())
@@ -194,8 +194,8 @@ namespace easypad
                 }
 
                 sciWindow_ = host_->GetWindowHandle();
-                palette_ = GetEditorPalette(themeId);
-                host_->ApplyTheme(themeId);
+                palette_ = palette;
+                host_->ApplyPalette(palette_);
                 ConfigureReadOnly();
                 SetupIndicators();
                 SetupMarkers();
@@ -626,8 +626,9 @@ namespace easypad
         class DiffWindowController
         {
         public:
-            DiffWindowController(std::shared_ptr<DiffWindowFrame> dialog, EditorThemeId themeId)
-                : dialog_(std::move(dialog)), themeId_(themeId)
+            DiffWindowController(std::shared_ptr<DiffWindowFrame> dialog,
+                const EditorPalette& palette)
+                : dialog_(std::move(dialog)), palette_(palette)
             {
             }
 
@@ -652,8 +653,8 @@ namespace easypad
                 {
                     return false;
                 }
-                leftPane_ = std::make_unique<DiffPane>(*dialog_, themeId_);
-                rightPane_ = std::make_unique<DiffPane>(*dialog_, themeId_);
+                leftPane_ = std::make_unique<DiffPane>(*dialog_, palette_);
+                rightPane_ = std::make_unique<DiffPane>(*dialog_, palette_);
                 if (!leftPane_->IsValid() || !rightPane_->IsValid())
                 {
                     return false;
@@ -1308,7 +1309,7 @@ namespace easypad
             }
 
             std::shared_ptr<DiffWindowFrame> dialog_;
-            EditorThemeId themeId_ = EditorThemeId::LIGHT;
+            EditorPalette palette_;
             std::unique_ptr<DiffPane> leftPane_;
             std::unique_ptr<DiffPane> rightPane_;
             std::shared_ptr<ZufyUI::Card> listCard_;
@@ -1398,7 +1399,7 @@ namespace easypad
         }
     }
 
-    void ShowDiffWindowDialog(ZufyUI::Window& owner, EditorThemeId themeId,
+    void ShowDiffWindowDialog(ZufyUI::Window& owner, const EditorPalette& palette,
         const std::wstring& initialLeftPath, const std::wstring& initialRightPath)
     {
         if (g_diffWindowHwnd != nullptr && IsWindow(g_diffWindowHwnd))
@@ -1413,7 +1414,7 @@ namespace easypad
             return;
         }
 
-        DiffWindowController controller(dialog, themeId);
+        DiffWindowController controller(dialog, palette);
         if (!controller.BuildUi())
         {
             return;
