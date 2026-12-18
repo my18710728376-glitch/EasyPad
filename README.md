@@ -62,7 +62,7 @@ EasyPad 是一个轻量、原生的 Windows 桌面编辑器。它不依赖 Web �
 | 组件          | 版本    | 用途                                  |
 | ------------- | ------- | ------------------------------------- |
 | C++           | C++20   | 应用与核心库                          |
-| ZufyUI        | 1.31.0  | Direct2D / DirectComposition 原生 UI  |
+| ZufyUI        | 2.0.1   | Direct2D / DirectComposition 原生 UI  |
 | Scintilla     | 5.6.2   | 文本编辑引擎                          |
 | Lexilla       | 5.5.5   | JSON / YAML / Markdown 词法高亮       |
 | nlohmann/json | 3.11.3  | JSON 解析、校验、格式化（保留键顺序） |

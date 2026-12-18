@@ -250,8 +250,6 @@ namespace easypad
         void ApplyWindowBackdrop();
         void ApplyWindowIcon();
         void SetWhitespaceVisible(bool visible);
-        /** @brief 关闭大尺寸元素的离屏缓存，降低常驻显存/内存占用。 */
-        void TrimStartupMemory();
 
         /** @brief 注册整窗文件拖放：拖入即加载，并提供全窗口视觉反馈。 */
         void SetupFileDrop();
@@ -440,7 +438,6 @@ namespace easypad
         std::vector<std::wstring> previewPlainLines_;
         /** @brief 渲染行 → 源码行（纯文本，单调递增映射）。 */
         std::vector<int> previewSourceLines_;
-        ZufyUI::Connection drawOverlayConnection_;
         Microsoft::WRL::ComPtr<IDropTarget> editorDropTarget_;
         Microsoft::WRL::ComPtr<IDropTarget> editorHostDropTarget_;
         HICON iconLarge_ = nullptr;

@@ -1385,8 +1385,6 @@ namespace easypad
             dialog->SetBackdrop(ZufyUI::Backdrop::None, tint);
 
             auto titleBar = std::make_shared<ZufyUI::DefaultTitleBar>();
-            titleBar->SetShowIcon(true);
-            titleBar->SetShowTitle(true);
             titleBar->SetBackgroundColor(palette.surfaceAlt);
             titleBar->SetTitleColor(palette.text);
             dialog->SetCustomTitleBar(titleBar);
@@ -1394,10 +1392,7 @@ namespace easypad
             dialog->SetBorderColor(ToColorRef(palette.border));
             if (HICON icon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101)))
             {
-                SendMessageW(dialog->GetHwnd(), WM_SETICON, ICON_BIG,
-                    reinterpret_cast<LPARAM>(icon));
-                SendMessageW(dialog->GetHwnd(), WM_SETICON, ICON_SMALL,
-                    reinterpret_cast<LPARAM>(icon));
+                dialog->SetIcon(icon, icon);
             }
             return dialog;
         }

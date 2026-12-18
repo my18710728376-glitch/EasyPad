@@ -1,4 +1,4 @@
-﻿# ZufyUI API Reference
+# ZufyUI API Reference
 
 > This document covers the entire public API of the ZufyUI framework, **organized by usage category** (not by code/header order).
 > Companion reading: [Project README & build](https://github.com/zhc9968/ZufyUI/blob/master/README.en.md).
@@ -514,6 +514,7 @@ virtual void OnKeyDown/Up(WPARAM,LPARAM);  virtual void OnChar(wchar_t);
 virtual void OnFocus()/OnBlur();
 virtual void UpdateAnimation(float dt);  virtual bool HasActiveAnimation() const;
 virtual bool OnMouseWheel(float dx, float dy);
+virtual bool OnMouseWheelAt(float x, float y, float dx, float dy);   // defaults to old virtual
 virtual bool IsTextInput() const;  virtual bool AcceptsTab() const;  virtual bool IsFocusable() const;
 virtual Rect GetImeCandidateRect() const;  virtual void SetCompositionText(...);
 // element signals
@@ -521,6 +522,7 @@ ZSignal<> MouseEnter, MouseLeave, Focused, Blurred;
 ZSignal<float,float> MouseMove, MouseDown, MouseUp;
 ZSignal<WPARAM,LPARAM> KeyDown, KeyUp;   ZSignal<wchar_t> Char;
 ```
+- The window prefers `OnMouseWheelAt`, passing the current DIP position; its default implementation forwards to the legacy `OnMouseWheel`. Scroll containers use it to force the bar's axis and return false at the limit so the wheel bubbles.
 
 ###block_red_start
 **Pitfall**
@@ -578,10 +580,14 @@ virtual std::optional<FontSpec> GetTypeDefaultFont() const;  FontSpec GetEffecti
 
 ```cpp
 void SetShadow(bool);  bool HasShadow() const;
+enum class ShadowMode { Filled, Outer, OuterInner };
+void SetShadowMode(ShadowMode);   ShadowMode GetShadowMode() const;
 void SetShadowColor(Color); SetShadowBlur(float); SetShadowOffset(float,float); SetShadowCornerRadius(float);
 float GetShadowExtent() const;
 ```
-- Shadows only apply to **cached** elements (`Card` enables cache when a shadow is set).
+- Uncached elements draw shadows directly in the normal composition pass; explicitly cached elements bake the shadow into their bitmap. `Card` is uncached by default.
+- `Filled` keeps the legacy cumulative fill; `Outer` cuts out the object silhouette and keeps only the outer halo; `OuterInner` adds an inward-fading edge shadow. All elements default to `Outer`; other modes are opt-in.
+- `Card` draws its own shadow from the resolved Provider corner radius and inset visible background bounds; the Window no longer draws Card shadows, preventing misalignment.
 
 ## Debug counters (per element)
 
@@ -607,9 +613,11 @@ void RemoveChild(std::shared_ptr<UIElement>);  void RemoveChildAt(int);  void In
 void SetSpacing(float);
 void SetJustify(Justify);              // main axis: Start/Center/End/SpaceBetween/SpaceAround
 void SetCrossAlign(LayoutAlignment);   // cross axis; Stretch is the compatibility default
+void SetFitToAvailable(bool);          // RowBox: proportionally fit a constrained parent; default false
 ```
 - `ColumnBox` fills width, no vertical stretch; `RowBox` the opposite.
 - `Justify` distributes leftover only when no child is flex/stretching; `CrossAlign` set to Center/Start/End uses the child's desiredSize instead of forcing a fill.
+- `RowBox::SetFitToAvailable(true)` shrinks children proportionally inside a finite parent, preventing ordinary form rows from widening the page; keep it `false` for rows designed to scroll horizontally.
 
 ###block_red_start
 **Pitfall**
@@ -647,14 +655,18 @@ class LayoutHost : public UIElement {
 };
 class Card : public LayoutHost { DefaultPadding=12; DefaultCornerRadius=8; ... };
 void SetHoverAnimationEnabled(bool);   bool IsHoverAnimationEnabled() const;   // default false
+void SetClickEnabled(bool);   bool IsClickEnabled() const;   ZSignal<> Clicked;   // whole-card click
+void SetPressedBackgroundColor(Color);
+void SetPressAnimationSpeed(float);
 void SetContent(const std::wstring& title, const std::wstring& description, std::shared_ptr<UIElement> action=nullptr);
 class Page : public LayoutHost { DefaultPadding=10; ... };
 void Page::SetScrollableContent(std::shared_ptr<UIElement> content);   // one line: wrap in ScrollViewer(fill)+8px
 ```
 - `LayoutHost` is a single-content host; `Card` is a rounded/bordered static card with no hover animation by default; opt in with `SetHoverAnimationEnabled(true)` or by setting hover colors/speed. `Page` is the page container for `TabView`/`PageHost`.
+- `SetClickEnabled(true)` makes the whole card a click target (hand cursor, Hover, Pressed, `Clicked`); defaults use theme `ControlHover` / `ControlPressed`, with continuous press/release animation. Suitable for navigation and feature cards.
 - `SetContentAlignment(Center, Center)` centers Page/Card content; default `Stretch` keeps old behaviour.
 - With no content, explicit `SetWidth/SetHeight` on `Card/Page` still applies; a `ScrollViewer` without content also returns its explicit/finite viewport size.
-- `Card::UseCache()` = `HasShadow()`; `Page::UseCache()` = false.
+- `Card::UseCache()` defaults to false; setting a shadow does not implicitly enable caching. Opt in with `SetUseCache(true)`. `Page::UseCache()` = false.
 
 ## PageHost (page host / transitions)
 
@@ -749,6 +761,33 @@ inline static std::function<void(Window&)> DefaultWindowSetup;
 **Pitfall**
 
 - `Create` does **not** auto-`Show` (since v1.8.0). `RunModal` disables the owner (`EnableWindow(FALSE)`) and deliberately does **not** use `IsDialogMessage`.
+###block_red_end
+
+## Window privacy and borderless fullscreen (v2.0.1)
+
+```cpp
+enum class DisplayAffinity { Allow, ExcludeFromCapture, MonitorOnly };
+inline static DisplayAffinity DefaultDisplayAffinity = DisplayAffinity::Allow;
+bool Window::SetDisplayAffinity(DisplayAffinity);
+Window::DisplayAffinity Window::GetDisplayAffinity() const;
+bool Window::IsDisplayAffinityApplied() const;
+bool Window::SetApplicationDisplayAffinity(DisplayAffinity);
+bool Window::SetFullscreen(bool);   bool Window::EnterFullscreen();   bool Window::ExitFullscreen();
+bool Window::ToggleFullscreen();    bool Window::IsFullscreen() const;
+ZSignal<DisplayAffinity, bool> Window::DisplayAffinityChanged;
+ZSignal<bool> Window::FullscreenChanged;
+```
+- `ExcludeFromCapture` maps to `WDA_EXCLUDEFROMCAPTURE` and requires Windows 10 2004+; `MonitorOnly` maps to the compatible `WDA_MONITOR` protected-content behaviour. `Allow` restores capture.
+- A per-window setting applies immediately to an existing HWND; if set before creation it is cached and applied during `Create` / first show. `SetApplicationDisplayAffinity` updates every current window and becomes the default for future windows.
+- The setter return value reports whether the system accepted the policy; failure does not close the window. Inspect `IsDisplayAffinityApplied()` and `DisplayAffinityChanged` for the actual state.
+- Fullscreen is a borderless cover of the current monitor; it does not change display resolution or take exclusive display ownership. Entering saves window style, placement and title-bar state; exiting restores them, and DPI/display changes refit the monitor.
+- Fullscreen hides the custom title bar by default. Menu bars, status bars and page content remain application-controlled.
+
+###block_red_start
+**Pitfall**
+
+- Capture protection is Win32 `SetWindowDisplayAffinity`, not a DWM corner/material attribute; support varies by Windows version and graphics capture backend, so always check the result.
+- Fullscreen requires a created HWND. Do not call the same direction repeatedly from `FullscreenChanged`; query `IsFullscreen()` first.
 ###block_red_end
 
 
@@ -1070,12 +1109,16 @@ void SetSelectedIndex(int);  int GetSelectedIndex() const;             // filter
 void SetSelectedSourceIndex(int);  int GetSelectedSourceIndex() const; // v1.15.0: source index
 void SetItemDisabled(int visibleIndex, bool);   // persists by source index
 void SetEditable(bool);  void SetFilterEnabled(bool);  void ApplyFilter();
+void SetMaxPopupWidth(float);   float GetMaxPopupWidth() const;   // popup width cap
+void SetAutoSizeToContent(bool);   bool IsAutoSizeToContent() const;   // default false
 ```
 
 ###block_red_start
 **Pitfall**
 
 - the dropdown draws on the global `DrawOverlay` and may exceed the control's bounds.
+- the popup defaults to a 360 px maximum width; long items ellipsize instead of stretching forever.
+- the collapsed control keeps its configured width by default; opt into growth with `SetAutoSizeToContent(true)`.
 - `GetSelectedIndex()` is the **filtered/visible** index; `SetItemDisabled` persists by **source** index (v1.15.0).
 ###block_red_end
 
@@ -1206,6 +1249,7 @@ float GetScrollOffsetX/Y() const;
 **Pitfall**
 
 - `Hidden` still allows programmatic/wheel scrolling.
+- Default wheel step is 42 DIP with `animationSpeed = 14` and frame-wise exponential smoothing; `SetScrollWheelStep` changes distance and `SetAnimationSpeed` changes convergence speed. High-frequency wheel/trackpad events no longer restart the animation origin.
 ###block_red_end
 
 - **`Version`**: `v1.18.0` — `ScrollViewer::UseCache()==false`.
@@ -1911,13 +1955,14 @@ enum class ThemeRole { Text, TextSecondary, TextDisabled, TextOnAccent,
     ScrollTrack, ScrollThumb, ScrollThumbHover,
     Danger, Warning, Success, Info, Shadow, Count };
 struct Theme { Color colors[(int)ThemeRole::Count]; FontSpec font, fontCaption, fontMono;
-    float cornerRadius; bool isDark; std::wstring name;
+    float cornerRadius; float surfaceOpacity; bool isDark; std::wstring name;
     Color Get(ThemeRole) const;   void Set(ThemeRole, Color);
     static Theme Light();   static Theme Dark();   static Theme HighContrast(); };
 
 // app level
 void ThemeManager::SetAppTheme(const Theme&);   void ThemeManager::SetLight/DarkAppTheme();
 Theme& ThemeManager::AppTheme();   bool ThemeManager::IsDark();
+void ThemeManager::SetSurfaceOpacity(float);   float ThemeManager::GetSurfaceOpacity();
 // follow system (registry AppsUseLightTheme + DWM AccentColor; auto re-resolve on WM_SETTINGCHANGE etc.)
 void ThemeManager::SetFollowSystem(bool);   bool ThemeManager::IsFollowingSystem();
 bool ThemeManager::SystemPrefersDark();   Color ThemeManager::SystemAccent();   Theme ThemeManager::SystemTheme();
@@ -1938,6 +1983,7 @@ ZSignal<Window*> UIZSignals::ThemeChanged;   // nullptr = app-wide
 ZSignal<Window*> UIZSignals::ThemeReapply;   // re-apply to visible subtree after page/tab switch
 ```
 - Color priority: **explicit instance color > window theme > app theme**. Once a control's `Set*Color` is called explicitly it is flagged "user-colored" and the theme **no longer overrides it**; all other controls follow the theme.
+- `Theme::surfaceOpacity` defaults to `0.40` for large surfaces (Card, List/Table/Tree, Tab content, Expander, Drawer), allowing the window Acrylic/Mica through; High Contrast defaults to `1.0`. Adjust globally with `ThemeManager::SetSurfaceOpacity()` or per element with `SetSurfaceOpacity()` / `StyleTokens::SurfaceOpacity`.
 
 ###block_red_start
 **Pitfall**
@@ -1946,6 +1992,77 @@ ZSignal<Window*> UIZSignals::ThemeReapply;   // re-apply to visible subtree afte
 ###block_red_end
 
 - **`Version`**: introduced in `v1.19.0`; window periphery (caption buttons) follows the **system** theme, not the window theme; `WM_SETTINGCHANGE/WM_THEMECHANGED/WM_DWMCOLORIZATIONCOLORCHANGED/WM_SYSCOLORCHANGE` auto re-resolve.
+
+###chapter: Style Provider | resources, templates, states (v2.0.0)
+
+> A theme does not rewrite a control. It connects the control's existing paint logic to replaceable visual values. Animation, hit-testing, layout, scrolling and clipping remain the control's responsibility; the provider decides colors, fills, corners, borders, fonts and part templates.
+
+```cpp
+enum class StyleState : uint32_t {
+    Normal, Hover, Pressed, Selected, Checked, Focused, Disabled,
+    Expanded, Dragging, Indeterminate, Invalid
+};
+struct StyleFill {
+    enum class Kind { Inherit, None, Solid, LinearGradient };
+    static StyleFill None();
+    static StyleFill Solid(Color);
+    static StyleFill Linear(float x1, float y1, float x2, float y2,
+                            std::vector<StyleGradientStop>);
+};
+struct StyleCorners {
+    StyleCorners(); explicit StyleCorners(float uniform);
+    StyleCorners(float tl, float tr, float br, float bl);
+};
+using StyleValue = std::variant<Color, float, bool, Thickness,
+                                FontSpec, StyleFill, StyleCorners>;
+
+class StyleProvider {
+public:
+    virtual StyleSnapshot ResolveBase(const StyleQuery&, const StyleSnapshot&);
+    virtual StyleSnapshot ResolveResources(const StyleQuery&) const;
+    virtual StyleSnapshot ResolveState(const StyleQuery&) const;
+    virtual std::shared_ptr<const ControlTemplate>
+        ResolveTemplate(const TemplateQuery&) const;
+};
+class StyleSheetProvider : public StyleProvider {
+public:
+    StyleRule& AddRule(std::wstring controlType = {});
+    StyleRule& AddResourceRule(std::wstring controlType = {});
+    void Clear();
+};
+void Window::SetStyleProvider(std::shared_ptr<const StyleProvider>);
+void Window::ClearStyleProvider();
+void Window::RefreshStyle();
+void Window::SetUseAppStyleProvider(bool = true);
+StyleSnapshot Window::ResolveStyle(const UIElement*, std::wstring_view part,
+    StyleState, const StyleSnapshot& fluentDefaults, int item = -1,
+    int subItem = -1, std::wstring_view controlType = {});
+std::shared_ptr<const ControlTemplate> Window::ResolveTemplate(
+    const UIElement*, std::wstring_view region, StyleState,
+    std::shared_ptr<const ControlTemplate> fluentDefault = nullptr,
+    int item = -1, int subItem = -1,
+    std::wstring_view controlType = {});
+void StyleManager::SetAppProvider(std::shared_ptr<const StyleProvider>);
+void StyleManager::ClearAppProvider();   void StyleManager::Invalidate();
+void UIElement::AddStyleClass(const std::wstring&);
+void UIElement::SetStyleValue(uint64_t, StyleValue);
+void UIElement::SetStyleValueForPart(const std::wstring&, uint64_t, StyleValue);
+```
+
+- **Cascade order**: the control's existing Fluent defaults → app provider → window provider → element values (`SetStyleValue`) → element part values (`SetStyleValueForPart`). A later write wins, so the built-in Fluent appearance remains the exact baseline.
+- **Rule order**: `AddResourceRule` runs before state rules. In the same layer, more `controlType`, `part` and class constraints become more specific, and more required state bits also become more specific. Equal specificity follows insertion order, with the later rule winning.
+- `StyleTokens` covers colors, fills, fonts, borders, corners, opacity, rows, headers, indicators and scrollbars. Use `StyleFill::None()` to let the window Acrylic/Mica backdrop show through a control.
+- Control types and parts are semantic names such as `Button/root`, `TextBox/root`, `ListView/row`, `ComboBox/dropdown.item`, `Menu/item` and `Tooltip/root`. Providers never receive layout internals; they receive a `StyleQuery`.
+- `ControlTemplate` / `TemplateNode` replace part structure, spacing and indicator metrics. When no template is returned, the control keeps its Fluent template.
+- With no provider, a window uses the default Fluent fast path and does not build rule queries. A custom provider changes paint values only and must not change animation, hit-testing, scrolling or clipping.
+###block_red_start
+**Pitfall**
+
+- Do not use a provider to expand a rounded visual beyond the control rectangle. Rounded fills are inset from the control bounds and must stay inside parent/list geometry.
+- State animation must not darken before it lightens. Blend directly from the current visual value to the target value; apply this to buttons, dropdown rows and caption buttons as well.
+###block_red_end
+
+- **`Version`**: the three-layer provider system was introduced in `v2.0.0`. This phase does not expose arbitrary Direct2D `PaintOverride`, background images or per-control Acrylic composition; those belong to a later paint-plugin layer.
 
 ###chapter: DSL | Fluent construction (ZufyUIDsl.h, v1.19.4; extended in v1.20.0)
 
@@ -2125,7 +2242,7 @@ WindowApp ZApp();
 - Usage: `using namespace ZufyUI::dsl;` then `ZRow(ZBtn(L"OK").size(100,36).on<&Button::Clicked>([]{...}), ...)`. Every short factory uses a `Z` prefix, so combining it with `using namespace ZufyUI;` no longer collides with class names.
 - **`add()` dispatches on the container's real API**: `ColumnBox`/`RowBox`/`Label` → `AddChild`; `PageHost` → `AddPage` (non-`Page` arguments are skipped); `GridLayout` needs coordinates, so use `.cell(row,col,child[,rowSpan,colSpan])` or `dsl::ZCell(...)`. Null children (`nullptr` / empty `Ref`) are always ignored — no null dereference.
 - **ZGrid coordinates**: `ZGrid(ZCell(1,2,ZLbl(L"x")), ZCell(0,0,btn,1,2))` places cells explicitly; bare children are still accepted (old behaviour: `(i,0)` in order), so existing code is unaffected.
-- **Window builder**: `dsl::ZApp()` → `WindowApp` (chain `size/title/resizable/corner/backdrop/minSize/position/frameRateLimit/theme/useAppTheme/dropTarget/icon/titleBarVisible/showTitleText/menuBarInTitleBar/root/titleBar/menuBar/statusBar/hidden`; signals via `on<&Window::Closed>(...)`). `root()` accepts **any `Layout` subclass** (`ZCol`/`ZRow`/`ZGrid`), and `titleBar/menuBar/statusBar` take a `Ref<T>` directly.
+- **Window builder**: `dsl::ZApp()` → `WindowApp` (chain `size/title/resizable/corner/backdrop/minSize/position/frameRateLimit/theme/useAppTheme/dropTarget/icon/titleBarVisible/showTitleText/menuBarInTitleBar/fullscreen/displayAffinity/root/titleBar/menuBar/statusBar/hidden`; signals via `on<&Window::Closed>(...)`). `root()` accepts **any `Layout` subclass** (`ZCol`/`ZRow`/`ZGrid`), and `titleBar/menuBar/statusBar` take a `Ref<T>` directly.
 - **Per-control sugar** (**SFINAE-gated**: exists only when the control has the method): `text/checked/value/placeholder/padding(float and Thickness)/category/series/slice/item/menu/separator/submenu/items/rows/cols/header/cell/root(s)/background/textColor/spacing(f and h,v)/align/image/imageFit`; extra short factories: `ZPage()`/`ZMenu()`/`ZSettings()`/`ZRadioGroup()`/`ZScrollBar()`/`ZGlyph()`.
 
 ###block_red_start
@@ -2183,7 +2300,7 @@ inline void SetDebugEnabled(bool);   inline bool IsDebugEnabled();
 - send commands with a timeout (`SendMessageTimeout` without `SMTO_BLOCK`), or the debugger hangs when the target is busy. `ZUFYUI_DEBUG` is a **compile-time** switch (logging); `SetDebugEnabled` is a **runtime** switch (channel/stats) — do not conflate.
 ###block_red_end
 
-###chapter: Version digest | v1.15.0 → v1.29.1
+###chapter: Version digest | v1.15.0 → v2.0.1
 
 > Only the changes that affect your code are listed.
 
@@ -2298,6 +2415,10 @@ inline void SetDebugEnabled(bool);   inline bool IsDebugEnabled();
   - **New · `Drawer`**: left/right/top/bottom × Overlay / Push / Permanent; rounded scrim, rounded panel/border/outer shadow, Esc and outside-click dismiss.
   - **New · `Window::AddKeyHandler / RemoveKeyHandler`**: temporary window-level key handlers.
   - **Improvement**: `ScrollViewer` clip bleed follows the content `GetBleed()`; tests renamed to `zufyui_tests`, signal-focused and Drawer tests added (213 assertions).
+- **v2.0.1**: added per-window/app-wide `DisplayAffinity` capture protection, the app default, applied-state reporting and change signal; added borderless monitor fullscreen that restores style, placement and title-bar state, refits after DPI/display changes, and is demonstrated with F11 / Esc.
+- **v2.0.0**: adds the resource/template/state three-layer `StyleProvider` with app, window, element and part cascades; the built-in Fluent baseline plus Gallery, vendor-gradient and compact examples; 40% translucent large surfaces with global/per-element overrides; whole-card interaction, no default card cache and `Filled/Outer/OuterInner` shadows; unified Row/ComboBox/ScrollViewer width constraints, scrollbar-axis routing, post-wheel Hover refresh and frame-wise exponential scrolling.
+- **v1.31.0**: `TableView` gains precise cell hit-testing, no-scroll selection restore and scroll-offset access; `Label::SetText` invalidates its cache explicitly; `ComboBox` drawing, hit-testing, animation and width clamping share the final popup geometry; Home/End and in-row arrow navigation skip unusable menu items.
+- **v1.30.0**: context menus support horizontal `MenuItem::Type::Row` rows (2–6 columns, Inline/IconTop, Equal/ContentFit, in-row dividers, independent states, glyph/image icons, shortcuts and submenus); menu-bar placement again honors the content root's margins.
 - **v1.29.1**: fixed PageHost EaseOut reverse progress, animated hit-test transforms and page-removal indices; `OnPointerCancel` is wired to `WM_CANCELMODE/WM_CAPTURECHANGED` with an OLE drag-out exemption; `Opening`/`Opened` work again for menus and non-DWM windows.
 - **v1.29.0**: pointer/focus/input feedback (cursor states, pointer cancel, TextBox focus styling/caret/password eye, ComboBox keyboard, Slider release, data-view/scrollbar/Expander cursors); window transitions (`SetTransitionDurations` / `PresentationState` / `DefaultWindowSetup`); menu `QueueToUIThread` and PageHost reverse navigation; Expander/SettingsList/chart font inheritance, MenuBar/Button/EnsureVisible fixes; API doc mojibake and chapter 8 title fixes.
 - **v1.28.0**: nonblocking Present / high-refresh pacing (`SetNonBlockingPresent` / `SetDisplayFramePacing` / `GetDisplayRefreshHz`); private `IDWriteFontCollection`; UIA root/child provider teardown and `WM_DESTROY` event-map cleanup; menus opt into the same presentation policy by default.

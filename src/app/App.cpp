@@ -570,6 +570,8 @@ namespace easypad
             theme.isDark = config.dark;
             theme.name = text::utf8ToWide(config.name);
             theme.cornerRadius = 12.0f;
+            // EasyPad 使用 Backdrop::None 与不透明表面色；关闭 ZufyUI 2.0 默认的大表面半透明。
+            theme.surfaceOpacity = 1.0f;
 
             const uint32_t toward = config.dark ? 0xFFFFFF : 0x000000;
             const uint32_t hover = MixThemeColor(config.surfaceAlt, toward, config.dark ? 0.10f : 0.05f);
@@ -1742,7 +1744,6 @@ namespace easypad
 
     App::~App()
     {
-        drawOverlayConnection_.disconnect();
         if (editor_ && editor_->IsValid())
         {
             HWND editorHwnd = editor_->GetWindowHandle();
@@ -2015,7 +2016,7 @@ namespace easypad
         window_.SetBorderColor(ToColorRef(
             ZufyUI::ThemeManager::AppTheme().Get(ZufyUI::ThemeRole::Border)));
         ApplyWindowBackdrop();
-        window_.BackdropUnsupported.connect([this]()
+        window_.Connect(window_.BackdropUnsupported, [this]()
         {
             const ZufyUI::Color color = ZufyUI::ThemeManager::AppTheme()
                 .Get(ZufyUI::ThemeRole::Backdrop);
@@ -2025,7 +2026,7 @@ namespace easypad
                 | static_cast<DWORD>(std::lround(color.b * 255.0f));
             window_.SetBackdrop(ZufyUI::Backdrop::None, tint);
         });
-        window_.Closing.connect([this](bool* cancel)
+        window_.Connect(window_.Closing, [this](bool* cancel)
         {
             // 关闭前先落盘会话（含未保存内容），与关闭确认结果无关，避免异常退出丢失
             SaveSession();
@@ -2089,7 +2090,6 @@ namespace easypad
         UpdateStatus();
         UpdateWindowTitle();
         single_instance::MarkWindow(window_.GetHwnd());
-        TrimStartupMemory();
         return true;
     }
 
@@ -2132,12 +2132,12 @@ namespace easypad
         }
 
         window_.SetDropTargetEnabled(true);
-        window_.DragEnter.connect([this](ZufyUI::DragEventArgs& e) { HandleDragOver(e); });
-        window_.DragOver.connect([this](ZufyUI::DragEventArgs& e) { HandleDragOver(e); });
-        window_.DragLeave.connect([this](ZufyUI::DragEventArgs&) { SetDropActive(false); });
-        window_.Drop.connect([this](ZufyUI::DragEventArgs& e) { HandleFileDrop(e); });
+        window_.Connect(window_.DragEnter, [this](ZufyUI::DragEventArgs& e) { HandleDragOver(e); });
+        window_.Connect(window_.DragOver, [this](ZufyUI::DragEventArgs& e) { HandleDragOver(e); });
+        window_.Connect(window_.DragLeave, [this](ZufyUI::DragEventArgs&) { SetDropActive(false); });
+        window_.Connect(window_.Drop, [this](ZufyUI::DragEventArgs& e) { HandleFileDrop(e); });
 
-        drawOverlayConnection_ = ZufyUI::UIZSignals::DrawOverlay.connect(
+        window_.Connect(ZufyUI::UIZSignals::DrawOverlay,
             [this](ZufyUI::Window* window, ID2D1RenderTarget* renderTarget)
             {
                 if (window == &window_)
@@ -2315,7 +2315,7 @@ namespace easypad
         outlineSidebarMenuItem_->text = L"显示大纲侧边栏";
         outlineSidebarMenuItem_->checkable = true;
         outlineSidebarMenuItem_->checked = outlineSidebarVisible_;
-        outlineSidebarMenuItem_->Clicked.connect([this]()
+        window_.Connect(outlineSidebarMenuItem_->Clicked, [this]()
         {
             SetOutlineSidebarVisible(outlineSidebarMenuItem_ && outlineSidebarMenuItem_->checked);
         });
@@ -5777,30 +5777,10 @@ namespace easypad
             MAKEINTRESOURCEW(kAppIconResourceId), IMAGE_ICON, largeSize, largeSize, 0));
         iconSmall_ = static_cast<HICON>(LoadImageW(instance,
             MAKEINTRESOURCEW(kAppIconResourceId), IMAGE_ICON, smallSize, smallSize, 0));
-        if (iconLarge_ != nullptr)
+        if (iconLarge_ != nullptr || iconSmall_ != nullptr)
         {
-            SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(iconLarge_));
-        }
-        if (iconSmall_ != nullptr)
-        {
-            SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(iconSmall_));
-        }
-    }
-
-    void App::TrimStartupMemory()
-    {
-        // 编辑/预览面板覆盖面积大且内容随输入、滚动频繁变化，离屏缓存命中率低，
-        // 却会额外持有一份与面板等大的位图（高 DPI 下成倍放大）。
-        // 工具栏等小面积卡片保留缓存，以维持悬停动画的流畅度。
-        const std::shared_ptr<ZufyUI::UIElement> largeSurfaces[] = {
-            editorPane_, previewCard_, problemsCard_
-        };
-        for (const std::shared_ptr<ZufyUI::UIElement>& surface : largeSurfaces)
-        {
-            if (surface)
-            {
-                surface->SetUseCache(false);
-            }
+            // 2.0 起 SetIcon 会同时同步原生窗口和自定义标题栏图标。
+            window_.SetIcon(iconLarge_, iconSmall_);
         }
     }
 

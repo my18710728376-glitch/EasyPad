@@ -276,8 +276,6 @@ namespace easypad
             dialog->SetBackdrop(ZufyUI::Backdrop::None, tint);
 
             auto titleBar = std::make_shared<ZufyUI::DefaultTitleBar>();
-            titleBar->SetShowIcon(true);
-            titleBar->SetShowTitle(true);
             titleBar->SetMinimizeVisible(false);
             titleBar->SetMaximizeVisible(false);
             titleBar->SetBackgroundColor(GetUiPalette().surfaceAlt);
@@ -287,36 +285,10 @@ namespace easypad
             dialog->SetBorderColor(ToColorRef(GetUiPalette().border));
             if (HICON icon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101)))
             {
-                SendMessageW(dialog->GetHwnd(), WM_SETICON, ICON_BIG,
-                    reinterpret_cast<LPARAM>(icon));
-                SendMessageW(dialog->GetHwnd(), WM_SETICON, ICON_SMALL,
-                    reinterpret_cast<LPARAM>(icon));
+                dialog->SetIcon(icon, icon);
             }
-
-            RECT ownerRect{};
-            GetWindowRect(owner.GetHwnd(), &ownerRect);
-            const int dpi = static_cast<int>(GetDpiForWindow(owner.GetHwnd()));
-            const float scale = (dpi > 0 ? dpi : 96) / 96.0f;
-            const int dialogW = static_cast<int>(width * scale);
-            const int dialogH = static_cast<int>(height * scale);
-            int x = ownerRect.left + ((ownerRect.right - ownerRect.left) - dialogW) / 2;
-            int y = ownerRect.top + ((ownerRect.bottom - ownerRect.top) - dialogH) / 2;
-
-            // GetWindowRect 返回物理像素，而 SetPosition 接收 DIP；同时把对话框限制在显示器工作区内。
-            MONITORINFO monitorInfo{};
-            monitorInfo.cbSize = sizeof(monitorInfo);
-            const HMONITOR monitor = MonitorFromWindow(owner.GetHwnd(), MONITOR_DEFAULTTONEAREST);
-            if (GetMonitorInfoW(monitor, &monitorInfo))
-            {
-                const int maxX = std::max(static_cast<int>(monitorInfo.rcWork.left),
-                    static_cast<int>(monitorInfo.rcWork.right) - dialogW);
-                const int maxY = std::max(static_cast<int>(monitorInfo.rcWork.top),
-                    static_cast<int>(monitorInfo.rcWork.bottom) - dialogH);
-                x = std::clamp(x, static_cast<int>(monitorInfo.rcWork.left), maxX);
-                y = std::clamp(y, static_cast<int>(monitorInfo.rcWork.top), maxY);
-            }
-            dialog->SetPosition(MulDiv(x, 96, dpi > 0 ? dpi : 96),
-                MulDiv(y, 96, dpi > 0 ? dpi : 96));
+            // 由框架按 owner 所在显示器居中并夹取到工作区，避免手写物理像素/DIP 换算。
+            dialog->SetPlacement(ZufyUI::Window::Placement::CenterOwner);
             return dialog;
         }
 
