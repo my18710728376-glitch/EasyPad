@@ -4,7 +4,7 @@
 
 界面使用 Direct2D / DirectComposition 绘制，编辑核心由 Scintilla 5 + Lexilla 提供；核心业务逻辑与 UI 解耦为独立的 `easypad_core` 静态库，可单独构建和测试。
 
-当前版本：**1.5.0**
+当前版本：**2.0.0**
 
 ---
 
