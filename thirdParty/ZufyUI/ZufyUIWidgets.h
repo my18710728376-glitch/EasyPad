@@ -8947,6 +8947,7 @@ namespace ZufyUI {
         Color color = Color::FromArgb(255, 30, 30, 30);
         Color background = Color::FromArgb(0, 0, 0, 0);    // 非透明时绘制该 Run 的背景色块
         bool underline = false;
+        int mathId = -1;                                   // 行内公式占位标记（预览控件叠绘用）
     };
 
     /** @brief 富文本行级背景带（用于代码块等整块底色）。行号区间为闭区间。 */
@@ -9102,6 +9103,7 @@ namespace ZufyUI {
         // ---------- 只读富文本 ----------
         void SetRichText(const std::vector<std::vector<TextRun>>& lines) {
             rich_ = lines;
+            richLineMinHeights_.clear();
             bands_.clear();
             grids_.clear();
             hoverTableId_ = -1;
@@ -9119,6 +9121,13 @@ namespace ZufyUI {
         }
         void SetRichLineBands(std::vector<RichLineBand> bands) {
             bands_ = std::move(bands);
+            RequestRepaint();
+        }
+        /** @brief 为指定富文本行设置最小行高（用于图片 / 流程图等嵌入块占位）。 */
+        void SetRichLineMinHeights(std::vector<float> heights) {
+            richLineMinHeights_ = std::move(heights);
+            metricsDirty_ = true;
+            InvalidateLayout();
             RequestRepaint();
         }
         void SetRichTableGrids(std::vector<RichTableGrid> grids) {
@@ -10720,6 +10729,7 @@ namespace ZufyUI {
             }
 
             for (int l = 0; l < n; ++l) { lineY_[l] = y; BuildLine(l); float h = lineCache_[l].height;
+                if (l < (int)richLineMinHeights_.size()) h = max(h, richLineMinHeights_[(size_t)l]);
                 // 结构化表格行按主题行高（含换行内容）排版；文字由单元格渲染器垂直居中
                 for (const TableMeasure& measure : tableMeasures) {
                     const RichTableGrid& g = *measure.grid;
@@ -10914,6 +10924,7 @@ namespace ZufyUI {
         std::vector<int> lineOffsets_;
         std::vector<std::vector<TextRun>> rich_;
         std::vector<RichLineBand> bands_;
+        std::vector<float> richLineMinHeights_;
         std::vector<RichTableGrid> grids_;
         std::vector<LineEntry> lineCache_;
         std::vector<float> lineY_, lineH_;

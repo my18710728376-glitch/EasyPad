@@ -101,6 +101,48 @@ namespace easypad
                 reinterpret_cast<LPARAM>(pixels));
         }
 
+        /** @brief 折叠箭头悬浮底占用的独立 marker 编号（避开 21..24 历史标记与 25..31 折叠标记）。 */
+        constexpr int kFoldHoverMarker = 20;
+
+        /** @brief 生成 VS Code 风格折叠悬浮底：16×16 抗锯齿中性圆角方块（半透明）。 */
+        void DefineFoldHoverMarker(HWND sciWindow, int marker, int rgb, float opacity)
+        {
+            constexpr int kSize = 16;
+            const float red = static_cast<float>(GetRValue(rgb));
+            const float green = static_cast<float>(GetGValue(rgb));
+            const float blue = static_cast<float>(GetBValue(rgb));
+            const float center = kSize * 0.5f;
+            const float halfExtent = 7.0f;
+            const float radius = 4.0f;
+
+            unsigned char pixels[kSize * kSize * 4] = {};
+            for (int y = 0; y < kSize; ++y)
+            {
+                for (int x = 0; x < kSize; ++x)
+                {
+                    const float px = static_cast<float>(x) + 0.5f;
+                    const float py = static_cast<float>(y) + 0.5f;
+                    const float qx = std::abs(px - center) - (halfExtent - radius);
+                    const float qy = std::abs(py - center) - (halfExtent - radius);
+                    const float distance = std::hypot(std::max(qx, 0.0f), std::max(qy, 0.0f))
+                        + std::min(std::max(qx, qy), 0.0f) - radius;
+                    const float coverage = std::clamp(0.5f - distance, 0.0f, 1.0f);
+                    const int offset = (y * kSize + x) * 4;
+                    pixels[offset] = static_cast<unsigned char>(red + 0.5f);
+                    pixels[offset + 1] = static_cast<unsigned char>(green + 0.5f);
+                    pixels[offset + 2] = static_cast<unsigned char>(blue + 0.5f);
+                    pixels[offset + 3] = static_cast<unsigned char>(
+                        coverage * opacity * 255.0f + 0.5f);
+                }
+            }
+
+            SendMessageW(sciWindow, SCI_RGBAIMAGESETWIDTH, kSize, 0);
+            SendMessageW(sciWindow, SCI_RGBAIMAGESETHEIGHT, kSize, 0);
+            SendMessageW(sciWindow, SCI_RGBAIMAGESETSCALE, 100, 0);
+            SendMessageW(sciWindow, SCI_MARKERDEFINERGBAIMAGE, marker,
+                reinterpret_cast<LPARAM>(pixels));
+        }
+
         /** @brief 换行匹配模式下把查询中的字面量 \n 转为实际换行。 */
         std::string ExpandSearchQuery(const std::string& query, bool newlineMode)
         {
@@ -270,7 +312,10 @@ namespace easypad
         // 行号右侧保留窄折叠边距：参考 VS Code 使用向右/向下箭头指示折叠状态，不绘制连接线；
         // 这里先定义内置箭头作为兜底，SetDefaultStyles 会按主题色生成平滑箭头图像。
         SendMessageW(sciWindow_, SCI_SETMARGINTYPEN, 2, SC_MARGIN_SYMBOL);
-        SendMessageW(sciWindow_, SCI_SETMARGINMASKN, 2, SC_MASK_FOLDERS);
+        // 折叠标记 + 悬浮圆角底 marker（鼠标经过折叠箭头时显示 VS Code 风格底色）。
+        SendMessageW(sciWindow_, SCI_SETMARGINMASKN, 2,
+            static_cast<LPARAM>(static_cast<unsigned int>(SC_MASK_FOLDERS)
+                | (1u << kFoldHoverMarker)));
         SendMessageW(sciWindow_, SCI_SETMARGINWIDTHN, 2, 16);
         SendMessageW(sciWindow_, SCI_SETMARGINSENSITIVEN, 2, TRUE);
         SendMessageW(sciWindow_, SCI_SETAUTOMATICFOLD,
@@ -316,6 +361,7 @@ namespace easypad
         {
             return;
         }
+        ClearFoldHover();
 
         ILexer5* lexer = ::CreateLexer(LexerName(language));
         if (lexer == nullptr)
@@ -816,6 +862,7 @@ namespace easypad
             return;
         }
 
+        ClearFoldHover();
         loading_ = true;
         pendingListRenumber_ = false;
         pendingDeletedText_.clear();
@@ -829,6 +876,7 @@ namespace easypad
         loading_ = false;
         UpdateLineNumberMarginWidth();
         UpdateBraceHighlight();
+        UpdateKeywordHighlight();
     }
 
     std::string EditorHost::GetText() const
@@ -911,7 +959,7 @@ namespace easypad
         SendMessageW(sciWindow_, SCI_SCROLLCARET, 0, 0);
     }
 
-    void EditorHost::GoToLine(int line)
+    void EditorHost::GoToLine(int line, bool alignTop)
     {
         if (sciWindow_ == nullptr)
         {
@@ -921,6 +969,70 @@ namespace easypad
         const int target = std::max(0, std::min(line, lineCount - 1));
         SendMessageW(sciWindow_, SCI_GOTOLINE, static_cast<WPARAM>(target), 0);
         SendMessageW(sciWindow_, SCI_SCROLLCARET, 0, 0);
+        if (alignTop)
+        {
+            // 目标行可能被折叠隐藏：确保展开后再把其显示行置顶（文档末尾会被 Scintilla 夹到最大顶行）。
+            SendMessageW(sciWindow_, SCI_ENSUREVISIBLE, static_cast<WPARAM>(target), 0);
+            const int displayLine = wrapMode_ == syntax::WrapMode::NONE
+                ? target
+                : static_cast<int>(SendMessageW(sciWindow_, SCI_VISIBLEFROMDOCLINE,
+                    static_cast<WPARAM>(target), 0));
+            SendMessageW(sciWindow_, SCI_SETFIRSTVISIBLELINE,
+                static_cast<WPARAM>(displayLine), 0);
+        }
+        FocusEditor();
+    }
+
+    void EditorHost::FoldAll(bool expand)
+    {
+        if (sciWindow_ == nullptr || !syntax::IsCodeLanguage(language_))
+        {
+            return;
+        }
+        ClearFoldHover();
+        // 全部折叠同时折叠每个嵌套层级；全部展开恢复所有层级可见。
+        const WPARAM action = expand
+            ? static_cast<WPARAM>(SC_FOLDACTION_EXPAND)
+            : static_cast<WPARAM>(SC_FOLDACTION_CONTRACT | SC_FOLDACTION_CONTRACT_EVERY_LEVEL);
+        SendMessageW(sciWindow_, SCI_FOLDALL, action, 0);
+        FocusEditor();
+    }
+
+    void EditorHost::FoldCurrentLevel(bool expand)
+    {
+        if (sciWindow_ == nullptr || !syntax::IsCodeLanguage(language_))
+        {
+            return;
+        }
+        ClearFoldHover();
+        const auto caretPosition = static_cast<Sci_Position>(
+            SendMessageW(sciWindow_, SCI_GETCURRENTPOS, 0, 0));
+        const int caretLine = static_cast<int>(
+            SendMessageW(sciWindow_, SCI_LINEFROMPOSITION, static_cast<WPARAM>(caretPosition), 0));
+        int header = caretLine;
+        const int level = static_cast<int>(SendMessageW(sciWindow_, SCI_GETFOLDLEVEL,
+            static_cast<WPARAM>(caretLine), 0));
+        if ((level & SC_FOLDLEVELHEADERFLAG) == 0)
+        {
+            // 非标题行取所在层级分组的最近祖先标题行。
+            header = static_cast<int>(SendMessageW(sciWindow_, SCI_GETFOLDPARENT,
+                static_cast<WPARAM>(caretLine), 0));
+        }
+        if (header < 0)
+        {
+            return;
+        }
+        const int lastChild = static_cast<int>(SendMessageW(sciWindow_, SCI_GETLASTCHILD,
+            static_cast<WPARAM>(header), -1));
+        const LPARAM action = expand ? SC_FOLDACTION_EXPAND : SC_FOLDACTION_CONTRACT;
+        // SCI_FOLDLINE 只切换该分组的展开状态，不改变子层级的折叠 / 展开状态。
+        SendMessageW(sciWindow_, SCI_FOLDLINE, static_cast<WPARAM>(header), action);
+        if (!expand && caretLine > header && caretLine <= lastChild)
+        {
+            // 光标位于被折叠块内部时回到折叠首行，保证折叠后光标仍然可见。
+            SendMessageW(sciWindow_, SCI_GOTOLINE, static_cast<WPARAM>(header), 0);
+            SendMessageW(sciWindow_, SCI_SCROLLCARET, 0, 0);
+        }
         FocusEditor();
     }
 
@@ -1172,6 +1284,8 @@ namespace easypad
         };
         configureBoxIndicator(3, palette.link, 64, 235);
         configureBoxIndicator(4, palette.error, 64, 240);
+        // 选中关键字全文高亮：柔和圆角底 + 细描边，沿用主题选区色以区别于搜索高亮（indicator 2）。
+        configureBoxIndicator(5, palette.selection != 0 ? palette.selection : palette.link, 76, 190);
 
         // 折叠边距与折叠按钮：沿用行号栏底色，用淡化的前景色绘制向右/向下折叠箭头。
         const int foldMarkerColor = BlendColor(palette.gutterForeground, palette.background, 0.20f);
@@ -1186,6 +1300,8 @@ namespace easypad
         }
         DefineFoldChevronMarker(sciWindow_, SC_MARKNUM_FOLDEROPEN, true, foldMarkerColor);
         DefineFoldChevronMarker(sciWindow_, SC_MARKNUM_FOLDER, false, foldMarkerColor);
+        // VS Code 风格悬浮底：中性半透明圆角方块，由鼠标命中折叠箭头时叠加。
+        DefineFoldHoverMarker(sciWindow_, kFoldHoverMarker, palette.foreground, 0.16f);
 
         SendMessageW(sciWindow_, SCI_INDICSETFORE, 0, palette.error);
         SendMessageW(sciWindow_, SCI_INDICSETFORE, 1, palette.warning != 0
@@ -2241,6 +2357,145 @@ namespace easypad
             static_cast<sptr_t>(length));
     }
 
+    void EditorHost::UpdateKeywordHighlight()
+    {
+        if (sciWindow_ == nullptr || loading_ || keywordHighlightBusy_)
+        {
+            return;
+        }
+        const std::size_t length = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETLENGTH, 0, 0));
+        const std::size_t selStart = GetSelectionStart();
+        const std::size_t selEnd = std::min(GetSelectionEnd(), length);
+
+        // 仅当选中单个不含空白的短词（关键字 / 标识符）时启用全文匹配高亮。
+        std::string query;
+        if (selEnd > selStart && selEnd - selStart <= 64)
+        {
+            const std::string candidate = GetRange(selStart, selEnd);
+            if (candidate.find_first_of(" \t\r\n") == std::string::npos)
+            {
+                query = candidate;
+            }
+        }
+        if (!query.empty() && query == keywordHighlightText_
+            && keywordHighlightRevision_ == keywordHighlightDocRevision_)
+        {
+            return;
+        }
+        if (query.empty() && keywordHighlightText_.empty())
+        {
+            return;
+        }
+
+        keywordHighlightBusy_ = true;
+        struct BusyReset
+        {
+            bool& flag;
+            ~BusyReset() { flag = false; }
+        } busyReset{ keywordHighlightBusy_ };
+
+        SendMessageW(sciWindow_, SCI_SETINDICATORCURRENT, 5, 0);
+        SendMessageW(sciWindow_, SCI_INDICATORCLEARRANGE, 0, static_cast<sptr_t>(length));
+        keywordHighlightText_.clear();
+        if (query.empty())
+        {
+            return;
+        }
+
+        // shortcut: 文档超过 2 MB 或匹配超过 2000 处时停止自动高亮, 需要时改为分块/可见区标注
+        constexpr std::size_t kMaxDocumentBytes = 2u * 1024u * 1024u;
+        constexpr std::size_t kMaxMatches = 2000;
+        if (length <= kMaxDocumentBytes)
+        {
+            const std::string documentText = GetText();
+            const bool wholeWord = IsWholeWordMatchAt(selStart, selEnd);
+            const auto matches = text::findAllMatches(documentText, query, true, wholeWord);
+            const std::size_t count = std::min(matches.size(), kMaxMatches);
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                SendMessageW(sciWindow_, SCI_INDICATORFILLRANGE,
+                    static_cast<WPARAM>(matches[i].first),
+                    static_cast<sptr_t>(matches[i].second - matches[i].first));
+            }
+        }
+        keywordHighlightText_ = query;
+        keywordHighlightDocRevision_ = keywordHighlightRevision_;
+    }
+
+    bool EditorHost::UpdateFoldHoverAt(int x, int y)
+    {
+        if (sciWindow_ == nullptr || loading_)
+        {
+            return false;
+        }
+        int line = -1;
+        const int margin0 = static_cast<int>(
+            SendMessageW(sciWindow_, SCI_GETMARGINWIDTHN, 0, 0));
+        const int margin1 = static_cast<int>(
+            SendMessageW(sciWindow_, SCI_GETMARGINWIDTHN, 1, 0));
+        const int foldWidth = static_cast<int>(
+            SendMessageW(sciWindow_, SCI_GETMARGINWIDTHN, 2, 0));
+        const int foldLeft = margin0 + margin1;
+        if (foldWidth > 0 && x >= foldLeft && x < foldLeft + foldWidth)
+        {
+            const int lineHeight = std::max(1, static_cast<int>(
+                SendMessageW(sciWindow_, SCI_TEXTHEIGHT, 0, 0)));
+            const int displayLine = static_cast<int>(
+                SendMessageW(sciWindow_, SCI_GETFIRSTVISIBLELINE, 0, 0)) + y / lineHeight;
+            const int docLine = static_cast<int>(SendMessageW(sciWindow_, SCI_DOCLINEFROMVISIBLE,
+                static_cast<WPARAM>(displayLine), 0));
+            const int lineCount = GetLineCount();
+            if (docLine >= 0 && docLine < lineCount)
+            {
+                // 折叠箭头由 Scintilla 根据折叠层级动态绘制，不在文档 marker 中；
+                // 有子层级的标题行才会显示箭头。
+                const int level = static_cast<int>(SendMessageW(sciWindow_, SCI_GETFOLDLEVEL,
+                    static_cast<WPARAM>(docLine), 0));
+                const int nextLevel = docLine + 1 < lineCount
+                    ? static_cast<int>(SendMessageW(sciWindow_, SCI_GETFOLDLEVEL,
+                        static_cast<WPARAM>(docLine + 1), 0)) & SC_FOLDLEVELNUMBERMASK
+                    : 0;
+                if ((level & SC_FOLDLEVELHEADERFLAG) != 0
+                    && (level & SC_FOLDLEVELNUMBERMASK) < nextLevel)
+                {
+                    line = docLine;
+                }
+            }
+        }
+        if (line != foldHoverLine_)
+        {
+            if (foldHoverLine_ >= 0 && foldHoverLine_ < GetLineCount())
+            {
+                SendMessageW(sciWindow_, SCI_MARKERDELETE,
+                    static_cast<WPARAM>(foldHoverLine_), kFoldHoverMarker);
+            }
+            foldHoverLine_ = line;
+            if (foldHoverLine_ >= 0)
+            {
+                SendMessageW(sciWindow_, SCI_MARKERADD,
+                    static_cast<WPARAM>(foldHoverLine_), kFoldHoverMarker);
+            }
+        }
+        return foldHoverLine_ >= 0;
+    }
+
+    void EditorHost::ClearFoldHover()
+    {
+        foldHoverTracking_ = false;
+        if (foldHoverLine_ < 0)
+        {
+            return;
+        }
+        const int line = foldHoverLine_;
+        foldHoverLine_ = -1;
+        if (sciWindow_ != nullptr && line < GetLineCount())
+        {
+            SendMessageW(sciWindow_, SCI_MARKERDELETE, static_cast<WPARAM>(line),
+                kFoldHoverMarker);
+        }
+    }
+
     void EditorHost::SetIssues(const std::vector<TextIssue>& issues)
     {
         if (sciWindow_ == nullptr)
@@ -2543,6 +2798,49 @@ namespace easypad
             return DefSubclassProc(hwnd, message, wParam, lParam);
         }
 
+        // 折叠箭头悬浮：位于可折叠行的箭头区域时叠加 VS Code 风格圆角底并显示手型光标。
+        if (message == WM_MOUSEMOVE)
+        {
+            const int x = static_cast<short>(LOWORD(lParam));
+            const int y = static_cast<short>(HIWORD(lParam));
+            const bool overFold = self->UpdateFoldHoverAt(x, y);
+            if (!self->foldHoverTracking_)
+            {
+                TRACKMOUSEEVENT tracking{};
+                tracking.cbSize = sizeof(tracking);
+                tracking.dwFlags = TME_LEAVE;
+                tracking.hwndTrack = hwnd;
+                if (TrackMouseEvent(&tracking))
+                {
+                    self->foldHoverTracking_ = true;
+                }
+            }
+            const LRESULT result = DefSubclassProc(hwnd, message, wParam, lParam);
+            if (overFold)
+            {
+                ::SetCursor(::LoadCursorW(nullptr, IDC_HAND));
+            }
+            return result;
+        }
+        if (message == WM_MOUSELEAVE)
+        {
+            self->ClearFoldHover();
+        }
+        else if (message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL)
+        {
+            self->ClearFoldHover();
+        }
+        else if (message == WM_SETCURSOR && LOWORD(lParam) == HTCLIENT)
+        {
+            POINT pt{};
+            if (::GetCursorPos(&pt) && ::ScreenToClient(hwnd, &pt)
+                && self->UpdateFoldHoverAt(pt.x, pt.y))
+            {
+                ::SetCursor(::LoadCursorW(nullptr, IDC_HAND));
+                return TRUE;
+            }
+        }
+
         // 分屏同步：由宿主决定是否接管滚轮；未接管时保持 Scintilla 原生滚动。
         if (message == WM_MOUSEWHEEL && self->callbacks_.onWheel)
         {
@@ -2637,6 +2935,7 @@ namespace easypad
                 displayLineCacheValid_ = false;   // 文本变化会改变换行后的显示行数
                 if ((notification->modificationType & (SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT)) != 0)
                 {
+                    ++keywordHighlightRevision_;
                     UpdateLineNumberMarginWidth();
                 }
                 if (!loading_
@@ -2673,15 +2972,19 @@ namespace easypad
                 {
                     callbacks_.onSelectionChanged();
                 }
-                if (!loading_ && (notification->updated & SC_UPDATE_V_SCROLL) != 0
-                    && callbacks_.onScroll)
+                if (!loading_ && (notification->updated & SC_UPDATE_V_SCROLL) != 0)
                 {
-                    callbacks_.onScroll();
+                    ClearFoldHover();   // 滚动后折叠悬浮底所在行失效，等待鼠标移动重新命中
+                    if (callbacks_.onScroll)
+                    {
+                        callbacks_.onScroll();
+                    }
                 }
                 if (!loading_
                     && (notification->updated & (SC_UPDATE_SELECTION | SC_UPDATE_CONTENT)) != 0)
                 {
                     UpdateBraceHighlight();
+                    UpdateKeywordHighlight();
                 }
                 break;
             case SCN_KEY:

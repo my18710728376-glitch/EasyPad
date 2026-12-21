@@ -21,6 +21,9 @@
 #include "core/JsonService.h"
 #include "core/MarkdownInsertService.h"
 #include "core/MarkdownPreview.h"
+#include "core/MathFormula.h"
+#include "core/MermaidFlowchart.h"
+#include "core/MermaidSequence.h"
 #include "core/ScrollSync.h"
 #include "core/SessionStore.h"
 #include "core/SyntaxHighlight.h"
@@ -29,6 +32,7 @@
 #include "core/YamlService.h"
 
 #include "AppFonts.h"
+#include "MathTypesetter.h"
 #include "SingleInstance.h"
 #include "DiffWindow.h"
 #include "OutlineToggleStyle.h"
@@ -41,9 +45,9 @@
 namespace easypad
 {
     /**
-     * @brief 大纲展开/折叠按钮：自绘圆角底、箭头/文字，提供悬浮底色、描边、轻微缩放与按压反馈。
+     * @brief 大纲展开/折叠按钮：自绘圆角底、箭头/文字，悬浮采用 VS Code 风格中性浅底。
      * @details 悬浮意图延迟 40ms（低于 100ms 上限）后以 120ms 缓出进入悬浮态；
-     *          按下时缩放回落并加深底色，抬起后回弹，常态保持透明底。
+     *          不描边、不缩放、不改变箭头线宽，按下仅略微加深底色；激活态保留淡强调色底。
      */
     class OutlineToggleButton final : public ZufyUI::UIElement
     {
@@ -249,47 +253,53 @@ namespace easypad
             const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
             const ZufyUI::Color accent = theme.Get(ZufyUI::ThemeRole::Accent);
             const ZufyUI::Color secondary = theme.Get(ZufyUI::ThemeRole::TextSecondary);
+            const ZufyUI::Color text = theme.Get(ZufyUI::ThemeRole::Text);
 
             const float cx = rect.x + rect.width * 0.5f;
             const float cy = rect.y + rect.height * 0.5f;
-            D2D1::Matrix3x2F oldTransform;
-            rt->GetTransform(&oldTransform);
-            const D2D1::Matrix3x2F scaled = oldTransform
-                * D2D1::Matrix3x2F::Scale(visual.scale, visual.scale, D2D1::Point2F(cx, cy));
-            rt->SetTransform(scaled);
 
-            const float radius = std::min(rect.width, rect.height) * 0.32f;
-            const D2D1_ROUNDED_RECT box = D2D1::RoundedRect(rect.ToD2D(), radius, radius);
+            // VS Code 风格：悬浮 / 按下为中性灰圆角浅底，激活态混入强调色；无描边、无缩放。
+            // 箭头按钮使用与箭头等宽高的居中方形底（twistie），文字按钮铺满圆角按钮。
+            const float minSide = std::min(rect.width, rect.height);
+            const float radius = minSide * 0.28f;
+            const D2D1_ROUNDED_RECT box = text_.empty()
+                ? D2D1::RoundedRect(D2D1::RectF(cx - minSide * 0.5f, cy - minSide * 0.5f,
+                    cx + minSide * 0.5f, cy + minSide * 0.5f), radius, radius)
+                : D2D1::RoundedRect(rect.ToD2D(), radius, radius);
             if (visual.fillAlpha > 0.002f)
             {
-                SetBrushColor(rt, ZufyUI::Color(accent.r, accent.g, accent.b, visual.fillAlpha));
+                const float mixT = visual.accentMix;
+                SetBrushColor(rt, ZufyUI::Color(
+                    text.r + (accent.r - text.r) * mixT,
+                    text.g + (accent.g - text.g) * mixT,
+                    text.b + (accent.b - text.b) * mixT,
+                    visual.fillAlpha));
                 if (brush_)
                 {
                     rt->FillRoundedRectangle(box, brush_.Get());
                 }
             }
-            if (visual.borderAlpha > 0.002f)
-            {
-                SetBrushColor(rt, ZufyUI::Color(accent.r, accent.g, accent.b, visual.borderAlpha));
-                if (brush_)
-                {
-                    rt->DrawRoundedRectangle(box, brush_.Get(), 1.0f);
-                }
-            }
 
-            // 前景色：次要文字色 → 强调色（激活 / 悬浮 / 按下按进度混合）。
+            // 前景色：常态次要文字色，悬浮略微提亮；激活态过渡到强调色。
+            const ZufyUI::Color baseColor(
+                secondary.r + (text.r - secondary.r) * hover,
+                secondary.g + (text.g - secondary.g) * hover,
+                secondary.b + (text.b - secondary.b) * hover,
+                1.0f);
             const float textT = visual.textBlend;
             const ZufyUI::Color textColor(
-                secondary.r + (accent.r - secondary.r) * textT,
-                secondary.g + (accent.g - secondary.g) * textT,
-                secondary.b + (accent.b - secondary.b) * textT,
+                baseColor.r + (accent.r - baseColor.r) * textT,
+                baseColor.g + (accent.g - baseColor.g) * textT,
+                baseColor.b + (accent.b - baseColor.b) * textT,
                 1.0f);
 
             if (text_.empty())
             {
-                // 箭头：收起时指向右、展开时指向下，旋转 90°；悬浮时线条略加粗。
+                // 箭头：收起时指向右、展开时指向下，旋转 90°；线宽保持恒定。
                 const float angle = 90.0f * std::clamp(arrow_.Value(), 0.0f, 1.0f);
-                rt->SetTransform(scaled
+                D2D1::Matrix3x2F oldTransform;
+                rt->GetTransform(&oldTransform);
+                rt->SetTransform(oldTransform
                     * D2D1::Matrix3x2F::Rotation(angle, D2D1::Point2F(cx, cy)));
                 SetBrushColor(rt, textColor);
                 if (brush_)
@@ -302,12 +312,12 @@ namespace easypad
                     rt->DrawLine(top, tip, brush_.Get(), stroke);
                     rt->DrawLine(tip, bottom, brush_.Get(), stroke);
                 }
+                rt->SetTransform(oldTransform);
             }
             else
             {
                 DrawCenteredText(rt, rect, textColor);
             }
-            rt->SetTransform(oldTransform);
         }
 
     private:
@@ -543,8 +553,8 @@ namespace easypad
 
     /**
      * @brief VS Code 大纲风格符号行：缩进 + 折叠箭头 + 类型图标 + 单行名称，整行悬浮底色。
-     * @details 缩进 10px/层；函数 / 方法 / 类使用不同图标与颜色；悬浮底色采用 20% 文字色混合
-     *          （明显区别于过淡的 10% 旧配色），按下加深，当前符号使用强调色底纹。
+     * @details 缩进 10px/层；函数 / 方法 / 类使用不同图标与颜色；悬浮为轻量中性底，
+     *          悬停在折叠箭头上时再叠加 VS Code 风格圆角浅底并提亮箭头，当前符号使用强调色底纹。
      */
     class SymbolRowElement final : public ZufyUI::UIElement
     {
@@ -632,9 +642,20 @@ namespace easypad
             hoverPending_ = false;
             pressed_ = false;
             chevronPressed_ = false;
+            chevronHovered_ = false;
             hover_.To(0.0f, kReleaseDuration, ZufyUI::Easing::EaseOut);
             press_.To(0.0f, kReleaseDuration, ZufyUI::Easing::EaseOut);
             RequestRepaint();
+        }
+
+        void OnMouseMove(float x, float) override
+        {
+            const bool overChevron = hasChildren_ && IsChevronHit(x);
+            if (overChevron != chevronHovered_)
+            {
+                chevronHovered_ = overChevron;
+                RequestRepaint();
+            }
         }
 
         void OnMouseDown(float x, float) override
@@ -686,6 +707,7 @@ namespace easypad
         {
             pressed_ = false;
             chevronPressed_ = false;
+            chevronHovered_ = false;
             hoverPending_ = false;
             hover_.To(0.0f, kReleaseDuration, ZufyUI::Easing::EaseOut);
             press_.To(0.0f, kReleaseDuration, ZufyUI::Easing::EaseOut);
@@ -744,12 +766,12 @@ namespace easypad
                 return ZufyUI::Color::Lerp(a, b, t);
             };
             const ZufyUI::Color transparent(0.0f, 0.0f, 0.0f, 0.0f);
-            // 当前符号：强调色底纹；悬浮：20% 文字色混合（清晰可见）；按下：32% 更深。
+            // 当前符号：强调色底纹；悬浮：VS Code 列表风格轻量中性底；按下：略深。
             const ZufyUI::Color baseFill = mix(transparent, mix(surface, accent, 0.16f), current);
-            const ZufyUI::Color hoverFill = mix(mix(surface, text, 0.20f),
-                mix(surface, accent, 0.30f), current);
-            const ZufyUI::Color pressFill = mix(mix(surface, text, 0.32f),
-                mix(surface, accent, 0.38f), current);
+            const ZufyUI::Color hoverFill = mix(mix(surface, text, 0.10f),
+                mix(surface, accent, 0.24f), current);
+            const ZufyUI::Color pressFill = mix(mix(surface, text, 0.16f),
+                mix(surface, accent, 0.32f), current);
             ZufyUI::Color fill = mix(baseFill, hoverFill, hover);
             fill = mix(fill, pressFill, press);
             if (fill.a > 0.002f)
@@ -772,12 +794,25 @@ namespace easypad
             if (hasChildren_)
             {
                 const float chevronCenterX = contentX + kChevronSlot * 0.5f;
+                if (chevronHovered_)
+                {
+                    // VS Code 风格：鼠标单独悬停在箭头上时叠加中性圆角浅底。
+                    SetBrushColor(rt, ZufyUI::Color(text.r, text.g, text.b, 0.16f));
+                    if (brush_)
+                    {
+                        const float half = kChevronSlot * 0.5f + 1.0f;
+                        rt->FillRoundedRectangle(D2D1::RoundedRect(
+                            D2D1::RectF(chevronCenterX - half, cy - half,
+                                chevronCenterX + half, cy + half), 4.0f, 4.0f),
+                            brush_.Get());
+                    }
+                }
                 const float angle = 90.0f * std::clamp(chevron_.Value(), 0.0f, 1.0f);
                 D2D1::Matrix3x2F oldTransform;
                 rt->GetTransform(&oldTransform);
                 rt->SetTransform(oldTransform * D2D1::Matrix3x2F::Rotation(angle,
                     D2D1::Point2F(chevronCenterX, cy)));
-                SetBrushColor(rt, mix(secondary, text, hover));
+                SetBrushColor(rt, mix(secondary, text, chevronHovered_ ? 1.0f : hover));
                 if (brush_)
                 {
                     const float half = 3.0f;
@@ -957,6 +992,7 @@ namespace easypad
         std::wstring name_;
         bool current_ = false;
         bool hovered_ = false;
+        bool chevronHovered_ = false;
         bool hoverPending_ = false;
         float hoverDelayElapsed_ = 0.0f;
         bool pressed_ = false;
@@ -1060,6 +1096,85 @@ namespace easypad
                     D2D1::Point2F(right, headerY), brush.Get(), 1.0f);
                 renderTarget->DrawLine(D2D1::Point2F(columnX, top),
                     D2D1::Point2F(columnX, bottom), brush.Get(), 1.0f);
+            }
+        };
+
+        /** @brief Mermaid 插入按钮图标：顶部节点向下分叉到两个子节点的迷你流程图。 */
+        class MermaidInsertIcon : public ZufyUI::UIElement
+        {
+        public:
+            MermaidInsertIcon()
+            {
+                SetWidth(16.0f);
+                SetHeight(16.0f);
+            }
+
+            ZufyUI::Size MeasureOverride(const ZufyUI::Size&) override
+            {
+                return ZufyUI::Size(GetWidth() > 0.0f ? GetWidth() : 16.0f,
+                    GetHeight() > 0.0f ? GetHeight() : 16.0f);
+            }
+
+            void ArrangeOverride(const ZufyUI::Rect& finalRect) override
+            {
+                const float width = std::min(GetWidth() > 0.0f ? GetWidth() : 16.0f,
+                    finalRect.width);
+                const float height = std::min(GetHeight() > 0.0f ? GetHeight() : 16.0f,
+                    finalRect.height);
+                UIElement::ArrangeOverride(ZufyUI::Rect(
+                    finalRect.x + (finalRect.width - width) * 0.5f,
+                    finalRect.y + (finalRect.height - height) * 0.5f,
+                    width, height));
+            }
+
+            void Draw(ID2D1RenderTarget* renderTarget) override
+            {
+                if (!IsVisible() || renderTarget == nullptr)
+                {
+                    return;
+                }
+                const ZufyUI::Rect rect = GetArrangedRect();
+                if (rect.width <= 0.0f || rect.height <= 0.0f)
+                {
+                    return;
+                }
+                ZufyUI::Color color = ZufyUI::ThemeManager::AppTheme()
+                    .Get(ZufyUI::ThemeRole::TextSecondary);
+                if (!IsEffectivelyEnabled())
+                {
+                    color.a *= 0.4f;
+                }
+                Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
+                if (FAILED(renderTarget->CreateSolidColorBrush(color.ToD2D(),
+                    brush.GetAddressOf())) || !brush)
+                {
+                    return;
+                }
+                const float left = rect.x + 1.0f;
+                const float top = rect.y + 1.0f;
+                const float right = rect.x + rect.width - 1.0f;
+                const float bottom = rect.y + rect.height - 1.0f;
+                const float middleX = (left + right) * 0.5f;
+                const float branchY = top + (bottom - top) * 0.48f;
+                const float leftX = left + (right - left) * 0.26f;
+                const float rightX = right - (right - left) * 0.26f;
+                const D2D1_ROUNDED_RECT topBox = D2D1::RoundedRect(
+                    D2D1::RectF(middleX - 3.0f, top, middleX + 3.0f, top + 3.6f), 1.2f, 1.2f);
+                const D2D1_ROUNDED_RECT leftBox = D2D1::RoundedRect(
+                    D2D1::RectF(leftX - 3.0f, bottom - 3.6f, leftX + 3.0f, bottom), 1.2f, 1.2f);
+                const D2D1_ROUNDED_RECT rightBox = D2D1::RoundedRect(
+                    D2D1::RectF(rightX - 3.0f, bottom - 3.6f, rightX + 3.0f, bottom), 1.2f, 1.2f);
+                renderTarget->DrawRoundedRectangle(topBox, brush.Get(), 1.1f);
+                renderTarget->DrawRoundedRectangle(leftBox, brush.Get(), 1.1f);
+                renderTarget->DrawRoundedRectangle(rightBox, brush.Get(), 1.1f);
+                renderTarget->DrawLine(D2D1::Point2F(middleX, top + 3.6f),
+                    D2D1::Point2F(middleX, branchY), brush.Get(), 1.1f);
+                renderTarget->DrawLine(D2D1::Point2F(leftX, branchY),
+                    D2D1::Point2F(rightX, branchY), brush.Get(), 1.1f);
+                renderTarget->DrawLine(D2D1::Point2F(leftX, branchY),
+                    D2D1::Point2F(leftX, bottom - 3.6f), brush.Get(), 1.1f);
+                renderTarget->DrawLine(D2D1::Point2F(rightX, branchY),
+                    D2D1::Point2F(rightX, bottom - 3.6f), brush.Get(), 1.1f);
             }
         };
 
@@ -1735,22 +1850,6 @@ namespace easypad
             return result;
         }
 
-        int DisplayUnits(wchar_t ch)
-        {
-            if (ch == L'\t')
-            {
-                return 4;
-            }
-            if ((ch >= 0x1100 && ch <= 0x115F) || (ch >= 0x2E80 && ch <= 0xA4CF)
-                || (ch >= 0xAC00 && ch <= 0xD7A3) || (ch >= 0xF900 && ch <= 0xFAFF)
-                || (ch >= 0xFE30 && ch <= 0xFE4F) || (ch >= 0xFF00 && ch <= 0xFF60)
-                || (ch >= 0xFFE0 && ch <= 0xFFE6))
-            {
-                return 2;
-            }
-            return 1;
-        }
-
         bool StartsWithListMarker(const std::wstring& text)
         {
             std::size_t index = 0;
@@ -1780,8 +1879,110 @@ namespace easypad
             return false;
         }
 
+        /** @brief 按真实字体度量文本宽度（DIP），用于折行宽度换算；失败返回 0。 */
+        float MeasurePreviewTextWidth(const std::wstring& text, const ZufyUI::FontSpec& font)
+        {
+            if (text.empty())
+            {
+                return 0.0f;
+            }
+            ZufyUI::FontManager& manager = ZufyUI::FontManager::Instance();
+            IDWriteFactory* factory = manager.GetFactory();
+            IDWriteTextFormat* format = manager.GetFormat(font);
+            if (factory == nullptr || format == nullptr)
+            {
+                return 0.0f;
+            }
+            Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+            if (FAILED(factory->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()),
+                format, 1.0e6f, 1.0e4f, layout.GetAddressOf())) || !layout)
+            {
+                return 0.0f;
+            }
+            DWRITE_TEXT_METRICS metrics{};
+            layout->GetMetrics(&metrics);
+            return metrics.widthIncludingTrailingWhitespace > 0.0f
+                ? metrics.widthIncludingTrailingWhitespace : metrics.width;
+        }
+
+        /** @brief 用与预览 TextEdit 一致的字体组合求折行断点，返回每行 UTF-16 字符数。 */
+        std::vector<UINT32> MeasurePreviewLineBreaks(const std::wstring& text,
+            const std::vector<ZufyUI::TextRun>& runs, const ZufyUI::FontSpec& baseFont,
+            float maxWidth)
+        {
+            if (text.empty())
+            {
+                return {};
+            }
+            ZufyUI::FontManager& manager = ZufyUI::FontManager::Instance();
+            IDWriteFactory* factory = manager.GetFactory();
+            IDWriteTextFormat* format = manager.GetFormat(baseFont);
+            if (factory == nullptr || format == nullptr)
+            {
+                return {};
+            }
+            Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+            if (FAILED(factory->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()),
+                format, std::max(8.0f, maxWidth), 1.0e4f, layout.GetAddressOf())) || !layout)
+            {
+                return {};
+            }
+            layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            const float spaceWidth = MeasurePreviewTextWidth(L" ", baseFont);
+            if (spaceWidth > 0.0f)
+            {
+                layout->SetIncrementalTabStop(std::max(4.0f, 4.0f * spaceWidth));
+            }
+            // 紧急折行：超长单词 / 无空格内容也强制断行，避免右侧内容溢出被遮挡。
+            layout->SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK);
+            UINT32 offset = 0;
+            for (const ZufyUI::TextRun& run : runs)
+            {
+                if (run.text.empty())
+                {
+                    continue;
+                }
+                ZufyUI::FontSpec fs = run.font;
+                if (fs.familyName.empty())
+                {
+                    fs = baseFont;
+                }
+                const DWRITE_TEXT_RANGE range{ offset, static_cast<UINT32>(run.text.size()) };
+                layout->SetFontSize(fs.size, range);
+                layout->SetFontWeight(fs.weight, range);
+                layout->SetFontStyle(fs.style, range);
+                layout->SetUnderline(run.underline, range);
+                if (!fs.familyName.empty() && fs.familyName != baseFont.familyName)
+                {
+                    layout->SetFontFamilyName(fs.familyName.c_str(), range);
+                }
+                offset += static_cast<UINT32>(run.text.size());
+            }
+
+            UINT32 lineCount = 0;
+            layout->GetLineMetrics(nullptr, 0, &lineCount);
+            if (lineCount == 0)
+            {
+                return {};
+            }
+            std::vector<DWRITE_LINE_METRICS> metrics(lineCount);
+            if (FAILED(layout->GetLineMetrics(metrics.data(), lineCount, &lineCount)))
+            {
+                return {};
+            }
+            std::vector<UINT32> lengths;
+            lengths.reserve(lineCount);
+            for (const DWRITE_LINE_METRICS& metric : metrics)
+            {
+                lengths.push_back(metric.length);
+            }
+            return lengths;
+        }
+
         std::vector<std::vector<ZufyUI::TextRun>> WrapPreviewRuns(
-            const std::vector<ZufyUI::TextRun>& runs, float availableWidth)
+            const std::vector<ZufyUI::TextRun>& runs, float availableWidth,
+            const ZufyUI::FontSpec& baseFont, bool allowListIndent)
         {
             std::vector<std::vector<ZufyUI::TextRun>> lines;
             if (runs.empty())
@@ -1789,77 +1990,87 @@ namespace easypad
                 return lines;
             }
 
-            float fontSize = 15.0f;
+            std::wstring text;
             for (const ZufyUI::TextRun& run : runs)
             {
-                fontSize = std::max(fontSize, run.font.size);
+                text += run.text;
             }
-            const double unitWidth = std::max(6.0, static_cast<double>(fontSize) * 0.5);
-            const double maxUnits = std::max(24.0, static_cast<double>(availableWidth) / unitWidth);
-
-            const bool indentContinuation = StartsWithListMarker(runs.front().text);
-            const ZufyUI::FontSpec prefixFont = runs.front().font;
-            const ZufyUI::Color prefixColor = runs.front().color;
-
-            std::vector<ZufyUI::TextRun> currentLine;
-            double usedUnits = 0.0;
-
-            auto appendRun = [&currentLine](const ZufyUI::TextRun& templateRun, const std::wstring& text)
+            if (text.empty())
             {
-                if (text.empty())
-                {
-                    return;
-                }
-                ZufyUI::TextRun run = templateRun;
-                run.text = text;
-                currentLine.push_back(std::move(run));
-            };
+                return lines;
+            }
 
-            auto finishLine = [&]()
+            const bool indentContinuation = allowListIndent && StartsWithListMarker(runs.front().text);
+            const float indentWidth = indentContinuation
+                ? MeasurePreviewTextWidth(L"  ", runs.front().font) : 0.0f;
+            const float wrapWidth = std::max(8.0f, availableWidth - indentWidth);
+            const std::vector<UINT32> breakLengths =
+                MeasurePreviewLineBreaks(text, runs, baseFont, wrapWidth);
+            if (breakLengths.empty())
             {
-                if (!currentLine.empty())
-                {
-                    lines.push_back(currentLine);
-                    currentLine.clear();
-                }
-                usedUnits = 0.0;
-            };
+                lines.push_back(runs);
+                return lines;
+            }
 
-            auto startContinuation = [&]()
+            auto buildLine = [&runs](std::size_t start, std::size_t count, bool withIndent)
             {
-                if (indentContinuation)
+                std::vector<ZufyUI::TextRun> line;
+                if (withIndent)
                 {
                     ZufyUI::TextRun prefix;
                     prefix.text = L"  ";
-                    prefix.font = prefixFont;
-                    prefix.color = prefixColor;
-                    currentLine.push_back(std::move(prefix));
-                    usedUnits = 2.0;
+                    prefix.font = runs.front().font;
+                    prefix.color = runs.front().color;
+                    line.push_back(std::move(prefix));
                 }
+                const std::size_t end = start + count;
+                std::size_t runStart = 0;
+                for (const ZufyUI::TextRun& run : runs)
+                {
+                    const std::size_t runEnd = runStart + run.text.size();
+                    if (runEnd > start && runStart < end)
+                    {
+                        const std::size_t from = std::max(start, runStart) - runStart;
+                        const std::size_t to = std::min(end, runEnd) - runStart;
+                        if (to > from)
+                        {
+                            ZufyUI::TextRun piece = run;
+                            piece.text = run.text.substr(from, to - from);
+                            line.push_back(std::move(piece));
+                        }
+                    }
+                    runStart = runEnd;
+                    if (runStart >= end)
+                    {
+                        break;
+                    }
+                }
+                return line;
             };
 
-            for (const ZufyUI::TextRun& run : runs)
+            const std::size_t totalLength = text.size();
+            std::size_t lineStart = 0;
+            std::size_t lineIndex = 0;
+            for (const UINT32 breakLength : breakLengths)
             {
-                std::wstring segment;
-                for (wchar_t ch : run.text)
+                if (lineStart >= totalLength)
                 {
-                    const int units = DisplayUnits(ch);
-                    if (!currentLine.empty() && usedUnits + units > maxUnits)
-                    {
-                        appendRun(run, segment);
-                        segment.clear();
-                        finishLine();
-                        startContinuation();
-                    }
-                    segment.push_back(ch);
-                    usedUnits += units;
+                    break;
                 }
-                appendRun(run, segment);
+                std::size_t length = std::max<std::size_t>(1, breakLength);
+                if (lineStart + length > totalLength)
+                {
+                    length = totalLength - lineStart;
+                }
+                lines.push_back(buildLine(lineStart, length,
+                    lineIndex > 0 && indentContinuation));
+                lineStart += length;
+                ++lineIndex;
             }
-
-            if (!currentLine.empty())
+            if (lineStart < totalLength)
             {
-                lines.push_back(std::move(currentLine));
+                lines.push_back(buildLine(lineStart, totalLength - lineStart,
+                    lineIndex > 0 && indentContinuation));
             }
             return lines;
         }
@@ -2009,12 +2220,481 @@ namespace easypad
         bool dragging_ = false;
     };
 
+    namespace
+    {
+        /** @brief 预览中的嵌入图片（按占位行定位绘制）。 */
+        struct PreviewEmbeddedImage
+        {
+            int line = 0;
+            std::shared_ptr<ZufyUI::Image> image;
+            float width = 0.0f;
+            float height = 0.0f;
+            std::wstring alt;
+        };
+
+        /** @brief 预览中的 Mermaid 流程图（按占位行定位绘制）。 */
+        struct PreviewEmbeddedDiagram
+        {
+            int line = 0;
+            MermaidFlowchart chart;
+            MermaidLayout layout;
+        };
+
+        /** @brief 预览中的 Mermaid 时序图（按占位行定位绘制）。 */
+        struct PreviewEmbeddedSequence
+        {
+            int line = 0;
+            MermaidSequence sequence;
+            MermaidSequenceLayout layout;
+        };
+
+        /** @brief 预览中的数学公式（行内或块级）。 */
+        struct PreviewEmbeddedMath
+        {
+            int line = 0;
+            float x = 0.0f;      /**< 行内公式相对内容左边界的偏移；块级公式忽略。 */
+            bool display = false;
+            MathTypeset formula;
+        };
+
+        /** @brief 在指定矩形内居中绘制单段文本（用于节点标签与连线标签）。 */
+        void DrawPreviewTextInRect(ID2D1RenderTarget* rt, const std::wstring& text,
+            const ZufyUI::FontSpec& font, const ZufyUI::Color& color,
+            const ZufyUI::Rect& rect)
+        {
+            if (text.empty() || rt == nullptr || rect.width <= 1.0f || rect.height <= 1.0f)
+            {
+                return;
+            }
+            ZufyUI::FontManager& manager = ZufyUI::FontManager::Instance();
+            IDWriteFactory* factory = manager.GetFactory();
+            IDWriteTextFormat* format = manager.GetFormat(font);
+            if (factory == nullptr || format == nullptr)
+            {
+                return;
+            }
+            Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+            if (FAILED(factory->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()),
+                format, rect.width, rect.height, layout.GetAddressOf())) || !layout)
+            {
+                return;
+            }
+            layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
+            if (FAILED(rt->CreateSolidColorBrush(color.ToD2D(), brush.GetAddressOf())) || !brush)
+            {
+                return;
+            }
+            rt->DrawTextLayout(D2D1::Point2F(rect.x, rect.y), layout.Get(), brush.Get());
+        }
+
+        /** @brief 绘制 Mermaid 流程图：连线 / 箭头 / 节点形状 / 标签。 */
+        void DrawPreviewMermaidDiagram(ID2D1RenderTarget* rt, const PreviewEmbeddedDiagram& diagram,
+            float originX, float originY)
+        {
+            if (rt == nullptr || diagram.layout.nodes.empty())
+            {
+                return;
+            }
+            const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
+            const ZufyUI::Color surface = theme.Get(ZufyUI::ThemeRole::Surface);
+            const ZufyUI::Color textColor = theme.Get(ZufyUI::ThemeRole::Text);
+            const ZufyUI::Color accent = theme.Get(ZufyUI::ThemeRole::Accent);
+            const ZufyUI::Color border = theme.Get(ZufyUI::ThemeRole::Border);
+            const ZufyUI::Color nodeFill = ZufyUI::Color::Lerp(surface, accent, 0.10f);
+            const ZufyUI::Color nodeBorder = ZufyUI::Color::Lerp(accent, border, 0.45f);
+            const ZufyUI::Color edgeColor = ZufyUI::Color::Lerp(border, accent, 0.45f);
+
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> fillBrush;
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> lineBrush;
+            const auto ensureBrush = [rt](Microsoft::WRL::ComPtr<ID2D1SolidColorBrush>& slot,
+                const ZufyUI::Color& color) -> ID2D1SolidColorBrush*
+            {
+                if (!slot)
+                {
+                    if (FAILED(rt->CreateSolidColorBrush(color.ToD2D(), slot.GetAddressOf())))
+                    {
+                        return nullptr;
+                    }
+                }
+                else
+                {
+                    slot->SetColor(color.ToD2D());
+                }
+                return slot.Get();
+            };
+
+            Microsoft::WRL::ComPtr<ID2D1StrokeStyle> dashStyle;
+            Microsoft::WRL::ComPtr<ID2D1Factory> factory;
+            rt->GetFactory(&factory);
+            if (factory)
+            {
+                const D2D1_STROKE_STYLE_PROPERTIES props = D2D1::StrokeStyleProperties(
+                    D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                    D2D1_LINE_JOIN_ROUND, 10.0f, D2D1_DASH_STYLE_DASH, 0.0f);
+                factory->CreateStrokeStyle(&props, nullptr, 0, dashStyle.GetAddressOf());
+            }
+
+            ID2D1SolidColorBrush* edgeBrush = ensureBrush(lineBrush, edgeColor);
+            if (edgeBrush)
+            {
+                const std::size_t edgeCount = std::min(diagram.chart.edges.size(),
+                    diagram.layout.edges.size());
+                for (std::size_t i = 0; i < edgeCount; ++i)
+                {
+                    const MermaidEdge& edge = diagram.chart.edges[i];
+                    const MermaidLayoutEdge& geom = diagram.layout.edges[i];
+                    const float x1 = originX + geom.x1;
+                    const float y1 = originY + geom.y1;
+                    const float x2 = originX + geom.x2;
+                    const float y2 = originY + geom.y2;
+                    const float dx = x2 - x1;
+                    const float dy = y2 - y1;
+                    const float length = std::hypot(dx, dy);
+                    const float width = edge.style == MermaidEdgeStyle::THICK ? 2.2f : 1.4f;
+                    ID2D1StrokeStyle* stroke = edge.style == MermaidEdgeStyle::DASHED
+                        ? dashStyle.Get() : nullptr;
+                    // 平滑曲线连线：沿主轴方向设置贝塞尔控制点（参考 Mermaid 曲线风格）。
+                    D2D1_POINT_2F control1 = D2D1::Point2F(x1, y1);
+                    D2D1_POINT_2F control2 = D2D1::Point2F(x2, y2);
+                    if (std::abs(dx) >= std::abs(dy))
+                    {
+                        control1 = D2D1::Point2F(x1 + dx * 0.5f, y1);
+                        control2 = D2D1::Point2F(x2 - dx * 0.5f, y2);
+                    }
+                    else
+                    {
+                        control1 = D2D1::Point2F(x1, y1 + dy * 0.5f);
+                        control2 = D2D1::Point2F(x2, y2 - dy * 0.5f);
+                    }
+                    bool drewPath = false;
+                    if (factory)
+                    {
+                        Microsoft::WRL::ComPtr<ID2D1PathGeometry> path;
+                        if (SUCCEEDED(factory->CreatePathGeometry(path.GetAddressOf())) && path)
+                        {
+                            Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+                            if (SUCCEEDED(path->Open(sink.GetAddressOf())) && sink)
+                            {
+                                sink->BeginFigure(D2D1::Point2F(x1, y1),
+                                    D2D1_FIGURE_BEGIN_HOLLOW);
+                                sink->AddBezier(D2D1::BezierSegment(control1, control2,
+                                    D2D1::Point2F(x2, y2)));
+                                sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                                sink->Close();
+                                rt->DrawGeometry(path.Get(), edgeBrush, width, stroke);
+                                drewPath = true;
+                            }
+                        }
+                    }
+                    if (!drewPath)
+                    {
+                        rt->DrawLine(D2D1::Point2F(x1, y1), D2D1::Point2F(x2, y2),
+                            edgeBrush, width, stroke);
+                    }
+                    if (edge.directed && length > 0.5f)
+                    {
+                        const float tangentX = x2 - control2.x;
+                        const float tangentY = y2 - control2.y;
+                        const float tangentLength = std::hypot(tangentX, tangentY);
+                        const float ux = tangentLength > 0.01f ? tangentX / tangentLength : dx / length;
+                        const float uy = tangentLength > 0.01f ? tangentY / tangentLength : dy / length;
+                        const float headLength = 8.0f;
+                        const float headWidth = 4.2f;
+                        const D2D1_POINT_2F tip = D2D1::Point2F(x2, y2);
+                        const D2D1_POINT_2F left = D2D1::Point2F(
+                            x2 - ux * headLength - uy * headWidth,
+                            y2 - uy * headLength + ux * headWidth);
+                        const D2D1_POINT_2F right = D2D1::Point2F(
+                            x2 - ux * headLength + uy * headWidth,
+                            y2 - uy * headLength - ux * headWidth);
+                        rt->DrawLine(tip, left, edgeBrush, width + 0.8f);
+                        rt->DrawLine(tip, right, edgeBrush, width + 0.8f);
+                    }
+                    if (!edge.label.empty())
+                    {
+                        const ZufyUI::FontSpec labelFont = MakeFont(11.0f, false, false,
+                            fonts::Role::UI);
+                        const float textWidth = MeasurePreviewTextWidth(edge.label, labelFont);
+                        const float pillWidth = std::min(textWidth + 12.0f,
+                            std::max(24.0f, diagram.layout.width));
+                        const float pillHeight = 18.0f;
+                        // 标签放在连线上方，避免遮住短连线与箭头。
+                        const float px = originX + geom.labelX - pillWidth * 0.5f;
+                        const float py = originY + geom.labelY - pillHeight - 5.0f;
+                        ID2D1SolidColorBrush* pillBrush = ensureBrush(fillBrush, surface);
+                        if (pillBrush)
+                        {
+                            const D2D1_ROUNDED_RECT pill = D2D1::RoundedRect(
+                                D2D1::RectF(px, py, px + pillWidth, py + pillHeight), 5.0f, 5.0f);
+                            rt->FillRoundedRectangle(pill, pillBrush);
+                        }
+                        DrawPreviewTextInRect(rt, edge.label, labelFont, textColor,
+                            ZufyUI::Rect(px + 4.0f, py, std::max(1.0f, pillWidth - 8.0f), pillHeight));
+                    }
+                }
+            }
+
+            const ZufyUI::FontSpec nodeFont = MakeFont(12.5f, false, false, fonts::Role::UI);
+            const std::size_t nodeCount = std::min(diagram.chart.nodes.size(),
+                diagram.layout.nodes.size());
+            for (std::size_t i = 0; i < nodeCount; ++i)
+            {
+                const MermaidNode& node = diagram.chart.nodes[i];
+                const MermaidLayoutNode& geom = diagram.layout.nodes[i];
+                const float x = originX + geom.x;
+                const float y = originY + geom.y;
+                ID2D1SolidColorBrush* nodeFillBrush = ensureBrush(fillBrush, nodeFill);
+                ID2D1SolidColorBrush* nodeBorderBrush = ensureBrush(lineBrush, nodeBorder);
+                if (nodeFillBrush == nullptr || nodeBorderBrush == nullptr)
+                {
+                    continue;
+                }
+                if (node.shape == MermaidNodeShape::DIAMOND)
+                {
+                    Microsoft::WRL::ComPtr<ID2D1PathGeometry> path;
+                    if (factory && SUCCEEDED(factory->CreatePathGeometry(path.GetAddressOf())) && path)
+                    {
+                        Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+                        if (SUCCEEDED(path->Open(sink.GetAddressOf())) && sink)
+                        {
+                            sink->BeginFigure(D2D1::Point2F(x + geom.width * 0.5f, y),
+                                D2D1_FIGURE_BEGIN_FILLED);
+                            sink->AddLine(D2D1::Point2F(x + geom.width, y + geom.height * 0.5f));
+                            sink->AddLine(D2D1::Point2F(x + geom.width * 0.5f, y + geom.height));
+                            sink->AddLine(D2D1::Point2F(x, y + geom.height * 0.5f));
+                            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                            sink->Close();
+                            rt->FillGeometry(path.Get(), nodeFillBrush);
+                            rt->DrawGeometry(path.Get(), nodeBorderBrush, 1.3f);
+                        }
+                    }
+                }
+                else if (node.shape == MermaidNodeShape::CIRCLE)
+                {
+                    const D2D1_ELLIPSE ellipse = D2D1::Ellipse(
+                        D2D1::Point2F(x + geom.width * 0.5f, y + geom.height * 0.5f),
+                        geom.width * 0.5f, geom.height * 0.5f);
+                    rt->FillEllipse(ellipse, nodeFillBrush);
+                    rt->DrawEllipse(ellipse, nodeBorderBrush, 1.3f);
+                }
+                else
+                {
+                    const float radius = node.shape == MermaidNodeShape::STADIUM
+                        ? geom.height * 0.5f : 7.0f;
+                    const D2D1_ROUNDED_RECT box = D2D1::RoundedRect(
+                        D2D1::RectF(x, y, x + geom.width, y + geom.height), radius, radius);
+                    rt->FillRoundedRectangle(box, nodeFillBrush);
+                    rt->DrawRoundedRectangle(box, nodeBorderBrush, 1.3f);
+                }
+                DrawPreviewTextInRect(rt, node.label, nodeFont, textColor,
+                    ZufyUI::Rect(x + 6.0f, y + 3.0f, std::max(1.0f, geom.width - 12.0f),
+                        std::max(1.0f, geom.height - 6.0f)));
+            }
+        }
+    }
+
+        /** @brief 绘制 Mermaid 时序图：参与者框、生命线、消息箭头与标签。 */
+        void DrawPreviewMermaidSequence(ID2D1RenderTarget* rt,
+            const PreviewEmbeddedSequence& item, float originX, float originY)
+        {
+            if (rt == nullptr || item.layout.centerX.empty())
+            {
+                return;
+            }
+            const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
+            const ZufyUI::Color surface = theme.Get(ZufyUI::ThemeRole::Surface);
+            const ZufyUI::Color textColor = theme.Get(ZufyUI::ThemeRole::Text);
+            const ZufyUI::Color accent = theme.Get(ZufyUI::ThemeRole::Accent);
+            const ZufyUI::Color border = theme.Get(ZufyUI::ThemeRole::Border);
+            const ZufyUI::Color boxFill = ZufyUI::Color::Lerp(surface, accent, 0.10f);
+            const ZufyUI::Color boxBorder = ZufyUI::Color::Lerp(accent, border, 0.45f);
+            const ZufyUI::Color lineColor = ZufyUI::Color::Lerp(border, accent, 0.40f);
+
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> fillBrush;
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> lineBrush;
+            const auto ensureBrush = [rt](Microsoft::WRL::ComPtr<ID2D1SolidColorBrush>& slot,
+                const ZufyUI::Color& color) -> ID2D1SolidColorBrush*
+            {
+                if (!slot)
+                {
+                    if (FAILED(rt->CreateSolidColorBrush(color.ToD2D(), slot.GetAddressOf())))
+                    {
+                        return nullptr;
+                    }
+                }
+                else
+                {
+                    slot->SetColor(color.ToD2D());
+                }
+                return slot.Get();
+            };
+            Microsoft::WRL::ComPtr<ID2D1StrokeStyle> dashStyle;
+            Microsoft::WRL::ComPtr<ID2D1Factory> factory;
+            rt->GetFactory(&factory);
+            if (factory)
+            {
+                const D2D1_STROKE_STYLE_PROPERTIES props = D2D1::StrokeStyleProperties(
+                    D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                    D2D1_LINE_JOIN_ROUND, 10.0f, D2D1_DASH_STYLE_DASH, 0.0f);
+                factory->CreateStrokeStyle(&props, nullptr, 0, dashStyle.GetAddressOf());
+            }
+
+            const float boxHeight = item.layout.boxHeight;
+            const ZufyUI::FontSpec labelFont = MakeFont(12.5f, false, false, fonts::Role::UI);
+            ID2D1SolidColorBrush* lifelineBrush = ensureBrush(lineBrush, lineColor);
+            if (lifelineBrush)
+            {
+                const std::size_t participants = std::min(item.layout.centerX.size(),
+                    item.sequence.participants.size());
+                for (std::size_t i = 0; i < participants; ++i)
+                {
+                    const float cx = originX + item.layout.centerX[i];
+                    rt->DrawLine(D2D1::Point2F(cx, originY + boxHeight),
+                        D2D1::Point2F(cx, originY + item.layout.bottomBoxY),
+                        lifelineBrush, 1.2f);
+                }
+            }
+
+            // 消息箭头与标签
+            const std::size_t messageCount = std::min(item.sequence.messages.size(),
+                item.layout.messageY.size());
+            for (std::size_t i = 0; i < messageCount; ++i)
+            {
+                const MermaidMessage& message = item.sequence.messages[i];
+                if (message.from < 0 || message.from >= static_cast<int>(item.layout.centerX.size())
+                    || message.to < 0 || message.to >= static_cast<int>(item.layout.centerX.size()))
+                {
+                    continue;
+                }
+                const float y = originY + item.layout.messageY[i];
+                const float x1 = originX + item.layout.centerX[static_cast<std::size_t>(message.from)];
+                const float x2 = originX + item.layout.centerX[static_cast<std::size_t>(message.to)];
+                ID2D1SolidColorBrush* arrowBrush = ensureBrush(lineBrush, boxBorder);
+                if (arrowBrush == nullptr)
+                {
+                    continue;
+                }
+                ID2D1StrokeStyle* stroke = message.style == MermaidMessageStyle::DASHED
+                    ? dashStyle.Get() : nullptr;
+                if (message.from == message.to)
+                {
+                    const float loopWidth = 22.0f;
+                    const float top = y - 7.0f;
+                    const float bottom = y + 9.0f;
+                    rt->DrawLine(D2D1::Point2F(x1, top), D2D1::Point2F(x1 + loopWidth, top),
+                        arrowBrush, 1.4f, stroke);
+                    rt->DrawLine(D2D1::Point2F(x1 + loopWidth, top),
+                        D2D1::Point2F(x1 + loopWidth, bottom), arrowBrush, 1.4f, stroke);
+                    rt->DrawLine(D2D1::Point2F(x1 + loopWidth, bottom),
+                        D2D1::Point2F(x1, bottom), arrowBrush, 1.4f, stroke);
+                    if (message.arrow)
+                    {
+                        rt->DrawLine(D2D1::Point2F(x1, bottom),
+                            D2D1::Point2F(x1 + 6.0f, bottom - 3.5f), arrowBrush, 1.8f);
+                        rt->DrawLine(D2D1::Point2F(x1, bottom),
+                            D2D1::Point2F(x1 + 6.0f, bottom + 3.5f), arrowBrush, 1.8f);
+                    }
+                    if (!message.label.empty())
+                    {
+                        const float labelWidth = MeasurePreviewTextWidth(message.label, labelFont);
+                        const ZufyUI::Rect labelRect(x1 + loopWidth + 8.0f, y - 12.0f,
+                            labelWidth + 8.0f, 20.0f);
+                        if (ID2D1SolidColorBrush* bg = ensureBrush(fillBrush, surface))
+                        {
+                            rt->FillRoundedRectangle(D2D1::RoundedRect(
+                                D2D1::RectF(labelRect.x, labelRect.y,
+                                    labelRect.x + labelRect.width, labelRect.y + labelRect.height),
+                                4.0f, 4.0f), bg);
+                        }
+                        DrawPreviewTextInRect(rt, message.label, labelFont, textColor, labelRect);
+                    }
+                }
+                else
+                {
+                    const float dx = x2 - x1;
+                    const float length = std::hypot(dx, 0.0f);
+                    rt->DrawLine(D2D1::Point2F(x1, y), D2D1::Point2F(x2, y),
+                        arrowBrush, 1.4f, stroke);
+                    if (message.arrow && length > 0.5f)
+                    {
+                        const float direction = dx >= 0.0f ? 1.0f : -1.0f;
+                        rt->DrawLine(D2D1::Point2F(x2, y),
+                            D2D1::Point2F(x2 - direction * 8.0f, y - 4.0f), arrowBrush, 1.8f);
+                        rt->DrawLine(D2D1::Point2F(x2, y),
+                            D2D1::Point2F(x2 - direction * 8.0f, y + 4.0f), arrowBrush, 1.8f);
+                    }
+                    if (!message.label.empty())
+                    {
+                        const float midX = (x1 + x2) * 0.5f;
+                        const float labelWidth = MeasurePreviewTextWidth(message.label, labelFont);
+                        const ZufyUI::Rect labelRect(midX - labelWidth * 0.5f - 4.0f, y - 22.0f,
+                            labelWidth + 8.0f, 18.0f);
+                        if (ID2D1SolidColorBrush* bg = ensureBrush(fillBrush, surface))
+                        {
+                            rt->FillRoundedRectangle(D2D1::RoundedRect(
+                                D2D1::RectF(labelRect.x, labelRect.y,
+                                    labelRect.x + labelRect.width, labelRect.y + labelRect.height),
+                                4.0f, 4.0f), bg);
+                        }
+                        DrawPreviewTextInRect(rt, message.label, labelFont, textColor, labelRect);
+                    }
+                }
+            }
+
+            // 参与者框（顶部与底部）
+            const std::size_t participants = std::min(item.layout.centerX.size(),
+                item.sequence.participants.size());
+            for (std::size_t i = 0; i < participants; ++i)
+            {
+                const float cx = originX + item.layout.centerX[i];
+                const float boxWidth = item.layout.boxWidth[i];
+                ID2D1SolidColorBrush* fill = ensureBrush(fillBrush, boxFill);
+                ID2D1SolidColorBrush* outline = ensureBrush(lineBrush, boxBorder);
+                if (fill == nullptr || outline == nullptr)
+                {
+                    continue;
+                }
+                const float left = cx - boxWidth * 0.5f;
+                const D2D1_ROUNDED_RECT topBox = D2D1::RoundedRect(
+                    D2D1::RectF(left, originY, left + boxWidth, originY + boxHeight), 7.0f, 7.0f);
+                rt->FillRoundedRectangle(topBox, fill);
+                rt->DrawRoundedRectangle(topBox, outline, 1.3f);
+                const D2D1_ROUNDED_RECT bottomBox = D2D1::RoundedRect(
+                    D2D1::RectF(left, originY + item.layout.bottomBoxY, left + boxWidth,
+                        originY + item.layout.bottomBoxY + boxHeight), 7.0f, 7.0f);
+                rt->FillRoundedRectangle(bottomBox, fill);
+                rt->DrawRoundedRectangle(bottomBox, outline, 1.3f);
+                const std::wstring& label = item.sequence.participants[i].label;
+                DrawPreviewTextInRect(rt, label, labelFont, textColor,
+                    ZufyUI::Rect(left + 6.0f, originY, boxWidth - 12.0f, boxHeight));
+                DrawPreviewTextInRect(rt, label, labelFont, textColor,
+                    ZufyUI::Rect(left + 6.0f, originY + item.layout.bottomBoxY,
+                        boxWidth - 12.0f, boxHeight));
+            }
+        }
+
     /** @brief 只读预览文本控件：正文在卡片内居中，纵向滚动条固定在卡片最右侧。 */
     class PreviewTextEdit final : public ZufyUI::TextEdit
     {
     public:
         /** @param right 滚动条右边缘在窗口客户区中的 x 坐标。 */
         void SetScrollBarRight(float right) { scrollBarRight_ = right; }
+
+        /** @brief 设置需要叠加绘制的嵌入图片、流程图、时序图与数学公式块。 */
+        void SetEmbeddedBlocks(std::vector<PreviewEmbeddedImage> images,
+            std::vector<PreviewEmbeddedDiagram> diagrams,
+            std::vector<PreviewEmbeddedSequence> sequences,
+            std::vector<PreviewEmbeddedMath> math)
+        {
+            embeddedImages_ = std::move(images);
+            embeddedDiagrams_ = std::move(diagrams);
+            embeddedSequences_ = std::move(sequences);
+            embeddedMath_ = std::move(math);
+            RequestRepaint();
+        }
 
         void ArrangeOverride(const ZufyUI::Rect& finalRect) override
         {
@@ -2027,6 +2707,7 @@ namespace easypad
             ZufyUI::TextEdit::Draw(renderTarget);
             // 基类 Draw 会 SyncBars 把滚动条摆回正文右侧，这里再移到卡片最右侧
             PlaceScrollBar();
+            DrawEmbedded(renderTarget);
         }
 
         ZufyUI::UIElement* HitTest(float x, float y) override
@@ -2047,6 +2728,91 @@ namespace easypad
         }
 
     private:
+        void DrawEmbedded(ID2D1RenderTarget* renderTarget)
+        {
+            if (renderTarget == nullptr
+                || (embeddedImages_.empty() && embeddedDiagrams_.empty()
+                    && embeddedSequences_.empty() && embeddedMath_.empty()))
+            {
+                return;
+            }
+            const ZufyUI::Rect area = GetArrangedRect();
+            if (area.width <= 0.0f || area.height <= 0.0f)
+            {
+                return;
+            }
+            const float contentLeft = area.x + 4.0f;
+            const float contentWidth = std::max(0.0f, area.width - 16.0f);
+            const float contentTop = area.y + 2.0f - GetScrollOffsetY();
+            renderTarget->PushAxisAlignedClip(
+                D2D1::RectF(area.x, area.y, area.x + area.width - 8.0f, area.y + area.height),
+                D2D1_ANTIALIAS_MODE_ALIASED);
+            for (const PreviewEmbeddedImage& item : embeddedImages_)
+            {
+                if (!item.image || item.image->IsNull() || item.width <= 0.0f
+                    || item.height <= 0.0f)
+                {
+                    continue;
+                }
+                const float top = contentTop + GetLineTopOffsetY(item.line) + 6.0f;
+                if (top + item.height < area.y || top > area.y + area.height)
+                {
+                    continue;
+                }
+                const float left = contentLeft + (contentWidth - item.width) * 0.5f;
+                item.image->Draw(renderTarget, ZufyUI::Rect(left, top, item.width, item.height));
+            }
+            for (const PreviewEmbeddedDiagram& item : embeddedDiagrams_)
+            {
+                const float top = contentTop + GetLineTopOffsetY(item.line) + 8.0f;
+                if (top + item.layout.height < area.y || top > area.y + area.height)
+                {
+                    continue;
+                }
+                const float left = contentLeft
+                    + std::max(0.0f, (contentWidth - item.layout.width) * 0.5f);
+                DrawPreviewMermaidDiagram(renderTarget, item, left, top);
+            }
+            for (const PreviewEmbeddedSequence& item : embeddedSequences_)
+            {
+                const float top = contentTop + GetLineTopOffsetY(item.line) + 8.0f;
+                if (top + item.layout.height < area.y || top > area.y + area.height)
+                {
+                    continue;
+                }
+                const float left = contentLeft
+                    + std::max(0.0f, (contentWidth - item.layout.width) * 0.5f);
+                DrawPreviewMermaidSequence(renderTarget, item, left, top);
+            }
+            const ZufyUI::Color mathColor = ZufyUI::ThemeManager::AppTheme()
+                .Get(ZufyUI::ThemeRole::Text);
+            for (const PreviewEmbeddedMath& item : embeddedMath_)
+            {
+                if (item.formula.ops.empty() || item.formula.width <= 0.0f)
+                {
+                    continue;
+                }
+                const float lineOffset = GetLineTopOffsetY(item.line);
+                const float nextOffset = GetLineTopOffsetY(item.line + 1);
+                const float lineHeight = nextOffset > lineOffset
+                    ? nextOffset - lineOffset
+                    : item.formula.ascent + item.formula.descent + 4.0f;
+                const float top = contentTop + lineOffset;
+                if (top + lineHeight < area.y || top > area.y + area.height)
+                {
+                    continue;
+                }
+                const float baseline = top
+                    + (lineHeight - (item.formula.ascent + item.formula.descent)) * 0.5f
+                    + item.formula.ascent;
+                const float left = item.display
+                    ? contentLeft + std::max(0.0f, (contentWidth - item.formula.width) * 0.5f)
+                    : contentLeft + item.x;
+                DrawMathTypeset(renderTarget, item.formula, left, baseline, mathColor);
+            }
+            renderTarget->PopAxisAlignedClip();
+        }
+
         void PlaceScrollBar()
         {
             if (scrollBarRight_ <= 0.0f)
@@ -2069,6 +2835,10 @@ namespace easypad
         }
 
         float scrollBarRight_ = 0.0f;
+        std::vector<PreviewEmbeddedImage> embeddedImages_;
+        std::vector<PreviewEmbeddedDiagram> embeddedDiagrams_;
+        std::vector<PreviewEmbeddedSequence> embeddedSequences_;
+        std::vector<PreviewEmbeddedMath> embeddedMath_;
     };
 
     /** @brief 编辑器纵向滚动条：每帧从 Scintilla 拉取行范围，交互与预览滚动条一致。 */
@@ -3232,6 +4002,7 @@ namespace easypad
             auto tableMenu = std::make_shared<ZufyUI::Menu>();
             tableMenu->AddItem(L"插入表格…          Ctrl+T", [this]() { OpenInsertTableDialog(); });
             tableMenu->AddItem(L"插入代码块…        Ctrl+Shift+C", [this]() { OpenInsertCodeBlockDialog(); });
+            tableMenu->AddItem(L"插入 Mermaid 流程图", [this]() { InsertMermaidFlowchart(); });
             tableMenu->AddSeparator();
             tableMenu->AddItem(L"在下方插入行", [this]() { TableInsertRow(true); });
             tableMenu->AddItem(L"在上方插入行", [this]() { TableInsertRow(false); });
@@ -3300,6 +4071,43 @@ namespace easypad
         auto settingsMenu = std::make_shared<ZufyUI::Menu>();
         settingsMenu->AddItem(L"主题预览中心…", [this]() { OpenThemeCenter(); });
         settingsMenu->AddItem(L"代码展示设置…", [this]() { OpenCodeHighlightSettings(); });
+        {
+            auto markdownMenu = std::make_shared<ZufyUI::Menu>();
+            const MarkdownRenderOptions markdownOptions = themeSystem_.MarkdownOptions();
+            markdownMenu->AddCheckItemCb(L"任务列表复选框", markdownOptions.taskLists,
+                [this](bool on)
+                {
+                    MarkdownRenderOptions options = themeSystem_.MarkdownOptions();
+                    options.taskLists = on;
+                    themeSystem_.SetMarkdownOptions(options, true);
+                    ApplyMarkdownOptions();
+                });
+            markdownMenu->AddCheckItemCb(L"数学公式", markdownOptions.math,
+                [this](bool on)
+                {
+                    MarkdownRenderOptions options = themeSystem_.MarkdownOptions();
+                    options.math = on;
+                    themeSystem_.SetMarkdownOptions(options, true);
+                    ApplyMarkdownOptions();
+                });
+            markdownMenu->AddCheckItemCb(L"图片展示", markdownOptions.images,
+                [this](bool on)
+                {
+                    MarkdownRenderOptions options = themeSystem_.MarkdownOptions();
+                    options.images = on;
+                    themeSystem_.SetMarkdownOptions(options, true);
+                    ApplyMarkdownOptions();
+                });
+            markdownMenu->AddCheckItemCb(L"Mermaid 流程图", markdownOptions.mermaid,
+                [this](bool on)
+                {
+                    MarkdownRenderOptions options = themeSystem_.MarkdownOptions();
+                    options.mermaid = on;
+                    themeSystem_.SetMarkdownOptions(options, true);
+                    ApplyMarkdownOptions();
+                });
+            settingsMenu->AddSubmenu(L"Markdown 渲染", markdownMenu);
+        }
         menuBar_->AddMenu(L"设置(S)", settingsMenu);
 
         auto helpMenu = std::make_shared<ZufyUI::Menu>();
@@ -3460,6 +4268,9 @@ namespace easypad
         insertCodeBlockButton_ = makeTextIconButton(L"{}", L"插入代码块",
             L"插入 Markdown 代码块（Ctrl+Shift+C）",
             [this]() { OpenInsertCodeBlockDialog(); });
+        insertMermaidButton_ = makeIconButton(ZufyUI::Icon::None, L"插入 Mermaid 流程图",
+            L"插入 Mermaid 流程图", [this]() { InsertMermaidFlowchart(); });
+        insertMermaidButton_->SetContent(std::make_shared<MermaidInsertIcon>());
         toolbarDividerAfterFormat_ = addDivider();
 
         formatButton_ = makeTextIconButton(L"格式化", L"格式化", L"格式化 JSON / YAML（Ctrl+Shift+F）",
@@ -3584,10 +4395,10 @@ namespace easypad
 
         previewEdit_ = std::make_shared<PreviewTextEdit>();
         previewEdit_->SetBaseFont(MakeFont(14.5f));
-        // 预览正文由 BuildPreview 按可用宽度折行；控件本身保持 NoWrap，
-        // 这样代码块的原始换行和长行不会被截断，并可使用横向滚动条查看。
+        // 预览隐藏行号；正文在 BuildPreview 中按实际字体度量折行（含代码块长行），
+        // 控件本身保持 NoWrap，保证富文本多色 Run 按单行精确绘制、右侧内容不被裁切。
         previewEdit_->SetWrapMode(ZufyUI::TextEdit::WrapMode::NoWrap);
-        previewEdit_->SetShowLineNumbers(true);
+        previewEdit_->SetShowLineNumbers(false);
         previewEdit_->SetTabSize(4);
         previewEdit_->SetInsertSpaces(true);
         previewEdit_->SetShowNewlines(false);
@@ -5612,7 +6423,7 @@ namespace easypad
         // 仅 Markdown 语义的排版按钮：TXT 下直接隐藏，其他格式保持原状。
         const std::shared_ptr<ZufyUI::Button> markdownOnlyButtons[] = {
             headingButton_, boldButton_, italicButton_, linkButton_,
-            taskButton_, quoteButton_, codeButton_, insertCodeBlockButton_
+            taskButton_, quoteButton_, codeButton_, insertCodeBlockButton_, insertMermaidButton_
         };
         for (const std::shared_ptr<ZufyUI::Button>& button : markdownOnlyButtons)
         {
@@ -6802,6 +7613,103 @@ namespace easypad
         }
     }
 
+    std::shared_ptr<ZufyUI::Image> App::LoadPreviewImage(const std::string& source)
+    {
+        const std::size_t first = source.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos)
+        {
+            return {};
+        }
+        const std::size_t last = source.find_last_not_of(" \t\r\n");
+        const std::string trimmed = source.substr(first, last - first + 1);
+        if (trimmed.empty())
+        {
+            return {};
+        }
+        std::string lower;
+        lower.reserve(trimmed.size());
+        for (const char ch : trimmed)
+        {
+            lower.push_back(ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch - 'A' + 'a') : ch);
+        }
+        if (lower.rfind("http://", 0) == 0 || lower.rfind("https://", 0) == 0)
+        {
+            // 不发起网络请求：远程图片回退显示替代文本。
+            return {};
+        }
+        if (lower.rfind("data:", 0) == 0)
+        {
+            const std::wstring key = text::utf8ToWide(trimmed);
+            const auto found = previewImageCache_.find(key);
+            if (found != previewImageCache_.end())
+            {
+                return found->second;
+            }
+            if (previewImageCache_.size() >= 64)
+            {
+                previewImageCache_.clear();
+            }
+            std::shared_ptr<ZufyUI::Image> image = ZufyUI::Image::FromBase64(trimmed);
+            previewImageCache_[key] = image;
+            return image;
+        }
+        std::string pathUtf8 = trimmed;
+        if (lower.rfind("file://", 0) == 0)
+        {
+            pathUtf8 = trimmed.substr(7);
+            if (pathUtf8.size() >= 3 && pathUtf8[0] == '/' && pathUtf8[2] == ':')
+            {
+                pathUtf8.erase(0, 1);   // file:///C:/... → C:/...
+            }
+        }
+        std::filesystem::path path(text::utf8ToWide(pathUtf8));
+        if (path.is_relative())
+        {
+            const TextDocument* document = ActiveDocument();
+            if (document != nullptr && !document->path.empty())
+            {
+                const std::filesystem::path base = std::filesystem::path(document->path).parent_path();
+                if (!base.empty())
+                {
+                    path = base / path;
+                }
+            }
+        }
+        std::error_code error;
+        const std::filesystem::path canonical = std::filesystem::weakly_canonical(path, error);
+        const std::filesystem::path resolved = error ? path : canonical;
+        std::wstring key = resolved.wstring();
+        std::error_code timeError;
+        const auto writeTime = std::filesystem::last_write_time(resolved, timeError);
+        if (!timeError)
+        {
+            key += L"|" + std::to_wstring(writeTime.time_since_epoch().count());
+        }
+        const auto found = previewImageCache_.find(key);
+        if (found != previewImageCache_.end())
+        {
+            return found->second;
+        }
+        if (previewImageCache_.size() >= 64)
+        {
+            previewImageCache_.clear();
+        }
+        std::shared_ptr<ZufyUI::Image> image = ZufyUI::Image::FromFile(resolved.wstring());
+        previewImageCache_[key] = image;
+        return image;
+    }
+
+    void App::ApplyMarkdownOptions()
+    {
+        previewNeedsRefresh_ = true;
+        TextDocument* document = ActiveDocument();
+        if (document != nullptr && document->language == TextLanguage::MARKDOWN
+            && previewCard_ && previewCard_->IsVisible())
+        {
+            BuildPreview();
+        }
+    }
+
     void App::BuildPreview(bool syncFromEditor)
     {
         if (!previewEdit_ || !previewCard_ || !previewCard_->IsVisible())
@@ -6849,6 +7757,8 @@ namespace easypad
             syntax::ClampCodeFontSize(highlightSettings.codeFontSize));
 
         const ZufyUI::FontSpec bodyFont = MakeFont(14.5f, false, false, fonts::Role::UI);
+        const ZufyUI::FontSpec inlineMathFont = MakeFont(15.0f, false, true, fonts::Role::UI);
+        const ZufyUI::FontSpec displayMathFont = MakeFont(16.5f, false, true, fonts::Role::UI);
         const ZufyUI::FontSpec monoFont = MakeFont(codeFontSize + 1.0f, false, false,
             fonts::Role::CODE, codeFontFamily);
         // 表格用等宽字体：单元格按等宽单元补齐空格，列宽与字符位置一一对应，
@@ -6872,9 +7782,42 @@ namespace easypad
         const ZufyUI::Color previewLine = UiColor(
             MixThemeColor(resolvedTheme.surface, resolvedTheme.text, theme.isDark ? 0.24f : 0.16f));
 
-        const PreviewDocument model = buildMarkdownPreview(document->text);
+        const PreviewDocument model = buildMarkdownPreview(document->text,
+            themeSystem_.MarkdownOptions());
         std::vector<std::vector<ZufyUI::TextRun>> lines;
         lines.reserve(model.lines.size());
+        std::vector<PreviewEmbeddedImage> embeddedImages;
+        std::vector<PreviewEmbeddedDiagram> embeddedDiagrams;
+        std::vector<PreviewEmbeddedSequence> embeddedSequences;
+        std::vector<PreviewEmbeddedMath> embeddedMath;
+        struct PendingInlineMath
+        {
+            MathTypeset formula;
+        };
+        std::vector<PendingInlineMath> pendingInlineMath;
+        const auto findImageBlock = [&model](int line) -> const PreviewImageBlock*
+        {
+            for (const PreviewImageBlock& block : model.images)
+            {
+                if (block.line == line)
+                {
+                    return &block;
+                }
+            }
+            return nullptr;
+        };
+        const auto findMermaidBlock = [&model](int line) -> const PreviewMermaidBlock*
+        {
+            for (const PreviewMermaidBlock& block : model.mermaid)
+            {
+                if (block.line == line)
+                {
+                    return &block;
+                }
+            }
+            return nullptr;
+        };
+        const float previewContentWidth = std::max(40.0f, arrangedWidth - 16.0f);
 
         struct BlockBandRange
         {
@@ -6894,8 +7837,177 @@ namespace easypad
             bool lineBold = false;
             bool lineItalic = false;
 
+            // 图片 / Mermaid 占位行：不生成普通文本，交给预览控件按嵌入块绘制。
+            if (line.style == PreviewLineStyle::IMAGE || line.style == PreviewLineStyle::MERMAID)
+            {
+                firstOutputLine[lineIndex] = static_cast<int>(lines.size());
+                ZufyUI::TextRun placeholder;
+                placeholder.text = L" ";
+                placeholder.font = bodyFont;
+                placeholder.color = theme.Get(ZufyUI::ThemeRole::Surface);
+                if (line.style == PreviewLineStyle::IMAGE)
+                {
+                    const PreviewImageBlock* block = findImageBlock(static_cast<int>(lineIndex));
+                    bool placed = false;
+                    if (block != nullptr && !block->source.empty())
+                    {
+                        const std::shared_ptr<ZufyUI::Image> image = LoadPreviewImage(block->source);
+                        if (image && !image->IsNull() && image->Width() > 0 && image->Height() > 0)
+                        {
+                            const float naturalWidth = static_cast<float>(image->Width());
+                            const float naturalHeight = static_cast<float>(image->Height());
+                            constexpr float kMaxImageHeight = 560.0f;
+                            float scale = 1.0f;
+                            if (naturalWidth > previewContentWidth)
+                            {
+                                scale = std::min(scale, previewContentWidth / naturalWidth);
+                            }
+                            const float scaledHeight = naturalHeight * scale;
+                            if (scaledHeight > kMaxImageHeight)
+                            {
+                                scale = std::min(scale, kMaxImageHeight / naturalHeight);
+                            }
+                            const float width = std::max(1.0f, naturalWidth * scale);
+                            const float height = std::max(1.0f, naturalHeight * scale);
+                            lines.push_back({ placeholder });
+                            embeddedImages.push_back({ static_cast<int>(lines.size()) - 1,
+                                image, width, height, block->alt });
+                            placed = true;
+                        }
+                    }
+                    if (!placed)
+                    {
+                        std::wstring fallbackText = L"[\u56FE\u7247]";
+                        if (block != nullptr && !block->alt.empty())
+                        {
+                            fallbackText += L" " + block->alt;
+                        }
+                        else if (block != nullptr && !block->source.empty())
+                        {
+                            fallbackText += L" " + text::utf8ToWide(block->source);
+                        }
+                        ZufyUI::TextRun altRun;
+                        altRun.text = fallbackText;
+                        altRun.font = bodyFont;
+                        altRun.color = secondaryColor;
+                        lines.push_back({ std::move(altRun) });
+                    }
+                    continue;
+                }
+
+                const PreviewMermaidBlock* block = findMermaidBlock(static_cast<int>(lineIndex));
+                bool placed = false;
+                if (block != nullptr && !block->source.empty())
+                {
+                    MermaidFlowchart chart;
+                    if (parseMermaidFlowchart(block->source, chart))
+                    {
+                        MermaidLayout layout = layoutMermaidFlowchart(chart, previewContentWidth - 8.0f,
+                            13.0f);
+                        if (layout.width > 0.0f && !layout.nodes.empty())
+                        {
+                            lines.push_back({ placeholder });
+                            embeddedDiagrams.push_back({ static_cast<int>(lines.size()) - 1,
+                                std::move(chart), std::move(layout) });
+                            placed = true;
+                        }
+                    }
+                    if (!placed)
+                    {
+                        MermaidSequence sequence;
+                        if (parseMermaidSequence(block->source, sequence))
+                        {
+                            MermaidSequenceLayout layout = layoutMermaidSequence(sequence,
+                                previewContentWidth - 8.0f, 13.0f);
+                            if (layout.width > 0.0f && !layout.centerX.empty())
+                            {
+                                lines.push_back({ placeholder });
+                                embeddedSequences.push_back({ static_cast<int>(lines.size()) - 1,
+                                    std::move(sequence), std::move(layout) });
+                                placed = true;
+                            }
+                        }
+                    }
+                }
+                if (!placed)
+                {
+                    // 解析失败时退化为代码文本，保证内容仍可读。
+                    const std::wstring source = block != nullptr
+                        ? text::utf8ToWide(block->source) : std::wstring();
+                    if (source.empty())
+                    {
+                        lines.push_back({ placeholder });
+                    }
+                    else
+                    {
+                        std::size_t start = 0;
+                        while (start <= source.size())
+                        {
+                            const std::size_t newline = source.find(L'\n', start);
+                            std::wstring segment = newline == std::wstring::npos
+                                ? source.substr(start)
+                                : source.substr(start, newline - start);
+                            if (!segment.empty() && segment.back() == L'\r')
+                            {
+                                segment.pop_back();
+                            }
+                            ZufyUI::TextRun run;
+                            run.text = L"  " + segment;
+                            run.font = monoFont;
+                            run.color = codeColor;
+                            lines.push_back({ std::move(run) });
+                            if (newline == std::wstring::npos)
+                            {
+                                break;
+                            }
+                            start = newline + 1;
+                            if (start >= source.size())
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+
+            // 块级数学公式：优先使用排版引擎绘制，失败时回退为 Unicode 文本行。
+            if (line.style == PreviewLineStyle::MATH_DISPLAY)
+            {
+                firstOutputLine[lineIndex] = static_cast<int>(lines.size());
+                std::wstring latex;
+                for (const PreviewRun& run : line.runs)
+                {
+                    if (!run.mathSource.empty())
+                    {
+                        latex = run.mathSource;
+                        break;
+                    }
+                    latex += run.text;
+                }
+                const MathTypeset formula = typesetLatexMath(latex, 17.5f);
+                if (formula.valid() && formula.width > 0.0f)
+                {
+                    ZufyUI::TextRun placeholder;
+                    placeholder.text = L" ";
+                    placeholder.font = bodyFont;
+                    placeholder.color = theme.Get(ZufyUI::ThemeRole::Surface);
+                    lines.push_back({ placeholder });
+                    embeddedMath.push_back({ static_cast<int>(lines.size()) - 1, 0.0f, true,
+                        formula });
+                    continue;
+                }
+            }
+
             switch (line.style)
             {
+            case PreviewLineStyle::MATH_DISPLAY:
+                lineFont = displayMathFont;
+                lineColor = textColor;
+                break;
+            case PreviewLineStyle::IMAGE:
+            case PreviewLineStyle::MERMAID:
+                break;
             case PreviewLineStyle::HEADING_1:
                 lineFont.size = 30.0f;
                 lineBold = true;
@@ -7037,6 +8149,42 @@ namespace easypad
                             : secondaryColor;
                     }
                 }
+                if (run.style.taskCheckbox)
+                {
+                    // 任务列表复选框：已勾选使用强调色加粗，未勾选使用次要文字色。
+                    color = run.style.taskChecked ? accentColor : secondaryColor;
+                    font = lineFont;
+                    if (run.style.taskChecked)
+                    {
+                        font.weight = DWRITE_FONT_WEIGHT_BOLD;
+                    }
+                    font.style = DWRITE_FONT_STYLE_NORMAL;
+                }
+                if (run.style.math)
+                {
+                    if (!run.mathSource.empty())
+                    {
+                        const MathTypeset formula = typesetLatexMath(run.mathSource, 15.0f);
+                        if (formula.valid() && formula.width > 0.0f)
+                        {
+                            const float spaceWidth = std::max(1.0f,
+                                MeasurePreviewTextWidth(L" ", bodyFont));
+                            const int count = std::max(1, static_cast<int>(
+                                std::ceil(formula.width / spaceWidth)));
+                            ZufyUI::TextRun placeholder;
+                            placeholder.text.assign(static_cast<std::size_t>(count), L'\u00A0');
+                            placeholder.font = bodyFont;
+                            placeholder.color = lineColor;
+                            placeholder.mathId = static_cast<int>(pendingInlineMath.size());
+                            pendingInlineMath.push_back({ formula });
+                            runs.push_back(std::move(placeholder));
+                            continue;
+                        }
+                    }
+                    font = inlineMathFont;
+                    color = lineColor;
+                    underline = false;
+                }
 
                 ZufyUI::TextRun textRun;
                 textRun.text = run.text;
@@ -7070,25 +8218,47 @@ namespace easypad
             firstOutputLine[lineIndex] = firstLineIndex;
             if (line.style == PreviewLineStyle::TABLE || line.style == PreviewLineStyle::TABLE_HEADER)
             {
-                // 表格行不参与换行：每个单元格行必须严格占一个视觉行，网格才能对齐
-                lines.push_back(std::move(runs));
-            }
-            else if (line.style == PreviewLineStyle::CODE)
-            {
-                // 代码行必须保持源文本的换行与空格结构；TextEdit 的 NoWrap
-                // 模式会为超宽代码行提供横向滚动。
+                // 表格行不参与换行：每个单元格行必须严格占一个视觉行，网格才能对齐；
+                // 单元格内容由表格渲染器在列宽内自动换行。
                 lines.push_back(std::move(runs));
             }
             else
             {
-                // 用控件排版后的真实宽度折行（左右各 5px 文本内边距），
-                // 函数入口已确保 arrangedWidth 有效，不再使用固定回退宽度。
-                const float availableWidth = arrangedWidth
-                    - (previewEdit_->IsShowLineNumbers() ? 48.0f : 0.0f) - 12.0f;
+                // 按卡片内真实文字显示区域宽度折行（隐藏行号，预留 4px 文本内边距、
+                // 右侧纵向滚动条宽度与 4px 安全边距）；代码块长行同样换行，避免右侧内容被裁切遮挡。
+                const float availableWidth = arrangedWidth - 16.0f;
+                const bool allowListIndent = line.style != PreviewLineStyle::CODE
+                    && line.style != PreviewLineStyle::MATH_DISPLAY;
                 std::vector<std::vector<ZufyUI::TextRun>> wrapped =
-                    WrapPreviewRuns(runs, availableWidth);
+                    WrapPreviewRuns(runs, availableWidth, bodyFont, allowListIndent);
                 for (std::vector<ZufyUI::TextRun>& wrappedLine : wrapped)
                 {
+                    if (line.style == PreviewLineStyle::MATH_DISPLAY && !wrappedLine.empty())
+                    {
+                        // 块级公式居中显示：按实际宽度在左侧补空格。
+                        std::wstring formulaText;
+                        for (const ZufyUI::TextRun& piece : wrappedLine)
+                        {
+                            formulaText += piece.text;
+                        }
+                        const float textWidth = MeasurePreviewTextWidth(formulaText, displayMathFont);
+                        const float spaceWidth = MeasurePreviewTextWidth(L" ", displayMathFont);
+                        if (spaceWidth > 0.5f && textWidth < availableWidth)
+                        {
+                            const int padCount = std::clamp(
+                                static_cast<int>(std::lround((availableWidth - textWidth)
+                                    / (spaceWidth * 2.0f))), 0, 200);
+                            if (padCount > 0)
+                            {
+                                std::wstring padding(static_cast<std::size_t>(padCount), L' ');
+                                ZufyUI::TextRun padRun;
+                                padRun.text = std::move(padding);
+                                padRun.font = displayMathFont;
+                                padRun.color = lineColor;
+                                wrappedLine.insert(wrappedLine.begin(), std::move(padRun));
+                            }
+                        }
+                    }
                     lines.push_back(std::move(wrappedLine));
                 }
             }
@@ -7192,13 +8362,88 @@ namespace easypad
         }
 
         const float previousOffset = previewEdit_->GetScrollOffsetY();
+        // 折行已在构建 lines 时按实际字体度量完成；控件保持 NoWrap 以精确绘制多色 Run。
         previewEdit_->SetWrapMode(ZufyUI::TextEdit::WrapMode::NoWrap);
         previewEdit_->SetBaseFont(bodyFont);
         previewEdit_->SetBackgroundColor(theme.Get(ZufyUI::ThemeRole::Surface));
         previewEdit_->SetTextColor(textColor);
         previewEdit_->SetSelectionColor(theme.Get(ZufyUI::ThemeRole::Selection));
         previewEdit_->SetBorderColor(theme.Get(ZufyUI::ThemeRole::Surface));
+
+        // 行内公式占位：按折行后的最终行计算文本偏移，供叠绘排版公式。
+        if (!pendingInlineMath.empty())
+        {
+            for (int lineIndex = 0; lineIndex < static_cast<int>(lines.size()); ++lineIndex)
+            {
+                const std::vector<ZufyUI::TextRun>& lineRuns =
+                    lines[static_cast<std::size_t>(lineIndex)];
+                bool hasMath = false;
+                for (const ZufyUI::TextRun& textRun : lineRuns)
+                {
+                    if (textRun.mathId >= 0)
+                    {
+                        hasMath = true;
+                        break;
+                    }
+                }
+                if (!hasMath)
+                {
+                    continue;
+                }
+                float x = 0.0f;
+                for (const ZufyUI::TextRun& textRun : lineRuns)
+                {
+                    if (textRun.mathId >= 0
+                        && textRun.mathId < static_cast<int>(pendingInlineMath.size()))
+                    {
+                        embeddedMath.push_back({ lineIndex, x, false,
+                            pendingInlineMath[static_cast<std::size_t>(textRun.mathId)].formula });
+                    }
+                    x += MeasurePreviewTextWidth(textRun.text, textRun.font);
+                }
+            }
+        }
+
+        std::vector<float> lineMinHeights(lines.size(), 0.0f);
+        for (const PreviewEmbeddedImage& item : embeddedImages)
+        {
+            if (item.line >= 0 && item.line < static_cast<int>(lineMinHeights.size()))
+            {
+                lineMinHeights[static_cast<std::size_t>(item.line)] = std::max(
+                    lineMinHeights[static_cast<std::size_t>(item.line)], item.height + 12.0f);
+            }
+        }
+        for (const PreviewEmbeddedDiagram& item : embeddedDiagrams)
+        {
+            if (item.line >= 0 && item.line < static_cast<int>(lineMinHeights.size()))
+            {
+                lineMinHeights[static_cast<std::size_t>(item.line)] = std::max(
+                    lineMinHeights[static_cast<std::size_t>(item.line)],
+                    item.layout.height + 16.0f);
+            }
+        }
+        for (const PreviewEmbeddedSequence& item : embeddedSequences)
+        {
+            if (item.line >= 0 && item.line < static_cast<int>(lineMinHeights.size()))
+            {
+                lineMinHeights[static_cast<std::size_t>(item.line)] = std::max(
+                    lineMinHeights[static_cast<std::size_t>(item.line)],
+                    item.layout.height + 16.0f);
+            }
+        }
+        for (const PreviewEmbeddedMath& item : embeddedMath)
+        {
+            if (item.line >= 0 && item.line < static_cast<int>(lineMinHeights.size()))
+            {
+                const float required = item.display
+                    ? item.formula.ascent + item.formula.descent + 18.0f
+                    : item.formula.ascent + item.formula.descent + 4.0f;
+                lineMinHeights[static_cast<std::size_t>(item.line)] = std::max(
+                    lineMinHeights[static_cast<std::size_t>(item.line)], required);
+            }
+        }
         previewEdit_->SetRichText(lines);
+        previewEdit_->SetRichLineMinHeights(std::move(lineMinHeights));
 
         std::vector<ZufyUI::RichLineBand> bands;
         bands.reserve(bandRanges.size());
@@ -7355,6 +8600,11 @@ namespace easypad
         }
         previewEdit_->SetRichTableGrids(std::move(grids));
         previewTables_ = model.tables;
+        if (auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_))
+        {
+            preview->SetEmbeddedBlocks(std::move(embeddedImages), std::move(embeddedDiagrams),
+                std::move(embeddedSequences), std::move(embeddedMath));
+        }
 
         if (IsSplitScrollSyncActive())
         {
@@ -7818,7 +9068,7 @@ namespace easypad
         {
             return;
         }
-        editor_->GoToLine(functions_[static_cast<std::size_t>(index)].line);
+        editor_->GoToLine(functions_[static_cast<std::size_t>(index)].line, true);
         functionCurrentIndex_ = index;
         StyleSidebarButtons();
     }
@@ -8419,6 +9669,54 @@ namespace easypad
         PostMessageW(window_.GetHwnd(), kFocusEditorMessage, 0, 0);
     }
 
+    void App::InsertMermaidFlowchart()
+    {
+        if (!CanInsertMarkdownBlock() || !editor_)
+        {
+            ShowMessage(L"插入 Mermaid 流程图", L"Mermaid 流程图插入仅支持 Markdown 与纯文本文档。",
+                ZufyUI::MessageBox::Icon::Info);
+            return;
+        }
+        const std::size_t selectionStart = editor_->GetSelectionStart();
+        const std::size_t selectionEnd = editor_->GetSelectionEnd();
+        const std::string text = editor_->GetText();
+        const std::string eol = CurrentEol();
+        const std::string templateBlock =
+            "```mermaid" + eol
+            + "flowchart TD" + eol
+            + "    A[开始] --> B[处理]" + eol
+            + "    B --> C[结束]" + eol
+            + "```";
+
+        std::string insertion = templateBlock;
+        std::size_t leading = 0;
+        const bool atLineStart = selectionStart == 0 || text[selectionStart - 1] == '\n';
+        if (!atLineStart)
+        {
+            insertion = eol + templateBlock;
+            leading = eol.size();
+        }
+        if (selectionStart == selectionEnd && selectionEnd < text.size() && text[selectionEnd] != '\n')
+        {
+            insertion += eol;
+        }
+        editor_->ReplaceTextRange(selectionStart, selectionEnd, insertion);
+
+        // 选中模板首个节点标题「开始」，便于直接替换。
+        const std::size_t labelPos = insertion.find("开始");
+        if (labelPos != std::string::npos)
+        {
+            const std::size_t start = selectionStart + labelPos;
+            editor_->SelectRange(start, start + std::string("开始").size());
+        }
+        else
+        {
+            const std::size_t caret = selectionStart + leading;
+            editor_->SelectRange(caret, caret);
+        }
+        PostMessageW(window_.GetHwnd(), kFocusEditorMessage, 0, 0);
+    }
+
     void App::InsertMarkdownCodeBlock(const std::string& fence, CodeIndentStyle style)
     {
         if (!CanInsertMarkdownBlock() || !editor_)
@@ -8763,6 +10061,22 @@ namespace easypad
         if (ctrl && shift && !alt && keyCode == 'B')
         {
             ToggleSidebar();
+            return true;
+        }
+        if (alt && !ctrl && keyCode == '0')
+        {
+            if (editor_)
+            {
+                editor_->FoldAll(shift);
+            }
+            return true;
+        }
+        if (ctrl && alt && keyCode == 'F')
+        {
+            if (editor_)
+            {
+                editor_->FoldCurrentLevel(shift);
+            }
             return true;
         }
         if (ctrl && !alt && !shift && keyCode == 'I')

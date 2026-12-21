@@ -7,6 +7,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "ZufyUIWidgets.h"
@@ -236,6 +237,10 @@ namespace easypad
         void UpdateViewModeToggle();
         /** @brief 重建右侧预览；syncFromEditor=false 时复用已同步的文档文本。 */
         void BuildPreview(bool syncFromEditor = true);
+        /** @brief 加载预览图片（本地路径 / file:// / data URI），带缓存；失败返回空。 */
+        std::shared_ptr<ZufyUI::Image> LoadPreviewImage(const std::string& source);
+        /** @brief 应用 Markdown 渲染功能开关变化并刷新预览。 */
+        void ApplyMarkdownOptions();
         /** @brief 纯文本渲染视图被点击：切换到该处的源码编辑（同一区域，无分栏）。 */
         void OnPreviewClicked(int previewPos);
         /** @brief 按渲染行定位源码位置并进入纯文本编辑状态。 */
@@ -246,6 +251,8 @@ namespace easypad
         bool CanInsertMarkdownBlock() const;
         void OpenInsertTableDialog();
         void OpenInsertCodeBlockDialog();
+        /** @brief 在当前光标处插入 Mermaid 流程图模板并选中首个节点标题。 */
+        void InsertMermaidFlowchart();
         void InsertMarkdownTable(int rows, int columns, int preset);
         void InsertMarkdownCodeBlock(const std::string& fence, CodeIndentStyle style);
 
@@ -392,6 +399,8 @@ namespace easypad
         float lastEditorScrollValue_ = -1.0f;
         /** @brief 最近一次预览构建的表格（源范围与单元格），供追加按钮回写源码。 */
         std::vector<PreviewTableGrid> previewTables_;
+        /** @brief 预览图片缓存（键为解析后的绝对路径或 data URI）。 */
+        std::unordered_map<std::wstring, std::shared_ptr<ZufyUI::Image>> previewImageCache_;
         std::shared_ptr<ZufyUI::Card> problemsCard_;
         std::shared_ptr<ZufyUI::ListView> problemsList_;
         std::shared_ptr<ZufyUI::Label> problemsTitle_;
@@ -436,6 +445,7 @@ namespace easypad
         std::shared_ptr<ZufyUI::Button> codeButton_;
         std::shared_ptr<ZufyUI::Button> insertTableButton_;
         std::shared_ptr<ZufyUI::Button> insertCodeBlockButton_;
+        std::shared_ptr<ZufyUI::Button> insertMermaidButton_;
         std::shared_ptr<ZufyUI::Button> formatButton_;
         std::shared_ptr<ZufyUI::Button> validateButton_;
         std::shared_ptr<ZufyUI::Button> settingsButton_;

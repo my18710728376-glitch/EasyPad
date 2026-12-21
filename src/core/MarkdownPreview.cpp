@@ -8,6 +8,7 @@
 
 #include <md4c.h>
 
+#include "MathFormula.h"
 #include "TextUtils.h"
 
 namespace easypad
@@ -20,7 +21,8 @@ namespace easypad
             EMPHASIS,
             CODE,
             LINK,
-            STRIKETHROUGH
+            STRIKETHROUGH,
+            MATH
         };
 
         /** @brief 代码块的语法家族，用于选择注释/字符串规则与关键字表。 */
@@ -610,6 +612,44 @@ namespace easypad
             std::vector<std::wstring> headerCells;
         };
 
+        /** @brief 把 md4c 属性（URL / 标题）按子串类型解码为 UTF-8 字符串。 */
+        std::string attributeToString(const MD_ATTRIBUTE& attribute)
+        {
+            if (attribute.text == nullptr || attribute.size == 0)
+            {
+                return {};
+            }
+            if (attribute.substr_types == nullptr || attribute.substr_offsets == nullptr)
+            {
+                return std::string(attribute.text, attribute.size);
+            }
+            std::string out;
+            for (std::size_t i = 0;; ++i)
+            {
+                const MD_OFFSET start = attribute.substr_offsets[i];
+                if (start >= attribute.size)
+                {
+                    break;
+                }
+                const MD_OFFSET end = attribute.substr_offsets[i + 1];
+                const MD_TEXTTYPE type = attribute.substr_types[i];
+                if (type == MD_TEXT_ENTITY)
+                {
+                    out += decodeHtmlEntity(
+                        std::string(attribute.text + start, static_cast<std::size_t>(end - start)));
+                }
+                else if (type == MD_TEXT_NULLCHAR)
+                {
+                    continue;
+                }
+                else
+                {
+                    out.append(attribute.text + start, static_cast<std::size_t>(end - start));
+                }
+            }
+            return out;
+        }
+
         std::string_view trimView(std::string_view value)
         {
             while (!value.empty() && (value.front() == ' ' || value.front() == '\t'))
@@ -921,10 +961,20 @@ namespace easypad
         class PreviewBuilder
         {
         public:
+            explicit PreviewBuilder(const MarkdownRenderOptions& options) : options_(options) {}
+
             PreviewDocument build(const std::string& markdown)
             {
                 MD_PARSER parser{};
                 parser.flags = MD_DIALECT_GITHUB | MD_FLAG_NOHTML;
+                if (!options_.taskLists)
+                {
+                    parser.flags &= ~static_cast<unsigned>(MD_FLAG_TASKLISTS);
+                }
+                if (options_.math)
+                {
+                    parser.flags |= MD_FLAG_LATEXMATHSPANS;
+                }
                 parser.enter_block = &PreviewBuilder::enterBlockCallback;
                 parser.leave_block = &PreviewBuilder::leaveBlockCallback;
                 parser.enter_span = &PreviewBuilder::enterSpanCallback;
@@ -1057,7 +1107,6 @@ namespace easypad
                 {
                     flushLine();
                     addBlankLine();
-                    inCode_ = true;
                     continuationPrefix_.clear();
                     codeLanguage_.clear();
                     if (detail != nullptr)
@@ -1068,6 +1117,17 @@ namespace easypad
                             codeLanguage_.assign(codeDetail->lang.text, codeDetail->lang.size);
                         }
                     }
+                    // Mermaid 代码块：启用时收集源码交给预览控件绘制流程图；
+                    // 禁用时按普通代码块渲染，保持标准 Markdown 行为。
+                    if (options_.mermaid && asciiLower(codeLanguage_) == "mermaid")
+                    {
+                        mermaidBlock_ = true;
+                        mermaidSource_.clear();
+                        inCode_ = false;
+                        currentBlockId_ = -1;
+                        break;
+                    }
+                    inCode_ = true;
                     codeFamily_ = familyFromLanguage(codeLanguage_);
                     codeInBlockComment_ = false;
                     currentBlockId_ = nextBlockId_++;
@@ -1166,6 +1226,8 @@ namespace easypad
                 case MD_BLOCK_LI:
                     flushLine();
                     pendingListPrefix_.clear();
+                    pendingTaskCheckbox_ = false;
+                    pendingTaskChecked_ = false;
                     if (!lists_.empty() && !lists_.back().tight)
                     {
                         addBlankLine();
@@ -1180,6 +1242,20 @@ namespace easypad
                     }
                     break;
                 case MD_BLOCK_CODE:
+                    if (mermaidBlock_)
+                    {
+                        flushLine();
+                        mermaidBlock_ = false;
+                        const int lineIndex = static_cast<int>(document_.lines.size());
+                        PreviewLine placeholder;
+                        placeholder.style = PreviewLineStyle::MERMAID;
+                        placeholder.runs.push_back({ L" ", PreviewInlineStyle{} });
+                        document_.lines.push_back(std::move(placeholder));
+                        document_.mermaid.push_back({ lineIndex, mermaidSource_ });
+                        mermaidSource_.clear();
+                        addBlankLine();
+                        break;
+                    }
                     flushLine();
                     currentBlockId_ = -1;
                     inCode_ = false;
@@ -1236,6 +1312,47 @@ namespace easypad
                 case MD_SPAN_DEL:
                     inlineStack_.push_back(InlineKind::STRIKETHROUGH);
                     break;
+                case MD_SPAN_IMG:
+                    if (options_.images)
+                    {
+                        flushLine();
+                        inImage_ = true;
+                        pendingImageAlt_.clear();
+                        pendingImageSrc_.clear();
+                        pendingImageTitle_.clear();
+                        if (detail != nullptr)
+                        {
+                            const auto* imageDetail = static_cast<const MD_SPAN_IMG_DETAIL*>(detail);
+                            pendingImageSrc_ = attributeToString(imageDetail->src);
+                            pendingImageTitle_ = attributeToString(imageDetail->title);
+                        }
+                    }
+                    break;
+                case MD_SPAN_LATEXMATH:
+                    if (options_.math)
+                    {
+                        if (mathDepth_ == 0)
+                        {
+                            mathSource_.clear();
+                        }
+                        ++mathDepth_;
+                        inlineStack_.push_back(InlineKind::MATH);
+                    }
+                    break;
+                case MD_SPAN_LATEXMATH_DISPLAY:
+                    if (options_.math)
+                    {
+                        flushLine();
+                        startLine(PreviewLineStyle::MATH_DISPLAY, {});
+                        if (mathDepth_ == 0)
+                        {
+                            mathSource_.clear();
+                        }
+                        ++mathDepth_;
+                        displayMath_ = true;
+                        inlineStack_.push_back(InlineKind::MATH);
+                    }
+                    break;
                 default:
                     break;
                 }
@@ -1257,6 +1374,68 @@ namespace easypad
                         inlineStack_.pop_back();
                     }
                     break;
+                case MD_SPAN_IMG:
+                    if (inImage_)
+                    {
+                        inImage_ = false;
+                        // 图片作为独立块插入：当前行（若有残留）先结束。
+                        flushLine();
+                        const int lineIndex = static_cast<int>(document_.lines.size());
+                        PreviewLine placeholder;
+                        placeholder.style = PreviewLineStyle::IMAGE;
+                        placeholder.runs.push_back({ L" ", PreviewInlineStyle{} });
+                        document_.lines.push_back(std::move(placeholder));
+                        document_.images.push_back({ lineIndex, pendingImageSrc_,
+                            pendingImageTitle_, pendingImageAlt_ });
+                        pendingImageSrc_.clear();
+                        pendingImageTitle_.clear();
+                        pendingImageAlt_.clear();
+                        addBlankLine();
+                    }
+                    break;
+                case MD_SPAN_LATEXMATH:
+                case MD_SPAN_LATEXMATH_DISPLAY:
+                    if (options_.math && mathDepth_ > 0)
+                    {
+                        if (!inlineStack_.empty())
+                        {
+                            inlineStack_.pop_back();
+                        }
+                        --mathDepth_;
+                        if (mathDepth_ == 0)
+                        {
+                            const std::wstring rawLatex = text::utf8ToWide(mathSource_);
+                            const std::wstring rendered = renderLatexFormula(mathSource_);
+                            mathSource_.clear();
+                            PreviewInlineStyle style = inlineStyle();
+                            style.math = true;
+                            PreviewRun mathRun;
+                            mathRun.text = rendered;
+                            mathRun.style = style;
+                            mathRun.mathSource = rawLatex;
+                            if (type == MD_SPAN_LATEXMATH_DISPLAY || displayMath_)
+                            {
+                                ensureLine();
+                                current_.runs.push_back(std::move(mathRun));
+                                flushLine();
+                                addBlankLine();
+                                displayMath_ = false;
+                            }
+                            else if (!rendered.empty() || !rawLatex.empty())
+                            {
+                                if (inTable_ && !currentCells_.empty())
+                                {
+                                    currentCells_.back().runs.push_back(std::move(mathRun));
+                                }
+                                else
+                                {
+                                    ensureLine();
+                                    current_.runs.push_back(std::move(mathRun));
+                                }
+                            }
+                        }
+                    }
+                    break;
                 default:
                     break;
                 }
@@ -1271,6 +1450,34 @@ namespace easypad
                 }
 
                 const std::string raw(text, size);
+                if (mermaidBlock_)
+                {
+                    if (type == MD_TEXT_CODE || type == MD_TEXT_NORMAL)
+                    {
+                        mermaidSource_ += raw;
+                    }
+                    return 0;
+                }
+                if (inImage_)
+                {
+                    switch (type)
+                    {
+                    case MD_TEXT_NULLCHAR:
+                        return 0;
+                    case MD_TEXT_HTML:
+                        return 0;
+                    case MD_TEXT_BR:
+                    case MD_TEXT_SOFTBR:
+                        pendingImageAlt_ += L' ';
+                        return 0;
+                    case MD_TEXT_ENTITY:
+                        pendingImageAlt_ += text::utf8ToWide(decodeHtmlEntity(raw));
+                        return 0;
+                    default:
+                        pendingImageAlt_ += text::utf8ToWide(raw);
+                        return 0;
+                    }
+                }
                 switch (type)
                 {
                 case MD_TEXT_NULLCHAR:
@@ -1315,6 +1522,13 @@ namespace easypad
                     appendNormalText(text::utf8ToWide(decodeHtmlEntity(raw)));
                     return 0;
                 case MD_TEXT_LATEXMATH:
+                    if (mathDepth_ > 0)
+                    {
+                        mathSource_ += raw;
+                        return 0;
+                    }
+                    appendNormalText(text::utf8ToWide(raw));
+                    return 0;
                 case MD_TEXT_NORMAL:
                 default:
                     appendNormalText(text::utf8ToWide(raw));
@@ -1413,13 +1627,13 @@ namespace easypad
                     prefix += L"\u2022 ";
                 }
 
-                if (detail != nullptr)
+                if (detail != nullptr && options_.taskLists)
                 {
                     const auto* itemDetail = static_cast<const MD_BLOCK_LI_DETAIL*>(detail);
                     if (itemDetail->is_task != 0)
                     {
-                        const bool checked = itemDetail->task_mark == 'x' || itemDetail->task_mark == 'X';
-                        prefix += checked ? L"\u2611 " : L"\u2610 ";
+                        pendingTaskCheckbox_ = true;
+                        pendingTaskChecked_ = itemDetail->task_mark == 'x' || itemDetail->task_mark == 'X';
                     }
                 }
 
@@ -1448,6 +1662,9 @@ namespace easypad
                     case InlineKind::STRIKETHROUGH:
                         style.strikethrough = true;
                         break;
+                    case InlineKind::MATH:
+                        style.math = true;
+                        break;
                     }
                 }
                 return style;
@@ -1469,6 +1686,15 @@ namespace easypad
                 if (!prefix.empty())
                 {
                     appendRun(prefix, markerStyle());
+                }
+                if (pendingTaskCheckbox_)
+                {
+                    PreviewInlineStyle checkStyle;
+                    checkStyle.taskCheckbox = true;
+                    checkStyle.taskChecked = pendingTaskChecked_;
+                    appendRun(pendingTaskChecked_ ? L"\u2611 " : L"\u2610 ", checkStyle);
+                    pendingTaskCheckbox_ = false;
+                    pendingTaskChecked_ = false;
                 }
             }
 
@@ -2081,16 +2307,28 @@ namespace easypad
             PreviewDocument document_;
             PreviewLine current_;
             PreviewLineStyle currentStyle_ = PreviewLineStyle::PARAGRAPH;
+            MarkdownRenderOptions options_;
             bool hasCurrent_ = false;
             bool inCode_ = false;
             bool inTable_ = false;
             bool tableHeader_ = false;
+            bool pendingTaskCheckbox_ = false;
+            bool pendingTaskChecked_ = false;
             std::string codeLanguage_;
             CodeFamily codeFamily_ = CodeFamily::NONE;
             bool codeInBlockComment_ = false;
             int nextBlockId_ = 1;
             int currentBlockId_ = -1;
             int quoteDepth_ = 0;
+            int mathDepth_ = 0;
+            bool displayMath_ = false;
+            std::string mathSource_;
+            bool inImage_ = false;
+            std::string pendingImageSrc_;
+            std::string pendingImageTitle_;
+            std::wstring pendingImageAlt_;
+            bool mermaidBlock_ = false;
+            std::string mermaidSource_;
             std::wstring pendingListPrefix_;
             std::wstring continuationPrefix_;
             std::vector<TableCell> currentCells_;
@@ -2100,9 +2338,10 @@ namespace easypad
         };
     }
 
-    PreviewDocument buildMarkdownPreview(const std::string& utf8Markdown)
+    PreviewDocument buildMarkdownPreview(const std::string& utf8Markdown,
+        const MarkdownRenderOptions& options)
     {
-        PreviewBuilder builder;
+        PreviewBuilder builder(options);
         return builder.build(utf8Markdown);
     }
 

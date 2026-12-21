@@ -59,8 +59,12 @@ namespace easypad
         std::string GetText() const;
         void ReplaceAllText(const std::string& utf8Text);
         void SetCursorPosition(std::size_t position);
-        /** @brief 跳转到指定行（0 基）：移动光标到行首并滚动到可见位置。 */
-        void GoToLine(int line);
+        /** @brief 跳转到指定行（0 基）：移动光标到行首并滚动到可见位置；alignTop 为 true 时把该行置顶显示。 */
+        void GoToLine(int line, bool alignTop = false);
+        /** @brief 折叠（expand=false）或展开（expand=true）全部代码块，仅代码语言生效。 */
+        void FoldAll(bool expand);
+        /** @brief 折叠或展开光标所在当前层级的折叠分组，保持子层级折叠状态不变。 */
+        void FoldCurrentLevel(bool expand);
         std::size_t GetCursorPosition() const;
         std::size_t GetSelectionStart() const;
         std::size_t GetSelectionEnd() const;
@@ -167,6 +171,12 @@ namespace easypad
         void ApplyColors();
         void ApplyLexerStyles();
         void UpdateBraceHighlight();
+        /** @brief 选中关键字后在全文中同步高亮所有匹配项。 */
+        void UpdateKeywordHighlight();
+        /** @brief 根据鼠标位置更新折叠箭头悬浮底色，返回是否位于可折叠箭头。 */
+        bool UpdateFoldHoverAt(int x, int y);
+        /** @brief 清除折叠箭头悬浮底色与鼠标离开跟踪。 */
+        void ClearFoldHover();
         void UpdateLineNumberMarginWidth();
         void ApplyStyle(int style, int foreground, bool bold = false, bool italic = false);
         void SetDefaultStyles();
@@ -222,6 +232,12 @@ namespace easypad
         bool showWhitespace_ = false;
         syntax::WrapMode wrapMode_ = syntax::WrapMode::NONE;
         bool loading_ = false;
+        int foldHoverLine_ = -1;
+        bool foldHoverTracking_ = false;
+        bool keywordHighlightBusy_ = false;
+        std::string keywordHighlightText_;
+        std::size_t keywordHighlightDocRevision_ = 0;
+        std::size_t keywordHighlightRevision_ = 0;
         bool suppressNextChar_ = false;
         bool pendingListRenumber_ = false;
         bool suppressListRenumber_ = false;

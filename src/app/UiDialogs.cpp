@@ -779,7 +779,7 @@ namespace easypad
 
     void ShowShortcutsDialog(ZufyUI::Window& owner)
     {
-        auto dialog = CreateModalWindow(owner, 760, 430, L"快捷键");
+        auto dialog = CreateModalWindow(owner, 760, 560, L"快捷键");
         if (!dialog)
         {
             return;
@@ -829,6 +829,10 @@ namespace easypad
             { L"显示/隐藏侧边栏", { L"Ctrl", L"Shift", L"B" } },
             { L"切换预览", { L"Ctrl", L"Shift", L"V" } },
             { L"自动换行", { L"Alt", L"Z" } },
+            { L"全部折叠", { L"Alt", L"0" } },
+            { L"全部展开", { L"Alt", L"Shift", L"0" } },
+            { L"折叠当前层级", { L"Ctrl", L"Alt", L"F" } },
+            { L"展开当前层级", { L"Ctrl", L"Alt", L"Shift", L"F" } },
             { L"下一个标签", { L"Ctrl", L"Tab" } },
             { L"上一个标签", { L"Ctrl", L"Shift", L"Tab" } },
             { L"关闭标签", { L"Ctrl", L"W" } },

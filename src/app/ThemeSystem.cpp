@@ -134,6 +134,7 @@ namespace easypad
             setting = SoftAccentSetting{};
         }
         highlightSettings_ = syntax::SyntaxHighlightSettings{};
+        markdownOptions_ = MarkdownRenderOptions{};
 
         std::error_code error;
         if (!std::filesystem::exists(settingsPath_, error))
@@ -185,6 +186,19 @@ namespace easypad
             if (root.contains("wrapMode") && root["wrapMode"].is_number_integer())
             {
                 highlightSettings_.wrapMode = std::clamp(root["wrapMode"].get<int>(), 0, 2);
+            }
+            if (root.contains("markdown") && root["markdown"].is_object())
+            {
+                const nlohmann::json& markdown = root["markdown"];
+                const auto readFlag = [&markdown](const char* key, bool fallback)
+                {
+                    return markdown.contains(key) && markdown[key].is_boolean()
+                        ? markdown[key].get<bool>() : fallback;
+                };
+                markdownOptions_.taskLists = readFlag("taskLists", markdownOptions_.taskLists);
+                markdownOptions_.math = readFlag("math", markdownOptions_.math);
+                markdownOptions_.images = readFlag("images", markdownOptions_.images);
+                markdownOptions_.mermaid = readFlag("mermaid", markdownOptions_.mermaid);
             }
             if (root.contains("customRules") && root["customRules"].is_object())
             {
@@ -322,6 +336,12 @@ namespace easypad
             root["softAccents"] = accents;
             root["wordWrap"] = highlightSettings_.wrapMode != 0;
             root["wrapMode"] = highlightSettings_.wrapMode;
+            nlohmann::ordered_json markdown;
+            markdown["taskLists"] = markdownOptions_.taskLists;
+            markdown["math"] = markdownOptions_.math;
+            markdown["images"] = markdownOptions_.images;
+            markdown["mermaid"] = markdownOptions_.mermaid;
+            root["markdown"] = markdown;
             nlohmann::ordered_json customRules = nlohmann::ordered_json::object();
             for (const TextLanguage language : syntax::CodeLanguages())
             {
@@ -536,6 +556,15 @@ namespace easypad
     void ThemeSystem::SetWrapMode(int mode, bool save)
     {
         highlightSettings_.wrapMode = std::clamp(mode, 0, 2);
+        if (save)
+        {
+            SaveSettings();
+        }
+    }
+
+    void ThemeSystem::SetMarkdownOptions(const MarkdownRenderOptions& options, bool save)
+    {
+        markdownOptions_ = options;
         if (save)
         {
             SaveSettings();

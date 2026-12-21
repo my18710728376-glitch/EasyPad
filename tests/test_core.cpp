@@ -24,6 +24,9 @@
 #include "core/MarkdownInsertService.h"
 #include "core/MarkdownListService.h"
 #include "core/MarkdownPreview.h"
+#include "core/MathFormula.h"
+#include "core/MermaidFlowchart.h"
+#include "core/MermaidSequence.h"
 #include "core/ScrollSync.h"
 #include "core/SessionStore.h"
 #include "core/SyntaxHighlight.h"
@@ -2549,40 +2552,38 @@ TEST_CASE("大纲折叠按钮：常态/悬浮/按下三态视觉参数区分清�
 {
     using namespace easypad;
 
-    // 非当前章节：常态无底色无描边，悬浮淡强调色底纹 + 描边 + 放大，按下更深。
+    // VS Code 风格：常态透明，悬浮/按下仅加深中性圆角底；不描边、不缩放、线宽保持恒定。
     const OutlineToggleVisual normal = ComputeOutlineToggleVisual(0.0f, 0.0f, false);
     const OutlineToggleVisual hover = ComputeOutlineToggleVisual(1.0f, 0.0f, false);
     const OutlineToggleVisual pressed = ComputeOutlineToggleVisual(1.0f, 1.0f, false);
     CHECK(normal.fillAlpha == 0.0f);
-    CHECK(normal.borderAlpha == 0.0f);
-    CHECK(normal.scale == 1.0f);
+    CHECK(normal.accentMix == 0.0f);
+    CHECK(normal.strokeWidth == 1.6f);
     CHECK(hover.fillAlpha > normal.fillAlpha);
-    CHECK(hover.borderAlpha > normal.borderAlpha);
-    CHECK(hover.scale > 1.0f);
+    CHECK(hover.accentMix == 0.0f);
+    CHECK(hover.fillAlpha < 0.2f);
     CHECK(pressed.fillAlpha > hover.fillAlpha);
-    CHECK(pressed.borderAlpha > hover.borderAlpha);
-    CHECK(pressed.scale < hover.scale);
-    CHECK(pressed.scale > 1.0f);
-    CHECK(hover.strokeWidth > normal.strokeWidth);
+    CHECK(hover.strokeWidth == normal.strokeWidth);
+    CHECK(pressed.strokeWidth == normal.strokeWidth);
 
-    // 当前章节常态带淡强调色底纹，悬浮/按下依次加深且与常态可区分。
+    // 当前章节常态带淡强调色底纹，悬浮/按下依次加深且保持强调色底。
     const OutlineToggleVisual currentNormal = ComputeOutlineToggleVisual(0.0f, 0.0f, true);
     const OutlineToggleVisual currentHover = ComputeOutlineToggleVisual(1.0f, 0.0f, true);
     const OutlineToggleVisual currentPressed = ComputeOutlineToggleVisual(1.0f, 1.0f, true);
     CHECK(currentNormal.fillAlpha > 0.0f);
+    CHECK(currentNormal.accentMix == 1.0f);
     CHECK(currentHover.fillAlpha > currentNormal.fillAlpha);
     CHECK(currentPressed.fillAlpha > currentHover.fillAlpha);
-    CHECK(currentPressed.borderAlpha > currentHover.borderAlpha);
-    CHECK(currentHover.scale > currentNormal.scale);
-    CHECK(currentPressed.scale < currentHover.scale);
+    CHECK(currentHover.accentMix == 1.0f);
+    CHECK(currentPressed.accentMix == 1.0f);
+    CHECK(currentHover.strokeWidth == currentNormal.strokeWidth);
 
-    // 越界输入夹取到 [0,1]，不会产生异常缩放或超界描边。
+    // 越界输入夹取到 [0,1]，不会产生超界底色。
     const OutlineToggleVisual clampedLow = ComputeOutlineToggleVisual(-2.0f, -1.0f, false);
     CHECK(clampedLow.fillAlpha == 0.0f);
-    CHECK(clampedLow.scale == 1.0f);
-    const OutlineToggleVisual clampedHigh = ComputeOutlineToggleVisual(3.0f, 3.0f, false);
-    CHECK(clampedHigh.scale >= 1.0f);
-    CHECK(clampedHigh.borderAlpha <= 0.85f);
+    const OutlineToggleVisual clampedHigh = ComputeOutlineToggleVisual(3.0f, 3.0f, true);
+    CHECK(clampedHigh.fillAlpha <= 0.3f);
+    CHECK(clampedHigh.strokeWidth == 1.6f);
 
     // 悬浮意图延迟低于 100ms 上限，其余过渡时长为正。
     CHECK(OutlineToggleTiming::kHoverDelay < 0.1f);
@@ -3064,4 +3065,391 @@ async def top_c():
     CHECK(funcs[9].depth == 0);
     CHECK(funcs[9].parent == -1);
     CHECK(funcs[9].bodyEndLine == 23);
+}
+
+TEST_CASE("数学公式：LaTeX 转 Unicode 与 Markdown 预览独立开关", "[markdown][math]")
+{
+    using namespace easypad;
+
+    CHECK(renderLatexFormula("E = mc^2") == L"E = mc\u00B2");
+    CHECK(renderLatexFormula("x_1 + x_2") == L"x\u2081 + x\u2082");
+    CHECK(renderLatexFormula("\\frac{a+b}{c}") == L"(a+b)/c");
+    CHECK(renderLatexFormula("\\frac{1}{2}") == L"1/2");
+    CHECK(renderLatexFormula("\\sqrt{x^2 + y^2}") == L"\u221A(x\u00B2 + y\u00B2)");
+    CHECK(renderLatexFormula("\\alpha + \\beta \\leq \\gamma") == L"\u03B1 + \u03B2 \u2264 \u03B3");
+
+    const std::string markdown =
+        "公式 $E = mc^2$ 结束\n\n$$\n\\frac{a+b}{c}\n$$\n";
+    const PreviewDocument enabled = buildMarkdownPreview(markdown);
+    bool inlineMath = false;
+    bool displayMath = false;
+    for (const PreviewLine& line : enabled.lines)
+    {
+        if (line.style == PreviewLineStyle::MATH_DISPLAY)
+        {
+            for (const PreviewRun& run : line.runs)
+            {
+                if (run.style.math && run.text.find(L"(a+b)/c") != std::wstring::npos)
+                {
+                    displayMath = true;
+                }
+            }
+        }
+        for (const PreviewRun& run : line.runs)
+        {
+            if (run.style.math && run.text.find(L"E = mc\u00B2") != std::wstring::npos)
+            {
+                inlineMath = true;
+            }
+        }
+    }
+    CHECK(inlineMath);
+    CHECK(displayMath);
+
+    MarkdownRenderOptions options;
+    options.math = false;
+    const PreviewDocument disabled = buildMarkdownPreview(markdown, options);
+    bool anyMathStyle = false;
+    std::wstring plain;
+    for (const PreviewLine& line : disabled.lines)
+    {
+        for (const PreviewRun& run : line.runs)
+        {
+            anyMathStyle = anyMathStyle || run.style.math;
+            plain += run.text;
+        }
+    }
+    CHECK_FALSE(anyMathStyle);
+    CHECK(plain.find(L"$E = mc^2$") != std::wstring::npos);
+    CHECK(plain.find(L"\\frac{a+b}{c}") != std::wstring::npos);
+}
+
+TEST_CASE("任务列表：复选框渲染与独立开关", "[markdown][tasklist]")
+{
+    using namespace easypad;
+
+    const std::string markdown = "- [x] 已完成\n- [ ] 待办事项\n";
+    const PreviewDocument enabled = buildMarkdownPreview(markdown);
+    bool checkedBox = false;
+    bool uncheckedBox = false;
+    for (const PreviewLine& line : enabled.lines)
+    {
+        for (const PreviewRun& run : line.runs)
+        {
+            if (run.style.taskCheckbox && run.style.taskChecked
+                && run.text.find(L"\u2611") != std::wstring::npos)
+            {
+                checkedBox = true;
+            }
+            if (run.style.taskCheckbox && !run.style.taskChecked
+                && run.text.find(L"\u2610") != std::wstring::npos)
+            {
+                uncheckedBox = true;
+            }
+        }
+    }
+    CHECK(checkedBox);
+    CHECK(uncheckedBox);
+
+    MarkdownRenderOptions options;
+    options.taskLists = false;
+    const PreviewDocument disabled = buildMarkdownPreview(markdown, options);
+    bool anyCheckbox = false;
+    std::wstring plain;
+    for (const PreviewLine& line : disabled.lines)
+    {
+        for (const PreviewRun& run : line.runs)
+        {
+            anyCheckbox = anyCheckbox || run.style.taskCheckbox;
+            plain += run.text;
+        }
+    }
+    CHECK_FALSE(anyCheckbox);
+    CHECK(plain.find(L"[x]") != std::wstring::npos);
+    CHECK(plain.find(L"[ ]") != std::wstring::npos);
+}
+
+TEST_CASE("图片：解析图片块信息与独立开关", "[markdown][image]")
+{
+    using namespace easypad;
+
+    const std::string markdown = "![替代文本](images/demo.png \"示例标题\")\n";
+    const PreviewDocument enabled = buildMarkdownPreview(markdown);
+    REQUIRE(enabled.images.size() == 1);
+    CHECK(enabled.images[0].source == "images/demo.png");
+    CHECK(enabled.images[0].title == "示例标题");
+    CHECK(enabled.images[0].alt == L"替代文本");
+    REQUIRE(enabled.images[0].line >= 0);
+    REQUIRE(enabled.images[0].line < static_cast<int>(enabled.lines.size()));
+    CHECK(enabled.lines[static_cast<std::size_t>(enabled.images[0].line)].style
+        == PreviewLineStyle::IMAGE);
+
+    MarkdownRenderOptions options;
+    options.images = false;
+    const PreviewDocument disabled = buildMarkdownPreview(markdown, options);
+    CHECK(disabled.images.empty());
+    bool hasImageLine = false;
+    std::wstring plain;
+    for (const PreviewLine& line : disabled.lines)
+    {
+        hasImageLine = hasImageLine || line.style == PreviewLineStyle::IMAGE;
+        for (const PreviewRun& run : line.runs)
+        {
+            plain += run.text;
+        }
+    }
+    CHECK_FALSE(hasImageLine);
+    CHECK(plain.find(L"替代文本") != std::wstring::npos);
+}
+
+TEST_CASE("Mermaid：流程图解析、布局与预览独立开关", "[markdown][mermaid]")
+{
+    using namespace easypad;
+
+    const std::string source =
+        "flowchart TD\n"
+        "  A[开始] --> B{是否通过}\n"
+        "  B -->|是| C([结束])\n"
+        "  B -. 否 .-> D((重试))\n";
+    MermaidFlowchart chart;
+    REQUIRE(parseMermaidFlowchart(source, chart));
+    CHECK(chart.direction == MermaidDirection::TD);
+    REQUIRE(chart.nodes.size() == 4);
+    CHECK(chart.nodes[0].id == "A");
+    CHECK(chart.nodes[0].label == L"开始");
+    CHECK(chart.nodes[0].shape == MermaidNodeShape::RECT);
+    CHECK(chart.nodes[1].shape == MermaidNodeShape::DIAMOND);
+    CHECK(chart.nodes[2].shape == MermaidNodeShape::STADIUM);
+    CHECK(chart.nodes[3].shape == MermaidNodeShape::CIRCLE);
+    REQUIRE(chart.edges.size() == 3);
+    CHECK(chart.edges[1].label == L"是");
+    CHECK(chart.edges[1].directed);
+    CHECK(chart.edges[2].style == MermaidEdgeStyle::DASHED);
+    CHECK(chart.edges[2].label == L"否");
+
+    const MermaidLayout layout = layoutMermaidFlowchart(chart, 480.0f, 13.0f);
+    REQUIRE(layout.nodes.size() == 4);
+    CHECK(layout.width > 0.0f);
+    CHECK(layout.height > 0.0f);
+    CHECK(layout.nodes[0].y < layout.nodes[1].y);
+
+    MermaidFlowchart lrChart;
+    REQUIRE(parseMermaidFlowchart("graph LR\nA --> B --> C\n", lrChart));
+    CHECK(lrChart.direction == MermaidDirection::LR);
+    const MermaidLayout lrLayout = layoutMermaidFlowchart(lrChart, 480.0f, 13.0f);
+    REQUIRE(lrLayout.nodes.size() == 3);
+    CHECK(lrLayout.nodes[0].x < lrLayout.nodes[1].x);
+    CHECK(lrLayout.nodes[1].x < lrLayout.nodes[2].x);
+
+    MermaidFlowchart invalid;
+    CHECK_FALSE(parseMermaidFlowchart("这不是流程图", invalid));
+
+    const std::string markdown =
+        "```mermaid\n" + source + "```\n";
+    const PreviewDocument enabled = buildMarkdownPreview(markdown);
+    REQUIRE(enabled.mermaid.size() == 1);
+    CHECK(enabled.mermaid[0].source.find("flowchart TD") != std::string::npos);
+    REQUIRE(enabled.mermaid[0].line >= 0);
+    CHECK(enabled.lines[static_cast<std::size_t>(enabled.mermaid[0].line)].style
+        == PreviewLineStyle::MERMAID);
+
+    MarkdownRenderOptions options;
+    options.mermaid = false;
+    const PreviewDocument disabled = buildMarkdownPreview(markdown, options);
+    CHECK(disabled.mermaid.empty());
+    bool hasCodeLine = false;
+    bool hasLabel = false;
+    std::wstring plain;
+    for (const PreviewLine& line : disabled.lines)
+    {
+        hasCodeLine = hasCodeLine || line.style == PreviewLineStyle::CODE;
+        for (const PreviewRun& run : line.runs)
+        {
+            if (run.style.codeLabel && run.text == L"mermaid")
+            {
+                hasLabel = true;
+            }
+            plain += run.text;
+        }
+    }
+    CHECK(hasCodeLine);
+    CHECK(hasLabel);
+    CHECK(plain.find(L"flowchart TD") != std::wstring::npos);
+}
+
+TEST_CASE("Markdown 渲染选项：默认全部启用并可独立持久化", "[settings][markdown]")
+{
+    using namespace easypad;
+
+    ScopedEnvironmentVariable appData(L"APPDATA");
+    const std::filesystem::path tempRoot =
+        std::filesystem::temp_directory_path() / "easypad-markdown-options-test";
+    std::error_code ignored;
+    std::filesystem::remove_all(tempRoot, ignored);
+    std::filesystem::create_directories(tempRoot, ignored);
+    _wputenv_s(L"APPDATA", tempRoot.wstring().c_str());
+
+    {
+        ThemeSystem system;
+        system.Load();
+        const MarkdownRenderOptions defaults = system.MarkdownOptions();
+        CHECK(defaults.taskLists);
+        CHECK(defaults.math);
+        CHECK(defaults.images);
+        CHECK(defaults.mermaid);
+
+        MarkdownRenderOptions custom;
+        custom.taskLists = false;
+        custom.math = true;
+        custom.images = false;
+        custom.mermaid = false;
+        system.SetMarkdownOptions(custom, true);
+    }
+    {
+        ThemeSystem reloaded;
+        reloaded.Load();
+        const MarkdownRenderOptions loaded = reloaded.MarkdownOptions();
+        CHECK_FALSE(loaded.taskLists);
+        CHECK(loaded.math);
+        CHECK_FALSE(loaded.images);
+        CHECK_FALSE(loaded.mermaid);
+    }
+
+    std::filesystem::remove_all(tempRoot, ignored);
+}
+
+TEST_CASE("数学公式：预览保留原始 LaTeX 供排版引擎使用", "[markdown][math]")
+{
+    using namespace easypad;
+
+    const std::string markdown = "质能方程 $E = mc^2$，块级：\n\n$$\n\\int_{-\\infty}^{\\infty} e^{-x^2} dx = \\sqrt{\\pi}\n$$\n";
+    const PreviewDocument document = buildMarkdownPreview(markdown);
+    bool inlineRaw = false;
+    bool displayRaw = false;
+    for (const PreviewLine& line : document.lines)
+    {
+        for (const PreviewRun& run : line.runs)
+        {
+            if (run.style.math && run.mathSource.find(L"E = mc^2") != std::wstring::npos)
+            {
+                inlineRaw = true;
+            }
+            if (run.style.math
+                && run.mathSource.find(L"\\int_{-\\infty}^{\\infty}") != std::wstring::npos)
+            {
+                displayRaw = true;
+            }
+        }
+    }
+    CHECK(inlineRaw);
+    CHECK(displayRaw);
+
+    std::wstring symbol;
+    bool italic = false;
+    bool bigOperator = false;
+    bool limitsAbove = false;
+    CHECK(lookupLatexMathSymbol(L"alpha", symbol, italic, bigOperator, limitsAbove));
+    CHECK(symbol == L"\u03B1");
+    CHECK(italic);
+    CHECK(lookupLatexMathSymbol(L"int", symbol, italic, bigOperator, limitsAbove));
+    CHECK(symbol == L"\u222B");
+    CHECK(bigOperator);
+    CHECK_FALSE(limitsAbove);
+    CHECK(lookupLatexMathSymbol(L"sum", symbol, italic, bigOperator, limitsAbove));
+    CHECK(bigOperator);
+    CHECK(limitsAbove);
+}
+
+TEST_CASE("Mermaid 时序图：参与者、消息解析与布局", "[markdown][mermaid]")
+{
+    using namespace easypad;
+
+    const std::string source =
+        "sequenceDiagram\n"
+        "    participant U as 用户\n"
+        "    participant E as 编辑器\n"
+        "    participant F as 本地文件\n"
+        "    U->>E: 按下 Ctrl+S\n"
+        "    E->>F: 写入 .md 文件\n"
+        "    F-->>E: 保存成功\n"
+        "    E-->>U: 标题栏去掉未保存标记\n";
+    MermaidSequence sequence;
+    REQUIRE(parseMermaidSequence(source, sequence));
+    REQUIRE(sequence.participants.size() == 3);
+    CHECK(sequence.participants[0].label == L"用户");
+    CHECK(sequence.participants[1].label == L"编辑器");
+    CHECK(sequence.participants[2].label == L"本地文件");
+    REQUIRE(sequence.messages.size() == 4);
+    CHECK(sequence.messages[0].from == 0);
+    CHECK(sequence.messages[0].to == 1);
+    CHECK(sequence.messages[0].label == L"按下 Ctrl+S");
+    CHECK(sequence.messages[0].style == MermaidMessageStyle::SOLID);
+    CHECK(sequence.messages[2].style == MermaidMessageStyle::DASHED);
+    CHECK(sequence.messages[3].from == 1);
+    CHECK(sequence.messages[3].to == 0);
+
+    const MermaidSequenceLayout layout = layoutMermaidSequence(sequence, 560.0f, 13.0f);
+    REQUIRE(layout.centerX.size() == 3);
+    REQUIRE(layout.messageY.size() == 4);
+    CHECK(layout.width > 0.0f);
+    CHECK(layout.height > layout.bottomBoxY);
+    CHECK(layout.bottomBoxY > layout.messageY.back());
+    CHECK(layout.centerX[0] < layout.centerX[1]);
+    CHECK(layout.centerX[1] < layout.centerX[2]);
+    CHECK(layout.messageY[0] < layout.messageY[1]);
+    CHECK(layout.messageY[1] < layout.messageY[2]);
+
+    MermaidSequence invalid;
+    CHECK_FALSE(parseMermaidSequence("flowchart TD\nA --> B\n", invalid));
+
+    const std::string markdown = "```mermaid\n" + source + "```\n";
+    const PreviewDocument preview = buildMarkdownPreview(markdown);
+    REQUIRE(preview.mermaid.size() == 1);
+    CHECK(preview.mermaid[0].source.find("sequenceDiagram") != std::string::npos);
+    REQUIRE(preview.mermaid[0].line >= 0);
+    CHECK(preview.lines[static_cast<std::size_t>(preview.mermaid[0].line)].style
+        == PreviewLineStyle::MERMAID);
+}
+
+TEST_CASE("Mermaid 流程图：inline 标签连线完整与菱形端点", "[markdown][mermaid]")
+{
+    using namespace easypad;
+
+    const std::string source =
+        "graph LR\n"
+        "  A[开始] --> B{有未保存修改?}\n"
+        "  B -- 是 --> C[弹出确认]\n"
+        "  B -- 否 --> D[直接关闭]\n"
+        "  C --> E[保存并退出]\n"
+        "  C --> F[放弃修改]\n";
+    MermaidFlowchart chart;
+    REQUIRE(parseMermaidFlowchart(source, chart));
+    REQUIRE(chart.nodes.size() == 6);
+    REQUIRE(chart.edges.size() == 5);
+    CHECK(chart.nodes[1].shape == MermaidNodeShape::DIAMOND);
+    CHECK(chart.edges[1].from == 1);
+    CHECK(chart.edges[1].to == 2);
+    CHECK(chart.edges[1].label == L"是");
+    CHECK(chart.edges[2].to == 3);
+    CHECK(chart.edges[2].label == L"否");
+    CHECK(chart.edges[4].from == 2);
+    CHECK(chart.edges[4].to == 5);
+
+    const MermaidLayout layout = layoutMermaidFlowchart(chart, 900.0f, 13.0f);
+    REQUIRE(layout.nodes.size() == 6);
+    REQUIRE(layout.edges.size() == 5);
+    // 菱形节点到子节点的连线端点应位于菱形边界上，而不是外接矩形角上。
+    const MermaidLayoutNode& diamond = layout.nodes[1];
+    const MermaidLayoutEdge& labeled = layout.edges[1];
+    const float cx = diamond.x + diamond.width * 0.5f;
+    const float cy = diamond.y + diamond.height * 0.5f;
+    const float diamondDistance = std::abs(labeled.x1 - cx) / (diamond.width * 0.5f)
+        + std::abs(labeled.y1 - cy) / (diamond.height * 0.5f);
+    CHECK(std::abs(diamondDistance - 1.0f) < 0.05f);
+    CHECK(std::hypot(labeled.x2 - labeled.x1, labeled.y2 - labeled.y1) > 30.0f);
+    // 检查所有连线端点均不重合且长度有效。
+    for (const MermaidLayoutEdge& edge : layout.edges)
+    {
+        CHECK(std::hypot(edge.x2 - edge.x1, edge.y2 - edge.y1) > 10.0f);
+    }
 }

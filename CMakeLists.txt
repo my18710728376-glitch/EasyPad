@@ -45,6 +45,9 @@ add_library(easypad_core STATIC
     src/core/MarkdownListService.cpp
     src/core/MarkdownPreview.cpp
     src/core/MarkdownInsertService.cpp
+    src/core/MathFormula.cpp
+    src/core/MermaidFlowchart.cpp
+    src/core/MermaidSequence.cpp
     src/core/ScrollSync.cpp
     src/core/SyntaxHighlight.cpp
     src/core/FunctionListService.cpp

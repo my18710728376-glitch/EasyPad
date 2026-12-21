@@ -21,7 +21,10 @@ namespace easypad
         TABLE,
         TABLE_HEADER,
         HORIZONTAL_RULE,
-        BLANK
+        BLANK,
+        MATH_DISPLAY,   /**< 块级数学公式（居中显示）。 */
+        IMAGE,          /**< 图片占位行（由预览控件加载并绘制图片）。 */
+        MERMAID         /**< Mermaid 流程图占位行（由预览控件绘制流程图）。 */
     };
 
     /** @brief 预览文本片段的内联样式（可叠加）。 */
@@ -41,6 +44,12 @@ namespace easypad
         bool codeProperty = false;
         /** @brief 代码块左上角的语言标识行。 */
         bool codeLabel = false;
+        /** @brief 数学公式内容（行内 / 块级公式）。 */
+        bool math = false;
+        /** @brief 任务列表复选框（☑ / ☐）。 */
+        bool taskCheckbox = false;
+        /** @brief 任务列表复选框已勾选。 */
+        bool taskChecked = false;
 
         bool operator==(const PreviewInlineStyle& other) const = default;
     };
@@ -50,6 +59,8 @@ namespace easypad
     {
         std::wstring text;
         PreviewInlineStyle style;
+        /** @brief 数学公式的原始 LaTeX 源码（仅数学 Run 非空，供界面排版使用）。 */
+        std::wstring mathSource;
     };
 
     /** @brief 预览中的一行。 */
@@ -111,11 +122,40 @@ namespace easypad
         std::size_t sourceEnd = std::string::npos;
     };
 
+    /** @brief 预览中的图片块（由界面按 source 加载并绘制）。 */
+    struct PreviewImageBlock
+    {
+        /** @brief 占位行在 PreviewDocument::lines 中的索引。 */
+        int line = 0;
+        std::string source;
+        std::string title;
+        std::wstring alt;
+    };
+
+    /** @brief 预览中的 Mermaid 流程图代码块。 */
+    struct PreviewMermaidBlock
+    {
+        /** @brief 占位行在 PreviewDocument::lines 中的索引。 */
+        int line = 0;
+        std::string source;
+    };
+
     /** @brief 完整的 Markdown 预览文档。 */
     struct PreviewDocument
     {
         std::vector<PreviewLine> lines;
         std::vector<PreviewTableGrid> tables;
+        std::vector<PreviewImageBlock> images;
+        std::vector<PreviewMermaidBlock> mermaid;
+    };
+
+    /** @brief Markdown 渲染功能独立开关（可逐项启用 / 禁用）。 */
+    struct MarkdownRenderOptions
+    {
+        bool taskLists = true;   /**< 任务列表复选框。 */
+        bool math = true;        /**< 数学公式（$...$ / $$...$$）。 */
+        bool images = true;      /**< 图片展示。 */
+        bool mermaid = true;     /**< Mermaid 流程图渲染。 */
     };
 
     /** @brief 文档大纲中的一条标题。 */
@@ -135,8 +175,11 @@ namespace easypad
     /**
      * @brief 使用 md4c 把 Markdown 解析为带样式的预览行。
      * @param utf8Markdown UTF-8 编码的 Markdown 文本。
+     * @param options 功能开关：任务列表、数学公式、图片与 Mermaid 可独立启用。
      * @details 支持标题、段落、强调、行内代码、链接、列表、任务列表、引用、
-     *          代码块、表格与分隔线；不输出原始 HTML，避免预览注入。
+     *          代码块、表格、分隔线、数学公式、图片与 Mermaid 流程图；不输出原始 HTML，
+     *          避免预览注入；禁用某项功能时保持标准 Markdown 文本行为。
      */
-    PreviewDocument buildMarkdownPreview(const std::string& utf8Markdown);
+    PreviewDocument buildMarkdownPreview(const std::string& utf8Markdown,
+        const MarkdownRenderOptions& options = {});
 }
