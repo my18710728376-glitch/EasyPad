@@ -83,6 +83,7 @@ target_link_libraries(EasyPad PRIVATE
     dcomp
     dxguid
     shlwapi
+    winhttp
     windowscodecs
     uiautomationcore
     windowsapp

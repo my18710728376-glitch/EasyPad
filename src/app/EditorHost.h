@@ -70,6 +70,8 @@ namespace easypad
         std::size_t GetSelectionEnd() const;
         std::string GetTextRange(std::size_t from, std::size_t to) const;
         void SelectRange(std::size_t from, std::size_t to);
+        /** @brief 编辑器客户区像素坐标 → 文档字符位置；坐标无效时返回 npos。 */
+        std::size_t PositionFromPoint(int xClient, int yClient) const;
         /** @brief 在光标处插入文本（替换选区），作为单个撤销步骤。 */
         void InsertText(const std::string& utf8Text);
         /** @brief 替换任意文本区间，作为单个撤销步骤。 */

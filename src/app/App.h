@@ -291,6 +291,8 @@ namespace easypad
         void SetupFileDrop();
         void HandleDragOver(ZufyUI::DragEventArgs& e);
         void HandleFileDrop(ZufyUI::DragEventArgs& e);
+        /** @brief 将拖入的图片文件以 Markdown 图片引用插入文档光标处（xDip/yDip 为窗口客户区 DIP 落点，落在编辑器内则移光标到落点）。 */
+        void InsertDroppedImage(const std::wstring& path, float xDip, float yDip);
         void SetDropActive(bool active);
         void DrawDropOverlay(ID2D1RenderTarget* renderTarget);
 
@@ -399,6 +401,15 @@ namespace easypad
         float lastEditorScrollValue_ = -1.0f;
         /** @brief 最近一次预览构建的表格（源范围与单元格），供追加按钮回写源码。 */
         std::vector<PreviewTableGrid> previewTables_;
+        /** @brief 预览任务列表复选框的点击命中信息。 */
+        struct PreviewTaskMarker
+        {
+            std::size_t sourceOffset = std::string::npos;   /**< 源码标记字节偏移。 */
+            int runStart = 0;                               /**< 复选框在预览行内的起始字符。 */
+            int runLength = 0;                              /**< 复选框字符数。 */
+        };
+        /** @brief 最近一次预览构建的任务列表项（键为预览输出行索引）。 */
+        std::map<int, PreviewTaskMarker> previewTaskMarkers_;
         /** @brief 预览图片缓存（键为解析后的绝对路径或 data URI）。 */
         std::unordered_map<std::wstring, std::shared_ptr<ZufyUI::Image>> previewImageCache_;
         std::shared_ptr<ZufyUI::Card> problemsCard_;

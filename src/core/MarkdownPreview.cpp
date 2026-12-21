@@ -1634,6 +1634,7 @@ namespace easypad
                     {
                         pendingTaskCheckbox_ = true;
                         pendingTaskChecked_ = itemDetail->task_mark == 'x' || itemDetail->task_mark == 'X';
+                        pendingTaskOffset_ = static_cast<std::size_t>(itemDetail->task_mark_offset);
                     }
                 }
 
@@ -1693,8 +1694,10 @@ namespace easypad
                     checkStyle.taskCheckbox = true;
                     checkStyle.taskChecked = pendingTaskChecked_;
                     appendRun(pendingTaskChecked_ ? L"\u2611 " : L"\u2610 ", checkStyle);
+                    current_.taskMarkerOffset = pendingTaskOffset_;
                     pendingTaskCheckbox_ = false;
                     pendingTaskChecked_ = false;
+                    pendingTaskOffset_ = std::string::npos;
                 }
             }
 
@@ -2314,6 +2317,7 @@ namespace easypad
             bool tableHeader_ = false;
             bool pendingTaskCheckbox_ = false;
             bool pendingTaskChecked_ = false;
+            std::size_t pendingTaskOffset_ = std::string::npos;
             std::string codeLanguage_;
             CodeFamily codeFamily_ = CodeFamily::NONE;
             bool codeInBlockComment_ = false;
@@ -2343,6 +2347,26 @@ namespace easypad
     {
         PreviewBuilder builder(options);
         return builder.build(utf8Markdown);
+    }
+
+    bool toggleTaskMarkerAt(std::string& utf8Markdown, std::size_t markerOffset)
+    {
+        if (markerOffset >= utf8Markdown.size())
+        {
+            return false;
+        }
+        char& mark = utf8Markdown[markerOffset];
+        if (mark == ' ')
+        {
+            mark = 'x';
+            return true;
+        }
+        if (mark == 'x' || mark == 'X')
+        {
+            mark = ' ';
+            return true;
+        }
+        return false;
     }
 
     std::vector<MarkdownHeading> extractMarkdownHeadings(const std::string& utf8Markdown)

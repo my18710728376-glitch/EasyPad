@@ -592,16 +592,16 @@ namespace easypad
                 std::max(60.0f, maxWidth - 40.0f));
             const int lines = std::max(1, LineCountOf(node.label));
             const float labelHeight = static_cast<float>(lines) * fontSize * 1.35f;
-            float width = std::clamp(textWidth + 28.0f, 56.0f, std::max(60.0f, maxWidth - 12.0f));
-            float height = std::max(34.0f, labelHeight + 18.0f);
+            float width = std::clamp(textWidth + 36.0f, 64.0f, std::max(68.0f, maxWidth - 12.0f));
+            float height = std::max(40.0f, labelHeight + 22.0f);
             if (node.shape == MermaidNodeShape::DIAMOND)
             {
-                width = std::min(std::max(width + 24.0f, 76.0f), std::max(80.0f, maxWidth - 12.0f));
-                height = std::max(48.0f, height + 12.0f);
+                width = std::min(std::max(width + 30.0f, 88.0f), std::max(92.0f, maxWidth - 12.0f));
+                height = std::max(56.0f, height + 16.0f);
             }
             else if (node.shape == MermaidNodeShape::CIRCLE)
             {
-                const float side = std::max(48.0f, std::max(width, height) - 8.0f);
+                const float side = std::max(56.0f, std::max(width, height) - 8.0f);
                 width = side;
                 height = side;
             }
@@ -646,9 +646,9 @@ namespace easypad
         }
 
         std::vector<MermaidLayoutNode> placed(static_cast<std::size_t>(nodeCount));
-        constexpr float kNodeGapX = 42.0f;
-        constexpr float kNodeGapY = 22.0f;
-        constexpr float kLayerGap = 38.0f;
+        constexpr float kNodeGapX = 56.0f;
+        constexpr float kNodeGapY = 30.0f;
+        constexpr float kLayerGap = 52.0f;
         const bool horizontal = chart.direction == MermaidDirection::LR
             || chart.direction == MermaidDirection::RL;
         float totalWidth = 0.0f;

@@ -1077,6 +1077,17 @@ namespace easypad
         SendMessageW(sciWindow_, SCI_SETSEL, static_cast<WPARAM>(from), static_cast<LPARAM>(to));
     }
 
+    std::size_t EditorHost::PositionFromPoint(int xClient, int yClient) const
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return std::string::npos;
+        }
+        const LRESULT position = SendMessageW(sciWindow_, SCI_POSITIONFROMPOINT,
+            static_cast<WPARAM>(xClient), static_cast<LPARAM>(yClient));
+        return position < 0 ? std::string::npos : static_cast<std::size_t>(position);
+    }
+
     void EditorHost::InsertText(const std::string& utf8Text)
     {
         ReplaceTextRange(GetSelectionStart(), GetSelectionEnd(), utf8Text);

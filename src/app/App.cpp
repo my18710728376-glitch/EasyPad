@@ -3,16 +3,20 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <cwchar>
 #include <exception>
 #include <filesystem>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include <commdlg.h>
+#include <winhttp.h>
 
 #include "Scintilla.h"
 
@@ -1028,6 +1032,11 @@ namespace easypad
         constexpr UINT kActivateTabMessage = WM_APP + 102;
         /** @brief 跨进程转发的文件打开请求：避免同步打开文件阻塞发送端。 */
         constexpr UINT kOpenFilesMessage = WM_APP + 103;
+        /** @brief 远程图片后台下载完成：重建预览显示图片。 */
+        constexpr UINT kRemoteImageMessage = WM_APP + 104;
+
+        /** @brief 下载远程图片的文件大小上限（字节），防止异常响应占满内存。 */
+        constexpr std::size_t kRemoteImageMaxBytes = 32u * 1024u * 1024u;
 
         /** @brief 工具栏“插入表格”按钮使用的轻量表格图形（无文字）。 */
         class TableInsertIcon : public ZufyUI::UIElement
@@ -1791,6 +1800,34 @@ namespace easypad
             return text::detectLanguageFromName(text::wideToUtf8(FileNameOf(path)));
         }
 
+        bool IsImageFile(const std::wstring& path)
+        {
+            static constexpr const wchar_t* kImageExtensions[] = {
+                L".png", L".jpg", L".jpeg", L".gif", L".bmp", L".webp",
+            };
+            std::wstring ext;
+            try
+            {
+                ext = std::filesystem::path(path).extension().wstring();
+            }
+            catch (const std::filesystem::filesystem_error&)
+            {
+                return false;
+            }
+            for (wchar_t& ch : ext)
+            {
+                if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+            }
+            for (const wchar_t* candidate : kImageExtensions)
+            {
+                if (ext == candidate)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         std::wstring LanguageExtensionWide(TextLanguage language)
         {
             return Utf8ToWide(text::languageExtension(language));
@@ -2232,6 +2269,210 @@ namespace easypad
             std::wstring alt;
         };
 
+        /** @brief 预览中的代码块（用于右上角复制按钮）。 */
+        struct PreviewEmbeddedCode
+        {
+            int firstLine = 0;
+            int lastLine = 0;
+            std::wstring text;
+        };
+
+        /** @brief 远程图片后台下载结果；析构函数省略：detached 线程可能在退出时仍写入。 */
+        struct RemoteImageEntry
+        {
+            bool done = false;
+            std::vector<unsigned char> bytes;
+        };
+
+        std::mutex& RemoteImageMutex()
+        {
+            static std::mutex* mutex = new std::mutex();
+            return *mutex;
+        }
+
+        std::unordered_map<std::wstring, RemoteImageEntry>& RemoteImageEntries()
+        {
+            static std::unordered_map<std::wstring, RemoteImageEntry>* entries =
+                new std::unordered_map<std::wstring, RemoteImageEntry>();
+            return *entries;
+        }
+
+        /** @brief 写入剪贴板（UTF-16 文本），返回是否成功。 */
+        bool CopyTextToClipboard(const std::wstring& text)
+        {
+            if (!OpenClipboard(nullptr))
+            {
+                return false;
+            }
+            EmptyClipboard();
+            const std::size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+            HGLOBAL handle = GlobalAlloc(GMEM_MOVEABLE, bytes);
+            bool copied = false;
+            if (handle != nullptr)
+            {
+                if (void* data = GlobalLock(handle))
+                {
+                    std::memcpy(data, text.c_str(), bytes);
+                    GlobalUnlock(handle);
+                    copied = SetClipboardData(CF_UNICODETEXT, handle) != nullptr;
+                }
+                if (!copied)
+                {
+                    GlobalFree(handle);
+                }
+            }
+            CloseClipboard();
+            return copied;
+        }
+
+        /** @brief 解码路径中的百分号转义（%20 等），非法转义原样保留。 */
+        std::string PercentDecodePath(const std::string& input)
+        {
+            const auto hexValue = [](char ch) -> int
+            {
+                if (ch >= '0' && ch <= '9') return ch - '0';
+                if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+                if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+                return -1;
+            };
+            std::string output;
+            output.reserve(input.size());
+            for (std::size_t i = 0; i < input.size(); ++i)
+            {
+                if (input[i] == '%' && i + 2 < input.size())
+                {
+                    const int high = hexValue(input[i + 1]);
+                    const int low = hexValue(input[i + 2]);
+                    if (high >= 0 && low >= 0)
+                    {
+                        output.push_back(static_cast<char>((high << 4) | low));
+                        i += 2;
+                        continue;
+                    }
+                }
+                output.push_back(input[i]);
+            }
+            return output;
+        }
+
+        /** @brief 用 WinHTTP 同步下载 http/https 图片到内存；失败、非 200 或超限返回空。 */
+        std::vector<unsigned char> DownloadRemoteImage(const std::wstring& url)
+        {
+            std::vector<unsigned char> result;
+            URL_COMPONENTS parts{};
+            parts.dwStructSize = sizeof(parts);
+            wchar_t host[256] = {};
+            wchar_t path[4096] = {};
+            parts.lpszHostName = host;
+            parts.dwHostNameLength = static_cast<DWORD>(std::size(host) - 1);
+            parts.lpszUrlPath = path;
+            parts.dwUrlPathLength = static_cast<DWORD>(std::size(path) - 1);
+            if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &parts))
+            {
+                return result;
+            }
+            HINTERNET session = WinHttpOpen(L"EasyPad/2.0.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+            if (session == nullptr)
+            {
+                session = WinHttpOpen(L"EasyPad/2.0.1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                    WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+            }
+            if (session == nullptr)
+            {
+                return result;
+            }
+            WinHttpSetTimeouts(session, 4000, 4000, 8000, 12000);
+            HINTERNET connection = WinHttpConnect(session, host, parts.nPort, 0);
+            if (connection != nullptr)
+            {
+                const DWORD flags = parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0;
+                HINTERNET request = WinHttpOpenRequest(connection, L"GET", path, nullptr,
+                    WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+                if (request != nullptr)
+                {
+                    DWORD redirect = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+                    WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &redirect,
+                        sizeof(redirect));
+                    if (WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                            WINHTTP_NO_REQUEST_DATA, 0, 0, 0)
+                        && WinHttpReceiveResponse(request, nullptr))
+                    {
+                        DWORD status = 0;
+                        DWORD statusSize = sizeof(status);
+                        WinHttpQueryHeaders(request,
+                            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                            WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize, WINHTTP_NO_HEADER_INDEX);
+                        if (status == HTTP_STATUS_OK)
+                        {
+                            bool valid = true;
+                            for (;;)
+                            {
+                                DWORD available = 0;
+                                if (!WinHttpQueryDataAvailable(request, &available) || available == 0)
+                                {
+                                    break;
+                                }
+                                if (result.size() + available > kRemoteImageMaxBytes)
+                                {
+                                    valid = false;
+                                    break;
+                                }
+                                const std::size_t offset = result.size();
+                                result.resize(offset + available);
+                                DWORD read = 0;
+                                if (!WinHttpReadData(request, result.data() + offset, available, &read))
+                                {
+                                    valid = false;
+                                    break;
+                                }
+                                result.resize(offset + read);
+                                if (read == 0)
+                                {
+                                    break;
+                                }
+                            }
+                            if (!valid)
+                            {
+                                result.clear();
+                            }
+                        }
+                    }
+                    WinHttpCloseHandle(request);
+                }
+                WinHttpCloseHandle(connection);
+            }
+            WinHttpCloseHandle(session);
+            return result;
+        }
+
+        /** @brief 在后台线程下载远程图片；完成后向主窗口投递 kRemoteImageMessage。 */
+        void RequestRemoteImage(const std::wstring& url, HWND notifyWindow)
+        {
+            {
+                std::lock_guard<std::mutex> lock(RemoteImageMutex());
+                if (RemoteImageEntries().find(url) != RemoteImageEntries().end())
+                {
+                    return;
+                }
+                RemoteImageEntries().emplace(url, RemoteImageEntry{});
+            }
+            std::thread([url, notifyWindow]()
+            {
+                std::vector<unsigned char> bytes = DownloadRemoteImage(url);
+                {
+                    std::lock_guard<std::mutex> lock(RemoteImageMutex());
+                    RemoteImageEntry& entry = RemoteImageEntries()[url];
+                    entry.bytes = std::move(bytes);
+                    entry.done = true;
+                }
+                if (notifyWindow != nullptr)
+                {
+                    PostMessageW(notifyWindow, kRemoteImageMessage, 0, 0);
+                }
+            }).detach();
+        }
+
         /** @brief 预览中的 Mermaid 流程图（按占位行定位绘制）。 */
         struct PreviewEmbeddedDiagram
         {
@@ -2353,7 +2594,7 @@ namespace easypad
                     const float dx = x2 - x1;
                     const float dy = y2 - y1;
                     const float length = std::hypot(dx, dy);
-                    const float width = edge.style == MermaidEdgeStyle::THICK ? 2.2f : 1.4f;
+                    const float width = edge.style == MermaidEdgeStyle::THICK ? 2.6f : 1.6f;
                     ID2D1StrokeStyle* stroke = edge.style == MermaidEdgeStyle::DASHED
                         ? dashStyle.Get() : nullptr;
                     // 平滑曲线连线：沿主轴方向设置贝塞尔控制点（参考 Mermaid 曲线风格）。
@@ -2401,8 +2642,8 @@ namespace easypad
                         const float tangentLength = std::hypot(tangentX, tangentY);
                         const float ux = tangentLength > 0.01f ? tangentX / tangentLength : dx / length;
                         const float uy = tangentLength > 0.01f ? tangentY / tangentLength : dy / length;
-                        const float headLength = 8.0f;
-                        const float headWidth = 4.2f;
+                        const float headLength = 10.0f;
+                        const float headWidth = 5.0f;
                         const D2D1_POINT_2F tip = D2D1::Point2F(x2, y2);
                         const D2D1_POINT_2F left = D2D1::Point2F(
                             x2 - ux * headLength - uy * headWidth,
@@ -2415,12 +2656,12 @@ namespace easypad
                     }
                     if (!edge.label.empty())
                     {
-                        const ZufyUI::FontSpec labelFont = MakeFont(11.0f, false, false,
+                        const ZufyUI::FontSpec labelFont = MakeFont(13.0f, false, false,
                             fonts::Role::UI);
                         const float textWidth = MeasurePreviewTextWidth(edge.label, labelFont);
-                        const float pillWidth = std::min(textWidth + 12.0f,
-                            std::max(24.0f, diagram.layout.width));
-                        const float pillHeight = 18.0f;
+                        const float pillWidth = std::min(textWidth + 16.0f,
+                            std::max(28.0f, diagram.layout.width));
+                        const float pillHeight = 22.0f;
                         // 标签放在连线上方，避免遮住短连线与箭头。
                         const float px = originX + geom.labelX - pillWidth * 0.5f;
                         const float py = originY + geom.labelY - pillHeight - 5.0f;
@@ -2437,7 +2678,7 @@ namespace easypad
                 }
             }
 
-            const ZufyUI::FontSpec nodeFont = MakeFont(12.5f, false, false, fonts::Role::UI);
+            const ZufyUI::FontSpec nodeFont = MakeFont(15.5f, false, false, fonts::Role::UI);
             const std::size_t nodeCount = std::min(diagram.chart.nodes.size(),
                 diagram.layout.nodes.size());
             for (std::size_t i = 0; i < nodeCount; ++i)
@@ -2468,7 +2709,7 @@ namespace easypad
                             sink->EndFigure(D2D1_FIGURE_END_CLOSED);
                             sink->Close();
                             rt->FillGeometry(path.Get(), nodeFillBrush);
-                            rt->DrawGeometry(path.Get(), nodeBorderBrush, 1.3f);
+                            rt->DrawGeometry(path.Get(), nodeBorderBrush, 1.5f);
                         }
                     }
                 }
@@ -2478,7 +2719,7 @@ namespace easypad
                         D2D1::Point2F(x + geom.width * 0.5f, y + geom.height * 0.5f),
                         geom.width * 0.5f, geom.height * 0.5f);
                     rt->FillEllipse(ellipse, nodeFillBrush);
-                    rt->DrawEllipse(ellipse, nodeBorderBrush, 1.3f);
+                    rt->DrawEllipse(ellipse, nodeBorderBrush, 1.5f);
                 }
                 else
                 {
@@ -2487,11 +2728,11 @@ namespace easypad
                     const D2D1_ROUNDED_RECT box = D2D1::RoundedRect(
                         D2D1::RectF(x, y, x + geom.width, y + geom.height), radius, radius);
                     rt->FillRoundedRectangle(box, nodeFillBrush);
-                    rt->DrawRoundedRectangle(box, nodeBorderBrush, 1.3f);
+                    rt->DrawRoundedRectangle(box, nodeBorderBrush, 1.5f);
                 }
                 DrawPreviewTextInRect(rt, node.label, nodeFont, textColor,
-                    ZufyUI::Rect(x + 6.0f, y + 3.0f, std::max(1.0f, geom.width - 12.0f),
-                        std::max(1.0f, geom.height - 6.0f)));
+                    ZufyUI::Rect(x + 8.0f, y + 4.0f, std::max(1.0f, geom.width - 16.0f),
+                        std::max(1.0f, geom.height - 8.0f)));
             }
         }
     }
@@ -2683,16 +2924,21 @@ namespace easypad
         /** @param right 滚动条右边缘在窗口客户区中的 x 坐标。 */
         void SetScrollBarRight(float right) { scrollBarRight_ = right; }
 
-        /** @brief 设置需要叠加绘制的嵌入图片、流程图、时序图与数学公式块。 */
+        /** @brief 设置需要叠加绘制的嵌入图片、流程图、时序图、数学公式与代码块复制按钮。 */
         void SetEmbeddedBlocks(std::vector<PreviewEmbeddedImage> images,
             std::vector<PreviewEmbeddedDiagram> diagrams,
             std::vector<PreviewEmbeddedSequence> sequences,
-            std::vector<PreviewEmbeddedMath> math)
+            std::vector<PreviewEmbeddedMath> math,
+            std::vector<PreviewEmbeddedCode> codeBlocks)
         {
             embeddedImages_ = std::move(images);
             embeddedDiagrams_ = std::move(diagrams);
             embeddedSequences_ = std::move(sequences);
             embeddedMath_ = std::move(math);
+            embeddedCode_ = std::move(codeBlocks);
+            hoveredCodeBlock_ = -1;
+            copiedCodeBlock_ = -1;
+            copyFeedbackTimer_ = 0.0f;
             RequestRepaint();
         }
 
@@ -2727,12 +2973,164 @@ namespace easypad
             return ZufyUI::TextEdit::HitTest(x, y);
         }
 
+        void OnMouseDown(float x, float y) override
+        {
+            const int index = CodeBlockButtonAt(x, y);
+            if (index >= 0)
+            {
+                const PreviewEmbeddedCode& block = embeddedCode_[static_cast<std::size_t>(index)];
+                if (CopyTextToClipboard(block.text))
+                {
+                    copiedCodeBlock_ = index;
+                    copyFeedbackTimer_ = 1.6f;
+                    RequestRepaint();
+                }
+                return;
+            }
+            ZufyUI::TextEdit::OnMouseDown(x, y);
+        }
+
+        void OnMouseMove(float x, float y) override
+        {
+            ZufyUI::TextEdit::OnMouseMove(x, y);
+            const int hovered = CodeBlockButtonAt(x, y);
+            if (hovered != hoveredCodeBlock_)
+            {
+                hoveredCodeBlock_ = hovered;
+                RequestRepaint();
+            }
+            if (hovered >= 0 && GetWindow() != nullptr)
+            {
+                SetCursor(LoadCursor(nullptr, IDC_HAND));
+            }
+        }
+
+        void OnMouseLeave() override
+        {
+            ZufyUI::TextEdit::OnMouseLeave();
+            if (hoveredCodeBlock_ != -1)
+            {
+                hoveredCodeBlock_ = -1;
+                RequestRepaint();
+            }
+        }
+
+        void UpdateAnimation(float deltaTime) override
+        {
+            ZufyUI::TextEdit::UpdateAnimation(deltaTime);
+            if (copyFeedbackTimer_ > 0.0f)
+            {
+                copyFeedbackTimer_ = std::max(0.0f, copyFeedbackTimer_ - deltaTime);
+                if (copyFeedbackTimer_ <= 0.0f)
+                {
+                    copiedCodeBlock_ = -1;
+                    RequestRepaint();
+                }
+            }
+        }
+
+        bool HasActiveAnimation() const override
+        {
+            return ZufyUI::TextEdit::HasActiveAnimation() || copyFeedbackTimer_ > 0.0f;
+        }
+
     private:
+        static constexpr float kCodeCopyButtonWidth = 46.0f;
+        static constexpr float kCodeCopyButtonHeight = 20.0f;
+
+        /** @brief 代码块复制按钮矩形（与 DrawEmbedded 的坐标换算一致）。 */
+        ZufyUI::Rect CodeBlockButtonRect(const PreviewEmbeddedCode& block)
+        {
+            const ZufyUI::Rect area = GetArrangedRect();
+            const float contentTop = area.y + 2.0f - GetScrollOffsetY();
+            const float top = contentTop + GetLineTopOffsetY(block.firstLine);
+            const float right = area.x + area.width - 8.0f - 6.0f;
+            return ZufyUI::Rect(right - kCodeCopyButtonWidth, top, kCodeCopyButtonWidth,
+                kCodeCopyButtonHeight);
+        }
+
+        /** @brief 返回落在复制按钮上的代码块下标；未命中返回 -1。 */
+        int CodeBlockButtonAt(float x, float y)
+        {
+            for (int i = static_cast<int>(embeddedCode_.size()) - 1; i >= 0; --i)
+            {
+                const PreviewEmbeddedCode& block = embeddedCode_[static_cast<std::size_t>(i)];
+                if (block.firstLine < 0)
+                {
+                    continue;
+                }
+                const ZufyUI::Rect rect = CodeBlockButtonRect(block);
+                if (x >= rect.x && x <= rect.x + rect.width
+                    && y >= rect.y && y <= rect.y + rect.height)
+                {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        /** @brief 在每个代码块右上角绘制复制按钮（悬停高亮，复制后短暂显示「已复制」）。 */
+        void DrawCodeCopyButtons(ID2D1RenderTarget* renderTarget, const ZufyUI::Rect& area)
+        {
+            if (embeddedCode_.empty() || renderTarget == nullptr)
+            {
+                return;
+            }
+            const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
+            const ZufyUI::Color surface = theme.Get(ZufyUI::ThemeRole::Surface);
+            const ZufyUI::Color textColor = theme.Get(ZufyUI::ThemeRole::Text);
+            const ZufyUI::Color secondary = theme.Get(ZufyUI::ThemeRole::TextSecondary);
+            const ZufyUI::Color accent = theme.Get(ZufyUI::ThemeRole::Accent);
+            const ZufyUI::Color border = theme.Get(ZufyUI::ThemeRole::Border);
+            const ZufyUI::FontSpec buttonFont = MakeFont(11.0f, false, false, fonts::Role::UI);
+            for (std::size_t i = 0; i < embeddedCode_.size(); ++i)
+            {
+                const PreviewEmbeddedCode& block = embeddedCode_[i];
+                if (block.firstLine < 0)
+                {
+                    continue;
+                }
+                const ZufyUI::Rect rect = CodeBlockButtonRect(block);
+                if (rect.y + rect.height < area.y || rect.y > area.y + area.height)
+                {
+                    continue;
+                }
+                const int index = static_cast<int>(i);
+                const bool copied = copiedCodeBlock_ == index && copyFeedbackTimer_ > 0.0f;
+                const bool hovered = hoveredCodeBlock_ == index;
+                const ZufyUI::Color fill = copied
+                    ? ZufyUI::Color::Lerp(surface, accent, 0.22f)
+                    : (hovered ? ZufyUI::Color::Lerp(surface, accent, 0.16f)
+                        : ZufyUI::Color::Lerp(surface, textColor, 0.07f));
+                const ZufyUI::Color outline = ZufyUI::Color::Lerp(border, accent,
+                    (hovered || copied) ? 0.55f : 0.25f);
+                const ZufyUI::Color labelColor = (hovered || copied) ? accent : secondary;
+                Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> fillBrush;
+                Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> borderBrush;
+                if (FAILED(renderTarget->CreateSolidColorBrush(fill.ToD2D(),
+                        fillBrush.GetAddressOf()))
+                    || FAILED(renderTarget->CreateSolidColorBrush(outline.ToD2D(),
+                        borderBrush.GetAddressOf()))
+                    || !fillBrush || !borderBrush)
+                {
+                    continue;
+                }
+                const D2D1_ROUNDED_RECT button = D2D1::RoundedRect(
+                    D2D1::RectF(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height),
+                    5.0f, 5.0f);
+                renderTarget->FillRoundedRectangle(button, fillBrush.Get());
+                renderTarget->DrawRoundedRectangle(button, borderBrush.Get(), 1.0f);
+                DrawPreviewTextInRect(renderTarget, copied ? L"\u5DF2\u590D\u5236" : L"\u590D\u5236",
+                    buttonFont, labelColor, rect);
+            }
+        }
+
         void DrawEmbedded(ID2D1RenderTarget* renderTarget)
         {
             if (renderTarget == nullptr
                 || (embeddedImages_.empty() && embeddedDiagrams_.empty()
-                    && embeddedSequences_.empty() && embeddedMath_.empty()))
+                    && embeddedSequences_.empty() && embeddedMath_.empty()
+                    && embeddedCode_.empty()))
             {
                 return;
             }
@@ -2810,6 +3208,7 @@ namespace easypad
                     : contentLeft + item.x;
                 DrawMathTypeset(renderTarget, item.formula, left, baseline, mathColor);
             }
+            DrawCodeCopyButtons(renderTarget, area);
             renderTarget->PopAxisAlignedClip();
         }
 
@@ -2839,6 +3238,10 @@ namespace easypad
         std::vector<PreviewEmbeddedDiagram> embeddedDiagrams_;
         std::vector<PreviewEmbeddedSequence> embeddedSequences_;
         std::vector<PreviewEmbeddedMath> embeddedMath_;
+        std::vector<PreviewEmbeddedCode> embeddedCode_;
+        int hoveredCodeBlock_ = -1;
+        int copiedCodeBlock_ = -1;
+        float copyFeedbackTimer_ = 0.0f;
     };
 
     /** @brief 编辑器纵向滚动条：每帧从 Scintilla 拉取行范围，交互与预览滚动条一致。 */
@@ -3593,6 +3996,21 @@ namespace easypad
                 SetForegroundWindow(window_.GetHwnd());
                 return true;
             }
+            if (message == kRemoteImageMessage)
+            {
+                // 远程图片下载完成：延迟到内容定时器按最新源码重建预览。
+                TextDocument* document = ActiveDocument();
+                if (document != nullptr && document->language == TextLanguage::MARKDOWN
+                    && previewCard_ && previewCard_->IsVisible())
+                {
+                    previewNeedsRefresh_ = true;
+                    if (editor_)
+                    {
+                        editor_->ArmContentTimer(1);
+                    }
+                }
+                return true;
+            }
             if (message == WM_COPYDATA)
             {
                 const auto* copyData = reinterpret_cast<const COPYDATASTRUCT*>(lParam);
@@ -3896,8 +4314,60 @@ namespace easypad
 
         for (const std::wstring& path : files)
         {
-            OpenPath(path);
+            if (IsImageFile(path))
+            {
+                InsertDroppedImage(path, e.x, e.y);
+            }
+            else
+            {
+                OpenPath(path);
+            }
         }
+    }
+
+    void App::InsertDroppedImage(const std::wstring& path, float xDip, float yDip)
+    {
+        if (editor_ == nullptr || !editor_->IsValid())
+        {
+            return;
+        }
+        if (ActiveDocument() == nullptr)
+        {
+            NewDocument(TextLanguage::MARKDOWN);
+        }
+
+        // 拖到哪插到哪：窗口客户区 DIP 落点换算成屏幕坐标，落在编辑器内时把光标移过去。
+        HWND sciHwnd = editor_->GetWindowHandle();
+        POINT point{ static_cast<LONG>(xDip * window_.GetDpiScale() / 96.0f),
+                     static_cast<LONG>(yDip * window_.GetDpiScale() / 96.0f) };
+        ClientToScreen(window_.GetHwnd(), &point);
+        RECT editorRect{};
+        if (GetWindowRect(sciHwnd, &editorRect) && PtInRect(&editorRect, point))
+        {
+            ScreenToClient(sciHwnd, &point);
+            const std::size_t position = editor_->PositionFromPoint(point.x, point.y);
+            if (position != std::string::npos)
+            {
+                editor_->SelectRange(position, position);
+            }
+        }
+
+        // Markdown 链接目标里反斜杠是转义符，统一换成正斜杠；尖括号包裹以支持空格路径。
+        std::wstring ref = path;
+        std::replace(ref.begin(), ref.end(), L'\\', L'/');
+
+        std::wstring alt = FileNameOf(path);
+        const std::size_t dot = alt.rfind(L'.');
+        if (dot != std::wstring::npos && dot > 0)
+        {
+            alt.resize(dot);
+        }
+        // 文件名中的方括号会截断 ![] 语法，替换成空格。
+        std::replace_if(alt.begin(), alt.end(),
+            [](wchar_t ch) { return ch == L'[' || ch == L']'; }, L' ');
+
+        editor_->InsertText(text::wideToUtf8(L"![" + alt + L"](<" + ref + L">)"));
+        editor_->FocusEditor();
     }
 
     void App::SetDropActive(bool active)
@@ -6940,24 +7410,64 @@ namespace easypad
     void App::OnPreviewClicked(int previewPos)
     {
         TextDocument* document = ActiveDocument();
-        if (document == nullptr || document->language != TextLanguage::PLAIN_TEXT
-            || previewEdit_ == nullptr || previewCard_ == nullptr || !previewCard_->IsVisible())
+        if (document == nullptr || previewEdit_ == nullptr || previewCard_ == nullptr
+            || !previewCard_->IsVisible())
         {
             return;
         }
 
         // 由字符位置换算到被点击的渲染行
         int previewLine = 0;
+        int lineStart = 0;
         int offset = 0;
         for (std::size_t i = 0; i < previewPlainLines_.size(); ++i)
         {
             const int length = static_cast<int>(previewPlainLines_[i].size());
             previewLine = static_cast<int>(i);
+            lineStart = offset;
             if (previewPos <= offset + length)
             {
                 break;
             }
             offset += length + 1;   // 行间换行符
+        }
+        const int column = previewPos - lineStart;
+
+        if (document->language == TextLanguage::MARKDOWN)
+        {
+            // 点击任务列表复选框：把 [ ] / [x] 切换写回源码（单步撤销），重渲染预览。
+            const auto marker = previewTaskMarkers_.find(previewLine);
+            if (marker == previewTaskMarkers_.end() || editor_ == nullptr)
+            {
+                return;
+            }
+            const PreviewTaskMarker& task = marker->second;
+            if (column < task.runStart || column >= task.runStart + task.runLength
+                || task.sourceOffset == std::string::npos)
+            {
+                return;
+            }
+            std::string text = editor_->GetText();
+            if (!toggleTaskMarkerAt(text, task.sourceOffset))
+            {
+                return;
+            }
+            const std::string replacement(1, text[task.sourceOffset]);
+            const float previewOffset = previewEdit_->GetScrollOffsetY();
+            editor_->ReplaceTextRange(task.sourceOffset, task.sourceOffset + 1, replacement);
+            document->text = editor_->GetText();
+            document->dirty = true;
+            BuildPreview(false);
+            previewEdit_->SnapScrollOffsetY(previewOffset);
+            RefreshTabStrip();
+            UpdateWindowTitle();
+            UpdateStatus();
+            return;
+        }
+
+        if (document->language != TextLanguage::PLAIN_TEXT)
+        {
+            return;
         }
         BeginTxtSourceEditing(previewLine);
     }
@@ -7634,8 +8144,48 @@ namespace easypad
         }
         if (lower.rfind("http://", 0) == 0 || lower.rfind("https://", 0) == 0)
         {
-            // 不发起网络请求：远程图片回退显示替代文本。
-            return {};
+            const std::wstring url = text::utf8ToWide(trimmed);
+            const std::wstring cacheKey = L"url:" + url;
+            const auto found = previewImageCache_.find(cacheKey);
+            if (found != previewImageCache_.end())
+            {
+                return found->second;
+            }
+            std::vector<unsigned char> bytes;
+            bool ready = false;
+            {
+                std::lock_guard<std::mutex> lock(RemoteImageMutex());
+                const auto& entries = RemoteImageEntries();
+                const auto entry = entries.find(url);
+                if (entry != entries.end() && entry->second.done)
+                {
+                    bytes = entry->second.bytes;
+                    ready = true;
+                }
+            }
+            if (!ready)
+            {
+                // 后台下载期间返回空，预览回退显示替代文本；完成后由消息触发重建。
+                RequestRemoteImage(url, window_.GetHwnd());
+                return {};
+            }
+            if (bytes.empty())
+            {
+                if (previewImageCache_.size() >= 64)
+                {
+                    previewImageCache_.clear();
+                }
+                previewImageCache_[cacheKey] = nullptr;
+                return {};
+            }
+            if (previewImageCache_.size() >= 64)
+            {
+                previewImageCache_.clear();
+            }
+            std::shared_ptr<ZufyUI::Image> image =
+                ZufyUI::Image::FromMemory(bytes.data(), bytes.size());
+            previewImageCache_[cacheKey] = image;
+            return image;
         }
         if (lower.rfind("data:", 0) == 0)
         {
@@ -7662,6 +8212,7 @@ namespace easypad
                 pathUtf8.erase(0, 1);   // file:///C:/... → C:/...
             }
         }
+        pathUtf8 = PercentDecodePath(pathUtf8);
         std::filesystem::path path(text::utf8ToWide(pathUtf8));
         if (path.is_relative())
         {
@@ -7828,10 +8379,57 @@ namespace easypad
         std::vector<BlockBandRange> bandRanges;
         // 每条预览行在最终输出行中的首行索引（表格网格据此换算位置）
         std::vector<int> firstOutputLine(model.lines.size(), -1);
+        std::unordered_map<int, std::wstring> codeTextByBlock;
+        previewTaskMarkers_.clear();
 
         for (std::size_t lineIndex = 0; lineIndex < model.lines.size(); ++lineIndex)
         {
             const PreviewLine& line = model.lines[lineIndex];
+            // 代码块文本按 blockId 聚合，供右上角复制按钮使用：跳过语言标签行并去掉预览缩进前缀。
+            if (line.blockId >= 0 && line.style == PreviewLineStyle::CODE)
+            {
+                bool labelOnly = false;
+                std::wstring codeLine;
+                for (const PreviewRun& run : line.runs)
+                {
+                    if (run.style.codeLabel)
+                    {
+                        labelOnly = true;
+                        break;
+                    }
+                    codeLine += run.text;
+                }
+                if (!labelOnly)
+                {
+                    if (codeLine.size() >= 2 && codeLine[0] == L' ' && codeLine[1] == L' ')
+                    {
+                        codeLine.erase(0, 2);
+                    }
+                    auto inserted = codeTextByBlock.emplace(line.blockId, std::wstring{});
+                    if (!inserted.second)
+                    {
+                        inserted.first->second += L'\n';
+                    }
+                    inserted.first->second += codeLine;
+                }
+            }
+            // 记录任务列表复选框在预览行内的字符区间，供点击命中判断。
+            int taskRunStart = -1;
+            int taskRunLength = 0;
+            if (line.taskMarkerOffset != std::string::npos)
+            {
+                int runOffset = 0;
+                for (const PreviewRun& run : line.runs)
+                {
+                    if (run.style.taskCheckbox)
+                    {
+                        taskRunStart = runOffset;
+                        taskRunLength = static_cast<int>(run.text.size());
+                        break;
+                    }
+                    runOffset += static_cast<int>(run.text.size());
+                }
+            }
             ZufyUI::FontSpec lineFont = bodyFont;
             ZufyUI::Color lineColor = textColor;
             bool lineBold = false;
@@ -7903,7 +8501,7 @@ namespace easypad
                     if (parseMermaidFlowchart(block->source, chart))
                     {
                         MermaidLayout layout = layoutMermaidFlowchart(chart, previewContentWidth - 8.0f,
-                            13.0f);
+                            16.0f);
                         if (layout.width > 0.0f && !layout.nodes.empty())
                         {
                             lines.push_back({ placeholder });
@@ -8151,14 +8749,35 @@ namespace easypad
                 }
                 if (run.style.taskCheckbox)
                 {
-                    // 任务列表复选框：已勾选使用强调色加粗，未勾选使用次要文字色。
-                    color = run.style.taskChecked ? accentColor : secondaryColor;
-                    font = lineFont;
+                    // 任务列表复选框放大为正文字号的 4/3（原 2 倍基础上缩小三分之一）：
+                    // 已勾选使用强调色，未勾选使用次要文字色；
+                    // 尾随空格保持正文字号，避免勾选框与文字之间的间距被同时放大。
+                    std::wstring glyph = run.text;
+                    while (!glyph.empty() && glyph.back() == L' ')
+                    {
+                        glyph.pop_back();
+                    }
+                    const std::size_t trailingSpaces = run.text.size() - glyph.size();
+                    ZufyUI::TextRun checkRun;
+                    checkRun.text = std::move(glyph);
+                    checkRun.font = lineFont;
+                    checkRun.font.size = lineFont.size * 4.0f / 3.0f;
+                    checkRun.color = run.style.taskChecked ? accentColor : secondaryColor;
                     if (run.style.taskChecked)
                     {
-                        font.weight = DWRITE_FONT_WEIGHT_BOLD;
+                        checkRun.font.weight = DWRITE_FONT_WEIGHT_BOLD;
                     }
-                    font.style = DWRITE_FONT_STYLE_NORMAL;
+                    checkRun.font.style = DWRITE_FONT_STYLE_NORMAL;
+                    runs.push_back(std::move(checkRun));
+                    if (trailingSpaces > 0)
+                    {
+                        ZufyUI::TextRun spaceRun;
+                        spaceRun.text.assign(trailingSpaces, L' ');
+                        spaceRun.font = lineFont;
+                        spaceRun.color = lineColor;
+                        runs.push_back(std::move(spaceRun));
+                    }
+                    continue;
                 }
                 if (run.style.math)
                 {
@@ -8216,6 +8835,11 @@ namespace easypad
 
             const int firstLineIndex = static_cast<int>(lines.size());
             firstOutputLine[lineIndex] = firstLineIndex;
+            if (taskRunStart >= 0 && line.taskMarkerOffset != std::string::npos)
+            {
+                previewTaskMarkers_[firstLineIndex] = { line.taskMarkerOffset, taskRunStart,
+                    taskRunLength };
+            }
             if (line.style == PreviewLineStyle::TABLE || line.style == PreviewLineStyle::TABLE_HEADER)
             {
                 // 表格行不参与换行：每个单元格行必须严格占一个视觉行，网格才能对齐；
@@ -8226,7 +8850,9 @@ namespace easypad
             {
                 // 按卡片内真实文字显示区域宽度折行（隐藏行号，预留 4px 文本内边距、
                 // 右侧纵向滚动条宽度与 4px 安全边距）；代码块长行同样换行，避免右侧内容被裁切遮挡。
-                const float availableWidth = arrangedWidth - 16.0f;
+                // 代码块右上角预留复制按钮宽度，避免首行长行被按钮遮挡。
+                const float availableWidth = arrangedWidth - 16.0f
+                    - (line.style == PreviewLineStyle::CODE ? 52.0f : 0.0f);
                 const bool allowListIndent = line.style != PreviewLineStyle::CODE
                     && line.style != PreviewLineStyle::MATH_DISPLAY;
                 std::vector<std::vector<ZufyUI::TextRun>> wrapped =
@@ -8491,6 +9117,7 @@ namespace easypad
             grid.vertical = table.vertical;
             grid.lineColor = tableStyle.border;
             grid.headerFill = tableStyle.headerBackground;
+            grid.zebraFill = tableStyle.zebraBackground;
             grid.lineWidth = tableStyle.lineWidth;
             grid.bodyFont = tableCellFont;
             grid.headerFont = tableHeaderFont;
@@ -8600,10 +9227,21 @@ namespace easypad
         }
         previewEdit_->SetRichTableGrids(std::move(grids));
         previewTables_ = model.tables;
+        std::vector<PreviewEmbeddedCode> embeddedCodes;
+        embeddedCodes.reserve(bandRanges.size());
+        for (const BlockBandRange& range : bandRanges)
+        {
+            const auto found = codeTextByBlock.find(range.blockId);
+            if (found != codeTextByBlock.end())
+            {
+                embeddedCodes.push_back({ range.firstLine, range.lastLine, found->second });
+            }
+        }
         if (auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_))
         {
             preview->SetEmbeddedBlocks(std::move(embeddedImages), std::move(embeddedDiagrams),
-                std::move(embeddedSequences), std::move(embeddedMath));
+                std::move(embeddedSequences), std::move(embeddedMath),
+                std::move(embeddedCodes));
         }
 
         if (IsSplitScrollSyncActive())

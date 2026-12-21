@@ -8990,6 +8990,8 @@ namespace ZufyUI {
         std::vector<unsigned char> vertical;      // rowCount * (列数 + 1)
         Color lineColor = Color::FromArgb(255, 220, 220, 220);
         Color headerFill = Color::FromArgb(0, 0, 0, 0);
+        /** @brief 数据行隔行底色：从表头之后第一条数据行起，偶数行（0 基）填充；透明时不绘制。 */
+        Color zebraFill = Color::FromArgb(0, 0, 0, 0);
         float lineWidth = 1.0f;
 
         // ---- 结构化单元格（cells 非空时生效） ----
@@ -10526,6 +10528,17 @@ namespace ZufyUI {
                 if (headerCount > 0 && g.headerFill.a > 0) {
                     Fill(rt, D2D1::RectF(geo.left, geo.top, geo.right, geo.ys[(size_t)headerCount]),
                         g.headerFill, fillBrush);
+                }
+                // 数据行隔行变色：表头之后按奇偶交替填充。
+                if (g.zebraFill.a > 0.0f) {
+                    for (int r = headerCount; r < g.rowCount; ++r) {
+                        if (((r - headerCount) & 1) == 0) continue;
+                        const float y0 = geo.ys[(size_t)r];
+                        const float y1 = geo.ys[(size_t)r + 1];
+                        if (y1 > y0) {
+                            Fill(rt, D2D1::RectF(geo.left, y0, geo.right, y1), g.zebraFill, fillBrush);
+                        }
+                    }
                 }
                 DrawTableSelectionFill(rt, g, geo);
                 if (clipped) rt->PopLayer();

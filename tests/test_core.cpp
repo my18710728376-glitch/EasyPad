@@ -3453,3 +3453,72 @@ TEST_CASE("Mermaid 流程图：inline 标签连线完整与菱形端点", "[mark
         CHECK(std::hypot(edge.x2 - edge.x1, edge.y2 - edge.y1) > 10.0f);
     }
 }
+
+TEST_CASE("任务列表：标记偏移与点击切换写回", "[markdown][tasklist]")
+{
+    using namespace easypad;
+
+    std::string markdown = "- [ ] 待办一\n- [x] 已完成\n  - [ ] 嵌套待办\n";
+    const PreviewDocument document = buildMarkdownPreview(markdown);
+    std::vector<std::size_t> offsets;
+    for (const PreviewLine& line : document.lines)
+    {
+        if (line.taskMarkerOffset == std::string::npos)
+        {
+            continue;
+        }
+        REQUIRE(line.taskMarkerOffset + 1 < markdown.size());
+        CHECK(markdown[line.taskMarkerOffset - 1] == '[');
+        CHECK(markdown[line.taskMarkerOffset + 1] == ']');
+        CHECK((markdown[line.taskMarkerOffset] == ' ' || markdown[line.taskMarkerOffset] == 'x'
+            || markdown[line.taskMarkerOffset] == 'X'));
+        offsets.push_back(line.taskMarkerOffset);
+    }
+    REQUIRE(offsets.size() == 3);
+    CHECK(markdown[offsets[0]] == ' ');
+    CHECK(markdown[offsets[1]] == 'x');
+    CHECK(markdown[offsets[2]] == ' ');
+
+    CHECK(toggleTaskMarkerAt(markdown, offsets[0]));
+    CHECK(markdown[offsets[0]] == 'x');
+    CHECK(toggleTaskMarkerAt(markdown, offsets[0]));
+    CHECK(markdown[offsets[0]] == ' ');
+    CHECK(toggleTaskMarkerAt(markdown, offsets[1]));
+    CHECK(markdown[offsets[1]] == ' ');
+
+    std::string upper = "- [X] 大写\n";
+    const PreviewDocument upperDocument = buildMarkdownPreview(upper);
+    std::size_t upperOffset = std::string::npos;
+    for (const PreviewLine& line : upperDocument.lines)
+    {
+        if (line.taskMarkerOffset != std::string::npos)
+        {
+            upperOffset = line.taskMarkerOffset;
+        }
+    }
+    REQUIRE(upperOffset != std::string::npos);
+    CHECK(toggleTaskMarkerAt(upper, upperOffset));
+    CHECK(upper[upperOffset] == ' ');
+
+    std::string invalid = "- [ ] 保持\n";
+    CHECK_FALSE(toggleTaskMarkerAt(invalid, invalid.size() + 10));
+    CHECK_FALSE(toggleTaskMarkerAt(invalid, 0));
+}
+
+TEST_CASE("Mermaid 流程图：放大字号与间距后渲染尺寸增大", "[markdown][mermaid]")
+{
+    using namespace easypad;
+
+    MermaidFlowchart chart;
+    REQUIRE(parseMermaidFlowchart(
+        "flowchart TD\n  A[开始] --> B{是否通过}\n  B -->|是| C[完成]\n", chart));
+    const MermaidLayout compact = layoutMermaidFlowchart(chart, 480.0f, 13.0f);
+    const MermaidLayout enlarged = layoutMermaidFlowchart(chart, 480.0f, 16.0f);
+    REQUIRE(compact.nodes.size() == 3);
+    REQUIRE(enlarged.nodes.size() == 3);
+    CHECK(enlarged.nodes[0].height > compact.nodes[0].height);
+    CHECK(enlarged.nodes[0].width >= compact.nodes[0].width);
+    CHECK(enlarged.width >= compact.width);
+    CHECK(enlarged.height > compact.height);
+    CHECK(enlarged.nodes[0].y < enlarged.nodes[1].y);
+}

@@ -2187,6 +2187,12 @@ StyleSnapshot ResolveElementStyle(
         // 请求重绘（仅视觉变化）；定义见文件末尾
         void RequestRepaint();
 
+        // 元素生存令牌：析构后 alive 置 false；跨回调持有元素裸指针前用它校验是否已被销毁
+    protected:
+        struct LifetimeState;   // 嵌套类型前置声明（完整定义见类尾部 protected 段）
+    public:
+        std::shared_ptr<LifetimeState> LifetimeToken() const { return lifetime_; }
+
         // 缓存有效性标记（由 Window 管理，但为了方便检查放在这里）
         bool cacheValid_ = false;
         std::optional<Rect> clipRect_;   // 该元素子树的裁剪矩形（可选）
@@ -5643,6 +5649,7 @@ StyleSnapshot ResolveElementStyle(
             if (rootElement_ && rootElement_ != layout) {
                 detail::ReleaseAccessibility(this);
                 detail::NotifyUiaWindowDestroyed(hwnd_);
+                ForgetElementTree(rootElement_.get());   // 旧根整体离开窗口：后代指针也必须注销
                 rootElement_->AttachWindowRecursive(nullptr);
             }
             rootElement_ = layout;
@@ -6776,6 +6783,14 @@ StyleSnapshot ResolveElementStyle(
             if (mouseCaptureElement_ == elem) mouseCaptureElement_ = nullptr;
             if (currentHovered_ == elem) currentHovered_ = nullptr;
             if (tooltipTarget_ == elem) { tooltipTarget_ = nullptr; tooltipProgress_ = 0.0f; }
+        }
+        /** @brief 递归注销整棵子树的窗口侧裸指针（焦点/按下/捕获/悬停/tooltip/待重绘）。
+         *          子树整体脱离窗口时必须调用：SetParent 只注销直接子元素的话，
+         *          嵌套后代（如标签栏里被点过的按钮）销毁后 focusedElement_ 仍指向已释放内存。 */
+        void ForgetElementTree(UIElement* elem) {
+            if (!elem) return;
+            ForgetElement(elem);
+            for (UIElement* child : elem->GetChildren()) ForgetElementTree(child);
         }
         void MarkLayoutInvalidated() {
             std::lock_guard<std::recursive_mutex> lk(renderLock_);
@@ -8418,6 +8433,7 @@ StyleSnapshot ResolveElementStyle(
         }
 
         void OnMouseDown(float x, float y) {
+            std::lock_guard<std::recursive_mutex> lk(renderLock_);   // 与 OnMouseMove/OnMouseUp 一致：点击回调可重建 UI，必须与渲染线程串行
             tooltipTarget_ = nullptr; tooltipProgress_ = 0.0f;
             if (mouseCaptureElement_) {
                 if (pressedElement_) {
@@ -8433,7 +8449,11 @@ StyleSnapshot ResolveElementStyle(
             UIElement* hit = HitTestElement(x, y);
             if (hit && !hit->IsEffectivelyEnabled()) hit = nullptr;   // disabled 不接收鼠标按下（与 hover 一致）
             if (hit) {
+                const auto hitLifetime = hit->LifetimeToken();   // 点击回调可能销毁被点元素（如关闭标签、重建列表）
                 hit->OnMouseDown(x, y);
+                if (!hitLifetime->alive.load(std::memory_order_acquire)) {
+                    return;   // 元素已在回调中销毁：焦点/按下指针绝不能再指向它
+                }
                 SetCapture(hwnd_);
                 pressedElement_ = hit;
 
@@ -9560,7 +9580,9 @@ StyleSnapshot ResolveElementStyle(
         //   （dump: Window::SetFocusElement → focusedElement_->IsTextInput()）。
         if (Window* current = GetWindow()) {
             if (!parent || parent->GetWindow() != current) {
-                current->ForgetElement(this);
+                // 整棵子树脱离窗口：嵌套后代的焦点/按下/悬停等窗口侧裸指针必须一并注销，
+                // 否则容器重建销毁后代元素后，focusedElement_ 仍指向已释放内存（点击/失焦/IME 时 AV）。
+                current->ForgetElementTree(this);
             }
         }
         parent_ = parent;

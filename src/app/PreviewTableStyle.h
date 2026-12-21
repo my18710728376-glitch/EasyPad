@@ -15,6 +15,7 @@ namespace easypad
         ZufyUI::Color border = ZufyUI::Color::FromArgb(255, 0xDD, 0xE7, 0xD8);
         ZufyUI::Color headerBackground = ZufyUI::Color::FromArgb(255, 0xF5, 0xF8, 0xF3);
         ZufyUI::Color bodyBackground = ZufyUI::Color::FromArgb(255, 0xFD, 0xFF, 0xFC);
+        ZufyUI::Color zebraBackground = ZufyUI::Color::FromArgb(255, 0xF3, 0xF8, 0xF1);
         ZufyUI::Color headerText = ZufyUI::Color::FromArgb(255, 0x28, 0x7A, 0x3D);
         ZufyUI::Color bodyText = ZufyUI::Color::FromArgb(255, 0x30, 0x38, 0x31);
         ZufyUI::Color codeText = ZufyUI::Color::FromArgb(255, 0x4A, 0x63, 0x52);

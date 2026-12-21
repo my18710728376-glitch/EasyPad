@@ -70,6 +70,8 @@ namespace easypad
         int indent = 0;
         /** @brief 所属整块区域的标识（代码块共用同一 id，用于绘制背景带）。 */
         int blockId = -1;
+        /** @brief 任务列表项源码中 `[ ]` 标记内字符（'x' / ' '）的字节偏移；非任务项为 npos。 */
+        std::size_t taskMarkerOffset = std::string::npos;
         std::vector<PreviewRun> runs;
     };
 
@@ -182,4 +184,12 @@ namespace easypad
      */
     PreviewDocument buildMarkdownPreview(const std::string& utf8Markdown,
         const MarkdownRenderOptions& options = {});
+
+    /**
+     * @brief 切换任务列表项源码中 `[ ]` / `[x]` 标记。
+     * @param utf8Markdown 与预览构建时一致的 UTF-8 Markdown 源码。
+     * @param markerOffset `PreviewLine::taskMarkerOffset` 给出的字节偏移。
+     * @return 偏移指向 ' '、'x' 或 'X' 且已切换时返回 true。
+     */
+    bool toggleTaskMarkerAt(std::string& utf8Markdown, std::size_t markerOffset);
 }
