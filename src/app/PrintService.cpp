@@ -1,0 +1,1615 @@
+#include "PrintService.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include <commdlg.h>
+#include <objidl.h>
+#include <gdiplus.h>
+
+#ifndef CLR_NONE
+#define CLR_NONE 0xFFFFFFFFL
+#endif
+
+#include "core/MarkdownPreview.h"
+#include "core/TextUtils.h"
+#include "core/ThemeConfig.h"
+
+namespace easypad
+{
+    namespace
+    {
+        // ---------- 打印配色（固定浅色纸张版式，与深色界面主题解耦） ----------
+        constexpr uint32_t kTextColor = 0x303831;
+        constexpr uint32_t kSecondaryColor = 0x56635A;
+        constexpr uint32_t kAccentColor = 0x287A3D;
+        constexpr uint32_t kCodeTextColor = 0x4A6352;
+        constexpr uint32_t kCodeBackground = 0xF2F6F2;
+        constexpr uint32_t kBorderColor = 0xD2DED4;
+        constexpr uint32_t kTableHeaderBackground = 0xF5F8F3;
+        constexpr uint32_t kTableZebraBackground = 0xF3F8F1;
+        constexpr uint32_t kHighlightBackground = 0xC7DCCD;   // 白底与强调色 26% 混合
+
+        COLORREF RgbOf(uint32_t rgb)
+        {
+            return RGB((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+        }
+
+        int MmToPx(double mm, int dpi)
+        {
+            return static_cast<int>(std::lround(mm * dpi / 25.4));
+        }
+
+        struct GdiplusSession
+        {
+            ULONG_PTR token = 0;
+            bool started = false;
+            GdiplusSession()
+            {
+                Gdiplus::GdiplusStartupInput input;
+                started = Gdiplus::GdiplusStartup(&token, &input, nullptr) == Gdiplus::Ok;
+            }
+            ~GdiplusSession()
+            {
+                if (started)
+                {
+                    Gdiplus::GdiplusShutdown(token);
+                }
+            }
+        };
+
+        // ---------- 字体池 ----------
+        struct FontEntry
+        {
+            HFONT handle = nullptr;
+            bool mono = false;
+            int pt10 = 0;
+            bool bold = false;
+            bool italic = false;
+            bool underline = false;
+        };
+
+        class FontPool
+        {
+        public:
+            FontPool(int dpi, std::wstring uiFamily, std::wstring codeFamily)
+                : dpi_(dpi), uiFamily_(std::move(uiFamily)), codeFamily_(std::move(codeFamily)) {}
+            ~FontPool()
+            {
+                for (const FontEntry& entry : fonts_)
+                {
+                    if (entry.handle != nullptr)
+                    {
+                        DeleteObject(entry.handle);
+                    }
+                }
+            }
+
+            const std::wstring& UiFamily() const { return uiFamily_; }
+
+            HFONT Get(bool mono, int pt10, bool bold, bool italic, bool underline = false)
+            {
+                for (const FontEntry& entry : fonts_)
+                {
+                    if (entry.mono == mono && entry.pt10 == pt10 && entry.bold == bold
+                        && entry.italic == italic && entry.underline == underline)
+                    {
+                        return entry.handle;
+                    }
+                }
+                LOGFONTW logFont{};
+                logFont.lfHeight = -MulDiv(pt10, dpi_, 720);
+                logFont.lfWeight = bold ? FW_BOLD : FW_NORMAL;
+                logFont.lfItalic = italic ? TRUE : FALSE;
+                logFont.lfUnderline = underline ? TRUE : FALSE;
+                logFont.lfCharSet = DEFAULT_CHARSET;
+                logFont.lfQuality = DEFAULT_QUALITY;
+                const std::wstring& family = mono ? codeFamily_ : uiFamily_;
+                wcsncpy_s(logFont.lfFaceName, family.c_str(), _TRUNCATE);
+                FontEntry entry;
+                entry.handle = CreateFontIndirectW(&logFont);
+                entry.mono = mono;
+                entry.pt10 = pt10;
+                entry.bold = bold;
+                entry.italic = italic;
+                entry.underline = underline;
+                fonts_.push_back(entry);
+                return entry.handle;
+            }
+
+        private:
+            int dpi_ = 96;
+            std::wstring uiFamily_;
+            std::wstring codeFamily_;
+            std::vector<FontEntry> fonts_;
+        };
+
+        // ---------- 版式数据结构 ----------
+        struct StyledRun
+        {
+            std::wstring text;
+            HFONT font = nullptr;
+            COLORREF color = 0;
+            COLORREF background = CLR_NONE;
+        };
+
+        struct PrintPiece
+        {
+            std::wstring text;
+            HFONT font = nullptr;
+            COLORREF color = 0;
+            COLORREF background = CLR_NONE;
+            int x = 0;
+            int width = 0;
+        };
+
+        struct PrintLineLayout
+        {
+            std::vector<PrintPiece> pieces;
+            int height = 0;
+            int baseline = 0;
+            int lineWidth = 0;
+        };
+
+        struct PrintTableLayout
+        {
+            int rows = 0;
+            int cols = 0;
+            int headerRows = 0;
+            std::vector<int> colWidths;
+            std::vector<int> rowHeights;
+            struct Cell
+            {
+                std::vector<PrintLineLayout> lines;
+                float alignment = 0.0f;
+                bool covered = false;
+                bool header = false;
+                int hspan = 1;
+                int vspan = 1;
+            };
+            std::vector<Cell> cells;   // 行优先，rows * cols
+            int width = 0;
+            int height = 0;
+            int padX = 0;
+            int padY = 0;
+        };
+
+        struct PrintItem
+        {
+            enum class Kind { LINES, SPACE, RULE, IMAGE, TABLE };
+            Kind kind = Kind::LINES;
+            std::vector<PrintLineLayout> lines;
+            int height = 0;
+            bool fullWidthBackground = false;
+            COLORREF background = CLR_NONE;
+            PrintTableLayout table;
+            std::unique_ptr<Gdiplus::Bitmap> bitmap;
+            int imageWidth = 0;
+            int imageHeight = 0;
+        };
+
+        struct JobContext
+        {
+            HDC hdc = nullptr;
+            int dpi = 96;
+            FontPool* fonts = nullptr;
+            std::unordered_map<HFONT, TEXTMETRICW> metrics;
+
+            const TEXTMETRICW& Metrics(HFONT font)
+            {
+                const auto found = metrics.find(font);
+                if (found != metrics.end())
+                {
+                    return found->second;
+                }
+                TEXTMETRICW tm{};
+                HFONT old = static_cast<HFONT>(SelectObject(hdc, font));
+                GetTextMetricsW(hdc, &tm);
+                SelectObject(hdc, old);
+                return metrics.emplace(font, tm).first->second;
+            }
+
+            int MeasureText(HFONT font, const std::wstring& text)
+            {
+                if (text.empty())
+                {
+                    return 0;
+                }
+                HFONT old = static_cast<HFONT>(SelectObject(hdc, font));
+                SIZE size{};
+                GetTextExtentPoint32W(hdc, text.c_str(), static_cast<int>(text.size()), &size);
+                SelectObject(hdc, old);
+                return size.cx;
+            }
+        };
+
+        // ---------- 文本换行与行布局 ----------
+        bool IsWideChar(wchar_t ch)
+        {
+            const uint32_t code = static_cast<uint32_t>(ch);
+            return (code >= 0x1100 && code <= 0x115F) || (code >= 0x2E80 && code <= 0xA4CF)
+                || (code >= 0xAC00 && code <= 0xD7A3) || (code >= 0xF900 && code <= 0xFAFF)
+                || (code >= 0xFF00 && code <= 0xFF60) || (code >= 0xFFE0 && code <= 0xFFE6);
+        }
+
+        void FinishLineLayout(JobContext& ctx, PrintLineLayout& line)
+        {
+            int maxAscent = 0;
+            int maxHeight = 0;
+            int lineWidth = 0;
+            for (const PrintPiece& piece : line.pieces)
+            {
+                const TEXTMETRICW& tm = ctx.Metrics(piece.font);
+                maxAscent = std::max<int>(maxAscent, tm.tmAscent);
+                maxHeight = std::max<int>(maxHeight, tm.tmHeight + tm.tmExternalLeading);
+                lineWidth = piece.x + piece.width;
+            }
+            line.baseline = maxAscent;
+            line.height = std::max(maxHeight, maxAscent);
+            line.lineWidth = lineWidth;
+        }
+
+        std::vector<PrintLineLayout> WrapRuns(JobContext& ctx, const std::vector<StyledRun>& runs,
+            int maxWidth)
+        {
+            std::vector<PrintLineLayout> out;
+            PrintLineLayout line;
+            int x = 0;
+            const auto flush = [&]()
+            {
+                if (line.pieces.empty())
+                {
+                    return;
+                }
+                FinishLineLayout(ctx, line);
+                out.push_back(std::move(line));
+                line = PrintLineLayout{};
+                x = 0;
+            };
+            const auto appendPiece = [&](const std::wstring& text, HFONT font, COLORREF color,
+                COLORREF background, int width)
+            {
+                if (!line.pieces.empty() && line.pieces.back().font == font
+                    && line.pieces.back().color == color && line.pieces.back().background == background)
+                {
+                    line.pieces.back().text += text;
+                    line.pieces.back().width += width;
+                }
+                else
+                {
+                    PrintPiece piece;
+                    piece.text = text;
+                    piece.font = font;
+                    piece.color = color;
+                    piece.background = background;
+                    piece.x = x;
+                    piece.width = width;
+                    line.pieces.push_back(std::move(piece));
+                }
+                x += width;
+            };
+            for (const StyledRun& run : runs)
+            {
+                const std::wstring& text = run.text;
+                std::size_t i = 0;
+                while (i < text.size())
+                {
+                    std::size_t tokenEnd = i + 1;
+                    if (text[i] == L' ' || text[i] == L'\t')
+                    {
+                        while (tokenEnd < text.size() && (text[tokenEnd] == L' ' || text[tokenEnd] == L'\t'))
+                        {
+                            ++tokenEnd;
+                        }
+                    }
+                    else if (!IsWideChar(text[i]))
+                    {
+                        while (tokenEnd < text.size() && text[tokenEnd] != L' ' && text[tokenEnd] != L'\t'
+                            && !IsWideChar(text[tokenEnd]))
+                        {
+                            ++tokenEnd;
+                        }
+                    }
+                    const std::wstring token = text.substr(i, tokenEnd - i);
+                    const int tokenWidth = ctx.MeasureText(run.font, token);
+                    const bool allSpace = token.find_first_not_of(L" \t") == std::wstring::npos;
+                    if (x > 0 && x + tokenWidth > maxWidth)
+                    {
+                        if (allSpace)
+                        {
+                            i = tokenEnd;
+                            continue;   // 行尾空白直接丢弃
+                        }
+                        flush();
+                    }
+                    if (tokenWidth > maxWidth && token.size() > 1)
+                    {
+                        for (const wchar_t ch : token)
+                        {
+                            const std::wstring single(1, ch);
+                            const int chWidth = ctx.MeasureText(run.font, single);
+                            if (x > 0 && x + chWidth > maxWidth)
+                            {
+                                flush();
+                            }
+                            appendPiece(single, run.font, run.color, run.background, chWidth);
+                        }
+                    }
+                    else
+                    {
+                        appendPiece(token, run.font, run.color, run.background, tokenWidth);
+                    }
+                    i = tokenEnd;
+                }
+            }
+            flush();
+            return out;
+        }
+
+        void FillRectColor(HDC hdc, int left, int top, int right, int bottom, COLORREF color)
+        {
+            RECT rect{ left, top, right, bottom };
+            HBRUSH brush = CreateSolidBrush(color);
+            FillRect(hdc, &rect, brush);
+            DeleteObject(brush);
+        }
+
+        void DrawLineLayout(JobContext& ctx, const PrintLineLayout& line, int contentLeft,
+            int contentWidth, int top, COLORREF lineBackground)
+        {
+            HDC hdc = ctx.hdc;
+            if (lineBackground != CLR_NONE)
+            {
+                FillRectColor(hdc, contentLeft, top, contentLeft + contentWidth, top + line.height,
+                    lineBackground);
+            }
+            for (const PrintPiece& piece : line.pieces)
+            {
+                if (piece.background != CLR_NONE)
+                {
+                    FillRectColor(hdc, contentLeft + piece.x, top, contentLeft + piece.x + piece.width,
+                        top + line.height, piece.background);
+                }
+            }
+            for (const PrintPiece& piece : line.pieces)
+            {
+                const TEXTMETRICW& tm = ctx.Metrics(piece.font);
+                SetTextColor(hdc, piece.color);
+                SetBkMode(hdc, TRANSPARENT);
+                HFONT old = static_cast<HFONT>(SelectObject(hdc, piece.font));
+                TextOutW(hdc, contentLeft + piece.x, top + line.baseline - tm.tmAscent,
+                    piece.text.c_str(), static_cast<int>(piece.text.size()));
+                SelectObject(hdc, old);
+            }
+        }
+
+        // ---------- 预览行 → 打印样式 ----------
+        struct RunStyleSpec
+        {
+            bool mono = false;
+            int pt10 = 105;
+            bool bold = false;
+            bool italic = false;
+            bool underline = false;
+            COLORREF color = 0;
+        };
+
+        RunStyleSpec BaseStyleForLine(PreviewLineStyle style)
+        {
+            RunStyleSpec spec;
+            spec.color = RgbOf(kTextColor);
+            switch (style)
+            {
+            case PreviewLineStyle::HEADING_1:
+                spec.pt10 = 200;
+                spec.bold = true;
+                break;
+            case PreviewLineStyle::HEADING_2:
+                spec.pt10 = 155;
+                spec.bold = true;
+                spec.color = RgbOf(kAccentColor);
+                break;
+            case PreviewLineStyle::HEADING_3:
+                spec.pt10 = 135;
+                spec.bold = true;
+                spec.color = RgbOf(kAccentColor);
+                break;
+            case PreviewLineStyle::HEADING_4:
+                spec.pt10 = 120;
+                spec.bold = true;
+                spec.color = RgbOf(kAccentColor);
+                break;
+            case PreviewLineStyle::HEADING_5:
+            case PreviewLineStyle::HEADING_6:
+                spec.pt10 = 110;
+                spec.bold = true;
+                spec.color = RgbOf(kAccentColor);
+                break;
+            case PreviewLineStyle::QUOTE:
+                spec.italic = true;
+                spec.color = RgbOf(kAccentColor);
+                break;
+            case PreviewLineStyle::CODE:
+                spec.mono = true;
+                spec.pt10 = 95;
+                spec.color = RgbOf(kCodeTextColor);
+                break;
+            case PreviewLineStyle::HORIZONTAL_RULE:
+                spec.color = RgbOf(kSecondaryColor);
+                break;
+            case PreviewLineStyle::MATH_DISPLAY:
+                spec.pt10 = 115;
+                break;
+            case PreviewLineStyle::TABLE:
+                spec.pt10 = 100;
+                break;
+            case PreviewLineStyle::TABLE_HEADER:
+                spec.pt10 = 100;
+                spec.bold = true;
+                spec.color = RgbOf(kAccentColor);
+                break;
+            case PreviewLineStyle::LIST_ITEM:
+            case PreviewLineStyle::PARAGRAPH:
+            default:
+                break;
+            }
+            return spec;
+        }
+
+        std::vector<StyledRun> BuildStyledRuns(const PreviewLine& line, FontPool& fonts)
+        {
+            std::vector<StyledRun> runs;
+            const RunStyleSpec base = BaseStyleForLine(line.style);
+            for (const PreviewRun& run : line.runs)
+            {
+                if (run.text.empty())
+                {
+                    continue;
+                }
+                RunStyleSpec spec = base;
+                COLORREF background = CLR_NONE;
+                if (run.style.strong) spec.bold = true;
+                if (run.style.emphasis) spec.italic = true;
+                if (run.style.code)
+                {
+                    spec.mono = true;
+                    spec.pt10 = std::min(base.pt10, 95);
+                    if (line.style != PreviewLineStyle::CODE)
+                    {
+                        spec.color = RgbOf(kCodeTextColor);
+                    }
+                }
+                if (run.style.link)
+                {
+                    spec.color = RgbOf(kAccentColor);
+                    spec.underline = true;
+                }
+                if (run.style.strikethrough)
+                {
+                    spec.color = RgbOf(kSecondaryColor);
+                }
+                if (run.style.marker)
+                {
+                    spec.color = line.style == PreviewLineStyle::LIST_ITEM
+                        ? RgbOf(kAccentColor)
+                        : RgbOf(kSecondaryColor);
+                }
+                if (run.style.taskCheckbox)
+                {
+                    spec.bold = run.style.taskChecked;
+                    spec.color = run.style.taskChecked ? RgbOf(kAccentColor) : RgbOf(kSecondaryColor);
+                    spec.pt10 = static_cast<int>(base.pt10 * 4 / 3);
+                }
+                if (run.style.codeLabel)
+                {
+                    spec.color = RgbOf(kAccentColor);
+                    spec.pt10 = 85;
+                }
+                if (run.style.codeComment) spec.color = RgbOf(0x64776B);
+                else if (run.style.codeKeyword) spec.color = RgbOf(0x1D4ED8);
+                else if (run.style.codeString) spec.color = RgbOf(0xB45309);
+                else if (run.style.codeNumber) spec.color = RgbOf(0xBE185D);
+                else if (run.style.codeProperty) spec.color = RgbOf(0x3D5A80);
+                if (run.style.highlight)
+                {
+                    background = RgbOf(kHighlightBackground);
+                }
+                if (run.style.textColor != 0)
+                {
+                    const uint32_t backdrop = run.style.highlight
+                        ? kHighlightBackground : 0xFFFFFFu;
+                    spec.color = RgbOf(EnsureReadableContrast(run.style.textColor, backdrop));
+                }
+                if (run.style.math)
+                {
+                    spec.color = RgbOf(kTextColor);
+                }
+                StyledRun styled;
+                styled.text = run.text;
+                styled.font = fonts.Get(spec.mono, spec.pt10, spec.bold, spec.italic, spec.underline);
+                styled.color = spec.color;
+                styled.background = background;
+                runs.push_back(std::move(styled));
+            }
+            return runs;
+        }
+
+        // ---------- 图片解析 ----------
+        std::string DecodePercent(const std::string& input)
+        {
+            const auto hex = [](char ch) -> int
+            {
+                if (ch >= '0' && ch <= '9') return ch - '0';
+                if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+                if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+                return -1;
+            };
+            std::string output;
+            output.reserve(input.size());
+            for (std::size_t i = 0; i < input.size(); ++i)
+            {
+                if (input[i] == '%' && i + 2 < input.size())
+                {
+                    const int high = hex(input[i + 1]);
+                    const int low = hex(input[i + 2]);
+                    if (high >= 0 && low >= 0)
+                    {
+                        output.push_back(static_cast<char>((high << 4) | low));
+                        i += 2;
+                        continue;
+                    }
+                }
+                output.push_back(input[i]);
+            }
+            return output;
+        }
+
+        std::wstring ResolveImagePath(const std::string& source, const std::wstring& baseDir)
+        {
+            if (source.empty())
+            {
+                return {};
+            }
+            std::string pathUtf8 = source;
+            if (pathUtf8.rfind("file://", 0) == 0)
+            {
+                pathUtf8 = pathUtf8.substr(7);
+                if (pathUtf8.size() >= 3 && pathUtf8[0] == '/' && pathUtf8[2] == ':')
+                {
+                    pathUtf8.erase(0, 1);
+                }
+            }
+            pathUtf8 = DecodePercent(pathUtf8);
+            std::filesystem::path path(text::utf8ToWide(pathUtf8));
+            if (path.is_relative() && !baseDir.empty())
+            {
+                path = std::filesystem::path(baseDir) / path;
+            }
+            return path.wstring();
+        }
+
+        // ---------- 表格排版 ----------
+        PrintItem BuildTableItem(JobContext& ctx, const PreviewTableGrid& grid, int contentWidth)
+        {
+            PrintItem item;
+            item.kind = PrintItem::Kind::TABLE;
+            PrintTableLayout& table = item.table;
+            table.rows = grid.rowCount;
+            table.cols = grid.columnCount;
+            table.headerRows = grid.headerRows;
+            if (table.rows <= 0 || table.cols <= 0
+                || grid.cells.size() < static_cast<std::size_t>(table.rows * table.cols))
+            {
+                return item;
+            }
+            const int padX = std::max(4, ctx.dpi * 7 / 96);
+            const int padY = std::max(3, ctx.dpi * 5 / 96);
+            const int minRowHeight = std::max(12, ctx.dpi * 20 / 96);
+            const float dpiScale = static_cast<float>(ctx.dpi) / 96.0f;
+
+            // 1) 收集每个单元格的样式 run，并计算列宽（按未换行内容宽度）
+            struct CellRuns
+            {
+                std::vector<StyledRun> runs;
+                float alignment = 0.0f;
+                bool covered = false;
+                bool header = false;
+                int hspan = 1;
+                int vspan = 1;
+            };
+            std::vector<CellRuns> cells(static_cast<std::size_t>(table.rows * table.cols));
+            std::vector<int> intrinsic(static_cast<std::size_t>(table.cols), std::max(24, ctx.dpi * 28 / 96));
+            for (int r = 0; r < table.rows; ++r)
+            {
+                for (int c = 0; c < table.cols; ++c)
+                {
+                    const PreviewTableCell& source = grid.cells[static_cast<std::size_t>(r * table.cols + c)];
+                    CellRuns& cell = cells[static_cast<std::size_t>(r * table.cols + c)];
+                    cell.covered = source.covered;
+                    cell.header = r < table.headerRows;
+                    cell.hspan = std::max(1, source.hspan);
+                    cell.vspan = std::max(1, source.vspan);
+                    switch (source.alignment)
+                    {
+                    case PreviewTableAlignment::CENTER:
+                        cell.alignment = 0.5f;
+                        break;
+                    case PreviewTableAlignment::RIGHT:
+                        cell.alignment = 1.0f;
+                        break;
+                    case PreviewTableAlignment::LEFT:
+                        cell.alignment = 0.0f;
+                        break;
+                    default:
+                        cell.alignment = cell.header ? 0.5f : 0.0f;
+                        break;
+                    }
+                    if (cell.covered)
+                    {
+                        continue;
+                    }
+                    PreviewLine fakeLine;
+                    fakeLine.style = cell.header ? PreviewLineStyle::TABLE_HEADER : PreviewLineStyle::TABLE;
+                    fakeLine.runs = source.runs;
+                    cell.runs = BuildStyledRuns(fakeLine, *ctx.fonts);
+                    if (cell.hspan == 1)
+                    {
+                        int textWidth = 0;
+                        for (const StyledRun& run : cell.runs)
+                        {
+                            textWidth += ctx.MeasureText(run.font, run.text);
+                        }
+                        intrinsic[static_cast<std::size_t>(c)] = std::max(
+                            intrinsic[static_cast<std::size_t>(c)], textWidth + 2 * padX);
+                    }
+                }
+            }
+
+            // 2) 列宽铺满内容宽度（等比缩放）
+            double total = 0.0;
+            for (const int width : intrinsic)
+            {
+                total += width;
+            }
+            table.colWidths.resize(static_cast<std::size_t>(table.cols), 0);
+            if (total > 0.0)
+            {
+                int used = 0;
+                for (int c = 0; c < table.cols; ++c)
+                {
+                    int width = c == table.cols - 1
+                        ? contentWidth - used
+                        : static_cast<int>(std::lround(intrinsic[static_cast<std::size_t>(c)] * contentWidth / total));
+                    width = std::max(24, width);
+                    if (c == table.cols - 1 && used + width > contentWidth)
+                    {
+                        width = std::max(24, contentWidth - used);
+                    }
+                    table.colWidths[static_cast<std::size_t>(c)] = width;
+                    used += width;
+                }
+                if (used != contentWidth && table.cols > 0)
+                {
+                    table.colWidths.back() += contentWidth - used;
+                    if (table.colWidths.back() < 24)
+                    {
+                        table.colWidths.back() = 24;
+                    }
+                }
+            }
+            table.width = contentWidth;
+
+            // 3) 单元格换行 + 行高
+            std::vector<int> rowHeights(static_cast<std::size_t>(table.rows), minRowHeight);
+            table.cells.resize(cells.size());
+            for (int r = 0; r < table.rows; ++r)
+            {
+                for (int c = 0; c < table.cols; ++c)
+                {
+                    CellRuns& source = cells[static_cast<std::size_t>(r * table.cols + c)];
+                    PrintTableLayout::Cell& target = table.cells[static_cast<std::size_t>(r * table.cols + c)];
+                    target.covered = source.covered;
+                    target.header = source.header;
+                    target.alignment = source.alignment;
+                    target.hspan = source.hspan;
+                    target.vspan = source.vspan;
+                    if (source.covered)
+                    {
+                        continue;
+                    }
+                    int spanWidth = 0;
+                    for (int k = 0; k < source.hspan && c + k < table.cols; ++k)
+                    {
+                        spanWidth += table.colWidths[static_cast<std::size_t>(c + k)];
+                    }
+                    target.lines = WrapRuns(ctx, source.runs, std::max(1, spanWidth - 2 * padX));
+                    int needed = 2 * padY;
+                    for (const PrintLineLayout& line : target.lines)
+                    {
+                        needed += line.height;
+                    }
+                    needed = std::max(needed, minRowHeight);
+                    if (source.vspan == 1)
+                    {
+                        rowHeights[static_cast<std::size_t>(r)] = std::max(rowHeights[static_cast<std::size_t>(r)], needed);
+                    }
+                    else
+                    {
+                        const int lastRow = std::min(table.rows - 1, r + source.vspan - 1);
+                        int current = 0;
+                        for (int rr = r; rr <= lastRow; ++rr)
+                        {
+                            current += rowHeights[static_cast<std::size_t>(rr)];
+                        }
+                        if (current < needed)
+                        {
+                            rowHeights[static_cast<std::size_t>(lastRow)] += needed - current;
+                        }
+                    }
+                }
+            }
+            table.rowHeights = rowHeights;
+            table.padX = padX;
+            table.padY = padY;
+            table.height = 0;
+            for (const int height : rowHeights)
+            {
+                table.height += height;
+            }
+            item.height = table.height;
+            (void)dpiScale;
+            return item;
+        }
+
+        void DrawTable(JobContext& ctx, const PrintTableLayout& table, int contentLeft, int top)
+        {
+            HDC hdc = ctx.hdc;
+            int y = top;
+            for (int r = 0; r < table.rows; ++r)
+            {
+                const int rowHeight = table.rowHeights[static_cast<std::size_t>(r)];
+                int x = contentLeft;
+                for (int c = 0; c < table.cols; ++c)
+                {
+                    const int colWidth = table.colWidths[static_cast<std::size_t>(c)];
+                    const PrintTableLayout::Cell& cell = table.cells[static_cast<std::size_t>(r * table.cols + c)];
+                    if (!cell.covered)
+                    {
+                        int cellWidth = 0;
+                        for (int k = 0; k < cell.hspan && c + k < table.cols; ++k)
+                        {
+                            cellWidth += table.colWidths[static_cast<std::size_t>(c + k)];
+                        }
+                        int cellHeight = 0;
+                        for (int k = 0; k < cell.vspan && r + k < table.rows; ++k)
+                        {
+                            cellHeight += table.rowHeights[static_cast<std::size_t>(r + k)];
+                        }
+                        COLORREF background = RGB(255, 255, 255);
+                        if (cell.header)
+                        {
+                            background = RgbOf(kTableHeaderBackground);
+                        }
+                        else if (((r - table.headerRows) % 2) == 1)
+                        {
+                            background = RgbOf(kTableZebraBackground);
+                        }
+                        FillRectColor(hdc, x, y, x + cellWidth, y + cellHeight, background);
+                        int lineTop = y + table.padY;
+                        for (const PrintLineLayout& line : cell.lines)
+                        {
+                            const int innerWidth = std::max(0, cellWidth - 2 * table.padX);
+                            const int offset = static_cast<int>(std::lround(
+                                std::max(0, innerWidth - line.lineWidth) * cell.alignment));
+                            DrawLineLayout(ctx, line, x + table.padX + offset, cellWidth, lineTop, CLR_NONE);
+                            lineTop += line.height;
+                        }
+                    }
+                    x += colWidth;
+                }
+                y += rowHeight;
+            }
+            // 网格线
+            HPEN pen = CreatePen(PS_SOLID, 1, RgbOf(kBorderColor));
+            HPEN oldPen = static_cast<HPEN>(SelectObject(hdc, pen));
+            int lineY = top;
+            for (int r = 0; r <= table.rows; ++r)
+            {
+                MoveToEx(hdc, contentLeft, lineY, nullptr);
+                LineTo(hdc, contentLeft + table.width, lineY);
+                if (r < table.rows)
+                {
+                    lineY += table.rowHeights[static_cast<std::size_t>(r)];
+                }
+            }
+            int lineX = contentLeft;
+            for (int c = 0; c <= table.cols; ++c)
+            {
+                MoveToEx(hdc, lineX, top, nullptr);
+                LineTo(hdc, lineX, top + table.height);
+                if (c < table.cols)
+                {
+                    lineX += table.colWidths[static_cast<std::size_t>(c)];
+                }
+            }
+            SelectObject(hdc, oldPen);
+            DeleteObject(pen);
+        }
+
+        // ---------- 文档 → 打印条目 ----------
+        std::vector<PrintItem> BuildPrintItems(JobContext& ctx, const std::wstring& baseDir,
+            const PreviewDocument& model, int contentWidth, int contentHeight)
+        {
+            std::vector<PrintItem> items;
+            const int bodyHeight = ctx.Metrics(ctx.fonts->Get(false, 105, false, false)).tmHeight;
+            std::vector<int> tableAtLine(model.lines.size(), -1);
+            std::vector<bool> tableCovered(model.lines.size(), false);
+            for (std::size_t t = 0; t < model.tables.size(); ++t)
+            {
+                const PreviewTableGrid& grid = model.tables[t];
+                if (grid.firstLine < 0 || grid.firstLine >= static_cast<int>(model.lines.size())
+                    || grid.rowCount <= 0)
+                {
+                    continue;
+                }
+                tableAtLine[static_cast<std::size_t>(grid.firstLine)] = static_cast<int>(t);
+                for (int r = 1; r < grid.rowCount; ++r)
+                {
+                    const int line = grid.firstLine + r;
+                    if (line < static_cast<int>(model.lines.size()))
+                    {
+                        tableCovered[static_cast<std::size_t>(line)] = true;
+                    }
+                }
+            }
+            const auto findImage = [&model](int line) -> const PreviewImageBlock*
+            {
+                for (const PreviewImageBlock& block : model.images)
+                {
+                    if (block.line == line) return &block;
+                }
+                return nullptr;
+            };
+            const auto findMermaid = [&model](int line) -> const PreviewMermaidBlock*
+            {
+                for (const PreviewMermaidBlock& block : model.mermaid)
+                {
+                    if (block.line == line) return &block;
+                }
+                return nullptr;
+            };
+            const auto makeCodeLine = [&](const std::wstring& text) -> PrintItem
+            {
+                PrintItem item;
+                item.kind = PrintItem::Kind::LINES;
+                item.fullWidthBackground = true;
+                item.background = RgbOf(kCodeBackground);
+                StyledRun run;
+                run.text = text;
+                run.font = ctx.fonts->Get(true, 95, false, false);
+                run.color = RgbOf(kCodeTextColor);
+                std::vector<StyledRun> runs{ run };
+                item.lines = WrapRuns(ctx, runs, contentWidth);
+                if (item.lines.empty())
+                {
+                    PrintLineLayout blank;
+                    blank.height = ctx.Metrics(run.font).tmHeight + ctx.Metrics(run.font).tmExternalLeading;
+                    item.lines.push_back(blank);
+                }
+                for (const PrintLineLayout& line : item.lines)
+                {
+                    item.height += line.height;
+                }
+                return item;
+            };
+
+            for (std::size_t li = 0; li < model.lines.size(); ++li)
+            {
+                const int lineIndex = static_cast<int>(li);
+                if (tableCovered[li])
+                {
+                    continue;
+                }
+                if (tableAtLine[li] >= 0)
+                {
+                    PrintItem item = BuildTableItem(ctx, model.tables[static_cast<std::size_t>(tableAtLine[li])], contentWidth);
+                    if (item.height > 0)
+                    {
+                        items.push_back(std::move(item));
+                    }
+                    continue;
+                }
+                const PreviewLine& line = model.lines[li];
+                switch (line.style)
+                {
+                case PreviewLineStyle::BLANK:
+                {
+                    PrintItem item;
+                    item.kind = PrintItem::Kind::SPACE;
+                    item.height = std::max(8, bodyHeight / 2);
+                    items.push_back(std::move(item));
+                    break;
+                }
+                case PreviewLineStyle::HORIZONTAL_RULE:
+                {
+                    PrintItem item;
+                    item.kind = PrintItem::Kind::RULE;
+                    item.height = std::max(12, ctx.dpi * 14 / 96);
+                    items.push_back(std::move(item));
+                    break;
+                }
+                case PreviewLineStyle::IMAGE:
+                {
+                    const PreviewImageBlock* block = findImage(lineIndex);
+                    std::wstring alt = block != nullptr ? block->alt : std::wstring(L"图片");
+                    if (alt.empty() && block != nullptr)
+                    {
+                        alt = text::utf8ToWide(block->source);
+                    }
+                    std::unique_ptr<Gdiplus::Bitmap> bitmap;
+                    if (block != nullptr && block->source.rfind("http://", 0) != 0
+                        && block->source.rfind("https://", 0) != 0
+                        && block->source.rfind("data:", 0) != 0)
+                    {
+                        const std::wstring path = ResolveImagePath(block->source, baseDir);
+                        if (!path.empty() && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES)
+                        {
+                            bitmap.reset(Gdiplus::Bitmap::FromFile(path.c_str(), FALSE));
+                            if (bitmap && (bitmap->GetLastStatus() != Gdiplus::Ok
+                                || bitmap->GetWidth() == 0 || bitmap->GetHeight() == 0))
+                            {
+                                bitmap.reset();
+                            }
+                        }
+                    }
+                    if (bitmap)
+                    {
+                        const float naturalWidth = static_cast<float>(bitmap->GetWidth());
+                        const float naturalHeight = static_cast<float>(bitmap->GetHeight());
+                        float scale = std::min(1.0f, std::min(contentWidth / naturalWidth,
+                            contentHeight * 0.55f / naturalHeight));
+                        if (scale > 3.0f) scale = 1.0f;
+                        PrintItem item;
+                        item.kind = PrintItem::Kind::IMAGE;
+                        item.bitmap = std::move(bitmap);
+                        item.imageWidth = std::max(1, static_cast<int>(naturalWidth * scale));
+                        item.imageHeight = std::max(1, static_cast<int>(naturalHeight * scale));
+                        item.height = item.imageHeight;
+                        items.push_back(std::move(item));
+                    }
+                    else
+                    {
+                        PreviewLine fallback;
+                        fallback.style = PreviewLineStyle::PARAGRAPH;
+                        PreviewRun run;
+                        run.text = L"[图片无法显示：" + alt + L"]";
+                        run.style.code = true;
+                        fallback.runs.push_back(std::move(run));
+                        std::vector<StyledRun> runs = BuildStyledRuns(fallback, *ctx.fonts);
+                        PrintItem item;
+                        item.kind = PrintItem::Kind::LINES;
+                        item.lines = WrapRuns(ctx, runs, contentWidth);
+                        for (const PrintLineLayout& ln : item.lines) item.height += ln.height;
+                        items.push_back(std::move(item));
+                    }
+                    break;
+                }
+                case PreviewLineStyle::MERMAID:
+                {
+                    const PreviewMermaidBlock* block = findMermaid(lineIndex);
+                    if (block != nullptr)
+                    {
+                        const std::wstring source = text::utf8ToWide(block->source);
+                        std::size_t start = 0;
+                        while (start <= source.size())
+                        {
+                            const std::size_t nl = source.find(L'\n', start);
+                            const std::wstring segment = nl == std::wstring::npos
+                                ? source.substr(start) : source.substr(start, nl - start);
+                            items.push_back(makeCodeLine(segment));
+                            if (nl == std::wstring::npos) break;
+                            start = nl + 1;
+                        }
+                    }
+                    else
+                    {
+                        items.push_back(makeCodeLine(L"[Mermaid 图表]"));
+                    }
+                    break;
+                }
+                case PreviewLineStyle::CODE:
+                {
+                    PrintItem item;
+                    item.kind = PrintItem::Kind::LINES;
+                    item.fullWidthBackground = true;
+                    item.background = RgbOf(kCodeBackground);
+                    std::vector<StyledRun> runs = BuildStyledRuns(line, *ctx.fonts);
+                    item.lines = WrapRuns(ctx, runs, contentWidth);
+                    if (item.lines.empty())
+                    {
+                        PrintLineLayout blank;
+                        const HFONT font = ctx.fonts->Get(true, 95, false, false);
+                        blank.height = ctx.Metrics(font).tmHeight + ctx.Metrics(font).tmExternalLeading;
+                        item.lines.push_back(blank);
+                    }
+                    for (const PrintLineLayout& ln : item.lines)
+                    {
+                        item.height += ln.height;
+                    }
+                    items.push_back(std::move(item));
+                    break;
+                }
+                default:
+                {
+                    std::vector<StyledRun> runs = BuildStyledRuns(line, *ctx.fonts);
+                    PrintItem item;
+                    item.kind = PrintItem::Kind::LINES;
+                    item.lines = WrapRuns(ctx, runs, contentWidth);
+                    for (const PrintLineLayout& ln : item.lines)
+                    {
+                        item.height += ln.height;
+                    }
+                    if (item.height > 0)
+                    {
+                        items.push_back(std::move(item));
+                    }
+                    break;
+                }
+                }
+            }
+            return items;
+        }
+
+        void DrawItem(JobContext& ctx, const PrintItem& item, int contentLeft, int contentWidth, int top)
+        {
+            switch (item.kind)
+            {
+            case PrintItem::Kind::SPACE:
+                break;
+            case PrintItem::Kind::RULE:
+            {
+                const int y = top + item.height / 2;
+                HPEN pen = CreatePen(PS_SOLID, std::max(1, ctx.dpi / 96), RgbOf(kBorderColor));
+                HPEN old = static_cast<HPEN>(SelectObject(ctx.hdc, pen));
+                MoveToEx(ctx.hdc, contentLeft, y, nullptr);
+                LineTo(ctx.hdc, contentLeft + contentWidth, y);
+                SelectObject(ctx.hdc, old);
+                DeleteObject(pen);
+                break;
+            }
+            case PrintItem::Kind::LINES:
+            {
+                int y = top;
+                for (const PrintLineLayout& line : item.lines)
+                {
+                    DrawLineLayout(ctx, line, contentLeft, contentWidth, y,
+                        item.fullWidthBackground ? item.background : CLR_NONE);
+                    y += line.height;
+                }
+                break;
+            }
+            case PrintItem::Kind::IMAGE:
+                if (item.bitmap)
+                {
+                    Gdiplus::Graphics graphics(ctx.hdc);
+                    graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+                    graphics.DrawImage(item.bitmap.get(),
+                        Gdiplus::Rect(contentLeft, top, item.imageWidth, item.imageHeight));
+                }
+                break;
+            case PrintItem::Kind::TABLE:
+                DrawTable(ctx, item.table, contentLeft, top);
+                break;
+            }
+        }
+
+        void DrawHeaderFooter(JobContext& ctx, const PrintPageSettings& settings,
+            const std::wstring& title, int pageIndex, int totalPages, int pageWidth, int pageHeight,
+            int marginL, int marginR, int marginT, int marginB)
+        {
+            HDC hdc = ctx.hdc;
+            SetBkMode(hdc, TRANSPARENT);
+            const HFONT smallFont = ctx.fonts->Get(false, 85, false, false);
+            const TEXTMETRICW& tm = ctx.Metrics(smallFont);
+            const int textHeight = tm.tmHeight + tm.tmExternalLeading;
+            const int contentLeft = marginL;
+            const int contentWidth = pageWidth - marginL - marginR;
+            HFONT oldFont = static_cast<HFONT>(SelectObject(hdc, smallFont));
+
+            if (settings.headerEnabled)
+            {
+                std::wstring header = settings.headerText.empty() ? title : settings.headerText;
+                if (!header.empty())
+                {
+                    const int headerTop = marginT > textHeight
+                        ? (marginT - textHeight) / 2 : 0;
+                    SetTextColor(hdc, RgbOf(kSecondaryColor));
+                    TextOutW(hdc, contentLeft, headerTop, header.c_str(),
+                        static_cast<int>(header.size()));
+                }
+            }
+            if (settings.pageNumbersEnabled || !settings.footerText.empty())
+            {
+                const int footerTop = pageHeight - marginB + (marginB > textHeight
+                    ? (marginB - textHeight) / 2 : 0);
+                SetTextColor(hdc, RgbOf(kSecondaryColor));
+                if (!settings.footerText.empty())
+                {
+                    TextOutW(hdc, contentLeft, footerTop, settings.footerText.c_str(),
+                        static_cast<int>(settings.footerText.size()));
+                }
+                if (settings.pageNumbersEnabled)
+                {
+                    const std::wstring label = FormatPageNumberLabel(pageIndex + 1, totalPages);
+                    const int labelWidth = ctx.MeasureText(smallFont, label);
+                    TextOutW(hdc, contentLeft + contentWidth - labelWidth, footerTop, label.c_str(),
+                        static_cast<int>(label.size()));
+                }
+            }
+            SelectObject(hdc, oldFont);
+        }
+
+        /** @brief 覆盖渲染目标几何（内存 DC 无法从设备查询纸张与 DPI）。 */
+        struct RenderTargetInfo
+        {
+            int dpi = 96;
+            int pageWidth = 0;
+            int pageHeight = 0;
+            bool spoolPages = true;   // true：调用 StartPage/EndPage（打印机 DC）；false：直接绘制（内存 DC）
+            int onlyPage = -1;        // >=0 时只绘制该页（按需单页渲染）
+        };
+
+        /** @brief 渲染整个打印作业到设备上下文；成功返回页数，失败返回 -1。 */
+        int RenderPrintJob(HDC hdc, const PrintJobOptions& options, std::wstring& error,
+            const RenderTargetInfo* target = nullptr)
+        {
+            const int dpi = target != nullptr ? target->dpi : GetDeviceCaps(hdc, LOGPIXELSY);
+            if (dpi <= 0)
+            {
+                error = L"无法读取打印设备 DPI。";
+                return -1;
+            }
+            int pageWidth = target != nullptr ? target->pageWidth : GetDeviceCaps(hdc, HORZRES);
+            int pageHeight = target != nullptr ? target->pageHeight : GetDeviceCaps(hdc, VERTRES);
+            if (pageWidth <= 0 || pageHeight <= 0)
+            {
+                const PaperDimensionsMm paper = GetPaperDimensionsMm(options.settings.paper);
+                pageWidth = MmToPx(paper.width, dpi);
+                pageHeight = MmToPx(paper.height, dpi);
+            }
+            const PrintPageSettings& settings = options.settings;
+            const int marginL = MmToPx(settings.marginLeftMm, dpi);
+            const int marginR = MmToPx(settings.marginRightMm, dpi);
+            const int marginT = MmToPx(settings.marginTopMm, dpi);
+            const int marginB = MmToPx(settings.marginBottomMm, dpi);
+            const int contentWidth = pageWidth - marginL - marginR;
+            const int contentHeight = pageHeight - marginT - marginB;
+            if (contentWidth <= 40 || contentHeight <= 40)
+            {
+                error = L"页面边距过大，内容区不足。";
+                return -1;
+            }
+
+            const std::wstring uiFamily = L"Microsoft YaHei UI";
+            const std::wstring codeFamily = options.codeFontFamily.empty()
+                ? std::wstring(L"Consolas") : options.codeFontFamily;
+            FontPool fonts(dpi, uiFamily, codeFamily);
+            JobContext ctx;
+            ctx.hdc = hdc;
+            ctx.dpi = dpi;
+            ctx.fonts = &fonts;
+            HGDIOBJ oldFont = SelectObject(hdc, GetStockObject(DEFAULT_GUI_FONT));
+
+            // 构建文档模型
+            PreviewDocument model;
+            if (options.markdown)
+            {
+                model = buildMarkdownPreview(options.text, MarkdownRenderOptions{});
+            }
+            else
+            {
+                const std::wstring wide = text::utf8ToWide(options.text);
+                std::size_t start = 0;
+                while (start <= wide.size())
+                {
+                    const std::size_t nl = wide.find(L'\n', start);
+                    std::wstring segment = nl == std::wstring::npos
+                        ? wide.substr(start) : wide.substr(start, nl - start);
+                    if (!segment.empty() && segment.back() == L'\r')
+                    {
+                        segment.pop_back();
+                    }
+                    PreviewLine line;
+                    line.style = PreviewLineStyle::CODE;
+                    PreviewRun run;
+                    run.text = std::move(segment);
+                    run.style.code = true;
+                    line.runs.push_back(std::move(run));
+                    model.lines.push_back(std::move(line));
+                    if (nl == std::wstring::npos) break;
+                    start = nl + 1;
+                }
+                if (model.lines.empty())
+                {
+                    model.lines.push_back(PreviewLine{});
+                }
+            }
+
+            std::vector<PrintItem> items = BuildPrintItems(ctx, options.baseDir, model,
+                contentWidth, contentHeight);
+            std::vector<double> heights;
+            heights.reserve(items.size());
+            for (const PrintItem& item : items)
+            {
+                heights.push_back(static_cast<double>(item.height));
+            }
+            const std::vector<PrintPageRange> pages =
+                PaginatePrintItems(heights, static_cast<double>(contentHeight));
+            const int totalPages = static_cast<int>(pages.size());
+            const std::wstring jobTitle = options.title.empty()
+                ? std::wstring(L"EasyPad 文档") : options.title;
+
+            const bool spool = target == nullptr || target->spoolPages;
+            const int onlyPage = target != nullptr ? target->onlyPage : -1;
+            for (int pageIndex = 0; pageIndex < totalPages; ++pageIndex)
+            {
+                if (onlyPage >= 0 && pageIndex != onlyPage)
+                {
+                    continue;
+                }
+                if (spool && StartPage(hdc) <= 0)
+                {
+                    error = L"开始打印页面失败。";
+                    SelectObject(hdc, oldFont);
+                    return -1;
+                }
+                const PrintPageRange& range = pages[static_cast<std::size_t>(pageIndex)];
+                DrawHeaderFooter(ctx, settings, jobTitle, pageIndex, totalPages, pageWidth,
+                    pageHeight, marginL, marginR, marginT, marginB);
+                const int saved = SaveDC(hdc);
+                IntersectClipRect(hdc, marginL, marginT, marginL + contentWidth, marginT + contentHeight);
+                int y = marginT;
+                const std::size_t begin = range.firstItem;
+                const std::size_t end = pageIndex + 1 < totalPages
+                    ? pages[static_cast<std::size_t>(pageIndex) + 1].firstItem
+                    : items.size();
+                for (std::size_t i = begin; i < end; ++i)
+                {
+                    DrawItem(ctx, items[i], marginL, contentWidth, y);
+                    y += items[i].height;
+                }
+                RestoreDC(hdc, saved);
+                if (spool && EndPage(hdc) <= 0)
+                {
+                    error = L"结束打印页面失败。";
+                    SelectObject(hdc, oldFont);
+                    return -1;
+                }
+            }
+            SelectObject(hdc, oldFont);
+            return totalPages;
+        }
+
+        // ---------- 内置光栅 PDF 回退（系统未安装 Microsoft Print to PDF 时使用） ----------
+
+        /** @brief 将 HBITMAP（24bpp DIB）编码为 JPEG 字节。 */
+        bool EncodeJpegFromBitmap(HBITMAP bitmap, std::vector<unsigned char>& out)
+        {
+            out.clear();
+            IStream* stream = nullptr;
+            if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) || stream == nullptr)
+            {
+                return false;
+            }
+            bool ok = false;
+            {
+                Gdiplus::Bitmap image(bitmap, nullptr);
+                CLSID clsid{};
+                UINT count = 0;
+                UINT size = 0;
+                Gdiplus::GetImageEncodersSize(&count, &size);
+                std::vector<unsigned char> infoBuffer(size);
+                auto* info = reinterpret_cast<Gdiplus::ImageCodecInfo*>(infoBuffer.data());
+                Gdiplus::GetImageEncoders(count, size, info);
+                for (UINT i = 0; i < count; ++i)
+                {
+                    if (wcscmp(info[i].MimeType, L"image/jpeg") == 0)
+                    {
+                        clsid = info[i].Clsid;
+                        break;
+                    }
+                }
+                ULONG quality = 88;
+                Gdiplus::EncoderParameters params{};
+                params.Count = 1;
+                params.Parameter[0].Guid = Gdiplus::EncoderQuality;
+                params.Parameter[0].Type = Gdiplus::EncoderParameterValueTypeLong;
+                params.Parameter[0].NumberOfValues = 1;
+                params.Parameter[0].Value = &quality;
+                if (image.GetLastStatus() == Gdiplus::Ok
+                    && image.Save(stream, &clsid, &params) == Gdiplus::Ok)
+                {
+                    STATSTG stat{};
+                    if (SUCCEEDED(stream->Stat(&stat, STATFLAG_NONAME)))
+                    {
+                        const ULONG length = static_cast<ULONG>(stat.cbSize.QuadPart);
+                        out.resize(length);
+                        LARGE_INTEGER zero{};
+                        stream->Seek(zero, STREAM_SEEK_SET, nullptr);
+                        ULONG read = 0;
+                        if (length > 0)
+                        {
+                            stream->Read(out.data(), length, &read);
+                        }
+                        ok = length > 0 && read == length;
+                    }
+                }
+            }
+            stream->Release();
+            return ok;
+        }
+
+        /** @brief 不依赖打印驱动的 PDF 导出：每页按 200 DPI 离屏渲染为 JPEG 后嵌入标准 PDF。 */
+        bool ExportPdfViaRaster(const PrintJobOptions& options, const std::wstring& outputPath,
+            std::wstring& error)
+        {
+            constexpr int kDpi = 200;
+            const PaperDimensionsMm paper = GetPaperDimensionsMm(options.settings.paper);
+            const int pageWidth = MmToPx(paper.width, kDpi);
+            const int pageHeight = MmToPx(paper.height, kDpi);
+            if (pageWidth <= 0 || pageHeight <= 0)
+            {
+                error = L"纸张尺寸无效。";
+                return false;
+            }
+            GdiplusSession gdiplus;
+            HDC memDc = CreateCompatibleDC(nullptr);
+            if (memDc == nullptr)
+            {
+                error = L"无法创建离屏绘图上下文。";
+                return false;
+            }
+            BITMAPINFO bitmapInfo{};
+            bitmapInfo.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bitmapInfo.bmiHeader.biWidth = pageWidth;
+            bitmapInfo.bmiHeader.biHeight = -pageHeight;   // 顶向下
+            bitmapInfo.bmiHeader.biPlanes = 1;
+            bitmapInfo.bmiHeader.biBitCount = 24;
+            bitmapInfo.bmiHeader.biCompression = BI_RGB;
+            void* pixels = nullptr;
+            HBITMAP dib = CreateDIBSection(memDc, &bitmapInfo, DIB_RGB_COLORS, &pixels, nullptr, 0);
+            if (dib == nullptr || pixels == nullptr)
+            {
+                DeleteDC(memDc);
+                error = L"无法创建离屏位图。";
+                return false;
+            }
+            const int stride = ((pageWidth * 3 + 3) & ~3);
+            HGDIOBJ oldBitmap = SelectObject(memDc, dib);
+
+            RenderTargetInfo info;
+            info.dpi = kDpi;
+            info.pageWidth = pageWidth;
+            info.pageHeight = pageHeight;
+            info.spoolPages = false;
+            info.onlyPage = 0;
+            std::wstring renderError;
+            int totalPages = RenderPrintJob(memDc, options, renderError, &info);
+            std::vector<std::vector<unsigned char>> pageJpegs;
+            if (totalPages > 0)
+            {
+                for (int page = 0; page < totalPages; ++page)
+                {
+                    std::memset(pixels, 0xFF, static_cast<std::size_t>(stride) * pageHeight);
+                    info.onlyPage = page;
+                    const int result = RenderPrintJob(memDc, options, renderError, &info);
+                    if (result <= 0)
+                    {
+                        totalPages = -1;
+                        break;
+                    }
+                    totalPages = result;
+                    std::vector<unsigned char> jpeg;
+                    if (!EncodeJpegFromBitmap(dib, jpeg))
+                    {
+                        SelectObject(memDc, oldBitmap);
+                        DeleteObject(dib);
+                        DeleteDC(memDc);
+                        error = L"PDF 页面图像编码失败。";
+                        return false;
+                    }
+                    pageJpegs.push_back(std::move(jpeg));
+                }
+            }
+            SelectObject(memDc, oldBitmap);
+            DeleteObject(dib);
+            DeleteDC(memDc);
+            if (totalPages <= 0)
+            {
+                error = renderError.empty() ? std::wstring(L"PDF 排版渲染失败。") : renderError;
+                return false;
+            }
+
+            const int widthPt = static_cast<int>(std::lround(paper.width / 25.4 * 72.0));
+            const int heightPt = static_cast<int>(std::lround(paper.height / 25.4 * 72.0));
+            const int pageCount = static_cast<int>(pageJpegs.size());
+            const int objectCount = 2 + pageCount * 3;
+            std::string pdf;
+            pdf.reserve(static_cast<std::size_t>(pageCount) * 256 * 1024);
+            pdf += "%PDF-1.4\n%\xE2\xE3\xCF\xD3\n";
+            std::vector<long long> offsets(static_cast<std::size_t>(objectCount) + 1, 0);
+            const auto beginObject = [&pdf, &offsets](int id)
+            {
+                offsets[static_cast<std::size_t>(id)] = static_cast<long long>(pdf.size());
+                pdf += std::to_string(id) + " 0 obj\n";
+            };
+            beginObject(1);
+            pdf += "<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
+            beginObject(2);
+            std::string kids;
+            for (int i = 0; i < pageCount; ++i)
+            {
+                kids += std::to_string(3 + i * 3) + " 0 R";
+                if (i + 1 < pageCount)
+                {
+                    kids += " ";
+                }
+            }
+            pdf += "<< /Type /Pages /Kids [" + kids + "] /Count " + std::to_string(pageCount)
+                + " >>\nendobj\n";
+            for (int i = 0; i < pageCount; ++i)
+            {
+                const int pageObj = 3 + i * 3;
+                const int imageObj = pageObj + 1;
+                const int contentObj = pageObj + 2;
+                beginObject(pageObj);
+                pdf += "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + std::to_string(widthPt)
+                    + " " + std::to_string(heightPt) + "] /Resources << /XObject << /Im0 "
+                    + std::to_string(imageObj) + " 0 R >> >> /Contents "
+                    + std::to_string(contentObj) + " 0 R >>\nendobj\n";
+                beginObject(imageObj);
+                const std::vector<unsigned char>& jpeg = pageJpegs[static_cast<std::size_t>(i)];
+                pdf += "<< /Type /XObject /Subtype /Image /Width " + std::to_string(pageWidth)
+                    + " /Height " + std::to_string(pageHeight)
+                    + " /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length "
+                    + std::to_string(jpeg.size()) + " >>\nstream\n";
+                pdf.append(reinterpret_cast<const char*>(jpeg.data()), jpeg.size());
+                pdf += "\nendstream\nendobj\n";
+                beginObject(contentObj);
+                const std::string content = "q " + std::to_string(widthPt) + " 0 0 "
+                    + std::to_string(heightPt) + " 0 0 cm /Im0 Do Q\n";
+                pdf += "<< /Length " + std::to_string(content.size()) + " >>\nstream\n" + content
+                    + "endstream\nendobj\n";
+            }
+            const long long xrefOffset = static_cast<long long>(pdf.size());
+            pdf += "xref\n0 " + std::to_string(objectCount + 1) + "\n";
+            pdf += "0000000000 65535 f \n";
+            for (int id = 1; id <= objectCount; ++id)
+            {
+                char line[32] = {};
+                std::snprintf(line, sizeof(line), "%010lld 00000 n \n",
+                    offsets[static_cast<std::size_t>(id)]);
+                pdf += line;
+            }
+            pdf += "trailer\n<< /Size " + std::to_string(objectCount + 1)
+                + " /Root 1 0 R >>\nstartxref\n" + std::to_string(xrefOffset) + "\n%%EOF\n";
+            std::ofstream file(outputPath, std::ios::binary | std::ios::trunc);
+            if (!file)
+            {
+                error = L"无法写入 PDF 文件：" + outputPath;
+                return false;
+            }
+            file.write(pdf.data(), static_cast<std::streamsize>(pdf.size()));
+            if (!file)
+            {
+                error = L"写入 PDF 文件失败：" + outputPath;
+                return false;
+            }
+            return true;
+        }
+    }
+
+    bool PrintDocumentInteractive(HWND owner, const PrintJobOptions& options, std::wstring& error)
+    {
+        error.clear();
+        PRINTDLGW dialog{};
+        dialog.lStructSize = sizeof(dialog);
+        dialog.hwndOwner = owner;
+        dialog.Flags = PD_RETURNDC | PD_NOPAGENUMS | PD_NOSELECTION | PD_NOCURRENTPAGE;
+        if (!PrintDlgW(&dialog))
+        {
+            if (CommDlgExtendedError() != 0)
+            {
+                error = L"无法打开打印对话框。";
+            }
+            return false;
+        }
+        HDC hdc = dialog.hDC;
+        GdiplusSession gdiplus;
+        DOCINFOW docInfo{};
+        docInfo.cbSize = sizeof(docInfo);
+        const std::wstring jobTitle = options.title.empty()
+            ? std::wstring(L"EasyPad 文档") : options.title;
+        docInfo.lpszDocName = jobTitle.c_str();
+        if (StartDocW(hdc, &docInfo) <= 0)
+        {
+            error = L"启动打印作业失败（请检查所选打印机）。";
+            DeleteDC(hdc);
+            if (dialog.hDevMode) GlobalFree(dialog.hDevMode);
+            if (dialog.hDevNames) GlobalFree(dialog.hDevNames);
+            return false;
+        }
+        std::wstring renderError;
+        const int pages = RenderPrintJob(hdc, options, renderError);
+        bool ok = pages >= 0;
+        if (!ok)
+        {
+            error = renderError;
+        }
+        const int endCode = EndDoc(hdc);
+        if (ok && endCode <= 0)
+        {
+            error = L"结束打印作业失败。";
+            ok = false;
+        }
+        DeleteDC(hdc);
+        if (dialog.hDevMode) GlobalFree(dialog.hDevMode);
+        if (dialog.hDevNames) GlobalFree(dialog.hDevNames);
+        return ok;
+    }
+
+    bool ExportDocumentToPdf(const PrintJobOptions& options, const std::wstring& outputPath,
+        std::wstring& error)
+    {
+        error.clear();
+        static constexpr wchar_t kPdfPrinter[] = L"Microsoft Print to PDF";
+        HDC hdc = CreateDCW(L"WINSPOOL", kPdfPrinter, nullptr, nullptr);
+        if (hdc == nullptr)
+        {
+            // 系统未安装 Microsoft Print to PDF 驱动（精简版系统或已卸载可选功能）：回退内置光栅 PDF。
+            return ExportPdfViaRaster(options, outputPath, error);
+        }
+        GdiplusSession gdiplus;
+        DOCINFOW docInfo{};
+        docInfo.cbSize = sizeof(docInfo);
+        const std::wstring jobTitle = options.title.empty()
+            ? std::wstring(L"EasyPad 文档") : options.title;
+        docInfo.lpszDocName = jobTitle.c_str();
+        docInfo.lpszOutput = outputPath.c_str();
+        if (StartDocW(hdc, &docInfo) <= 0)
+        {
+            error = L"启动 PDF 打印作业失败。";
+            DeleteDC(hdc);
+            return false;
+        }
+        std::wstring renderError;
+        const int pages = RenderPrintJob(hdc, options, renderError);
+        bool ok = pages >= 0;
+        if (!ok)
+        {
+            error = renderError;
+        }
+        const int endCode = EndDoc(hdc);
+        if (ok && endCode <= 0)
+        {
+            error = L"写入 PDF 文件失败。";
+            ok = false;
+        }
+        DeleteDC(hdc);
+        if (ok && GetFileAttributesW(outputPath.c_str()) == INVALID_FILE_ATTRIBUTES)
+        {
+            error = L"PDF 文件未生成：" + outputPath;
+            ok = false;
+        }
+        return ok;
+    }
+}

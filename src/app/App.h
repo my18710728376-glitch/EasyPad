@@ -24,6 +24,7 @@
 #include "core/FunctionListService.h"
 #include "core/MarkdownInsertService.h"
 #include "core/MarkdownPreview.h"
+#include "core/PrintLayout.h"
 #include "core/TextTypes.h"
 #include "core/SessionStore.h"
 
@@ -93,6 +94,8 @@ namespace easypad
         void OpenPaths(const std::vector<std::wstring>& paths);
         bool SaveActiveDocument(bool saveAs);
         bool SaveDocument(int index, bool saveAs);
+        /** @brief 导出文档包：复制当前文档与引用的图片（本地复制、远程下载）到目标目录，引用改写为相对路径。 */
+        void ExportDocumentBundle();
         bool RequestCloseDocument(int index);
         /** @brief 关闭指定标签左侧 / 右侧 / 其他标签；用户取消时停止后续关闭。 */
         void CloseTabsToLeft(int index);
@@ -253,6 +256,8 @@ namespace easypad
         void OpenInsertCodeBlockDialog();
         /** @brief 在当前光标处插入 Mermaid 流程图模板并选中首个节点标题。 */
         void InsertMermaidFlowchart();
+        /** @brief 打开取色器并给选区包裹 <span style="color:#RRGGBB">…</span>。 */
+        void PickTextColor();
         void InsertMarkdownTable(int rows, int columns, int preset);
         void InsertMarkdownCodeBlock(const std::string& fence, CodeIndentStyle style);
 
@@ -304,6 +309,12 @@ namespace easypad
         void ShowFind();
         /** @brief 打开选项卡式查找/替换对话框并激活「替换」页（Ctrl+H）。 */
         void ShowReplace();
+        /** @brief 打印当前文档：先在设置对话框确认版式，再调用系统打印对话框。 */
+        void PrintActiveDocument();
+        /** @brief 导出当前文档为 PDF（使用系统「Microsoft Print to PDF」驱动）。 */
+        void ExportActivePdf();
+        /** @brief 打印与导出 PDF 共用流程：版式设置、整篇/选区文本与打印服务调用。 */
+        void RunPrintFlow(bool exportPdf);
         /** @brief 组装查找/替换两个选项卡共用的后端回调。 */
         FindReplaceHost BuildFindReplaceHost();
         /** @brief 统计当前查询的匹配数量，并刷新编辑器高亮。 */
@@ -449,6 +460,7 @@ namespace easypad
         std::shared_ptr<ZufyUI::Button> boldButton_;
         std::shared_ptr<ZufyUI::Button> italicButton_;
         std::shared_ptr<ZufyUI::Button> linkButton_;
+        std::shared_ptr<ZufyUI::Button> textColorButton_;
         std::shared_ptr<ZufyUI::Button> orderedButton_;
         std::shared_ptr<ZufyUI::Button> bulletButton_;
         std::shared_ptr<ZufyUI::Button> taskButton_;
@@ -490,6 +502,8 @@ namespace easypad
         std::wstring lastReplaceText_;
         SearchOptions lastSearchOptions_;
         ThemeSystem themeSystem_;
+        /** @brief 上次确认的打印设置（初始为推荐默认：A4、常规边距、页眉文档名、页码开启）。 */
+        PrintPageSettings printSettings_;
         bool wrap_ = false;
         bool showWhitespace_ = false;
         bool showProblems_ = false;

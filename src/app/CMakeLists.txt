@@ -29,6 +29,7 @@ add_executable(EasyPad WIN32
     UiDialogs.cpp
     DiffWindow.cpp
     ViewModeToggle.cpp
+    PrintService.cpp
     app.rc
     ${SCINTILLA_SOURCES}
     ${LEXILLA_SOURCES}
@@ -64,6 +65,7 @@ target_link_libraries(EasyPad PRIVATE
     easypad_core
     user32
     gdi32
+    gdiplus
     winspool
     comdlg32
     advapi32

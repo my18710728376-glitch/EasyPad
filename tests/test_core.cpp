@@ -23,7 +23,9 @@
 #include "core/JsonService.h"
 #include "core/MarkdownInsertService.h"
 #include "core/MarkdownListService.h"
+#include "core/MarkdownAssets.h"
 #include "core/MarkdownPreview.h"
+#include "core/PrintLayout.h"
 #include "core/MathFormula.h"
 #include "core/MermaidFlowchart.h"
 #include "core/MermaidSequence.h"
@@ -3521,4 +3523,373 @@ TEST_CASE("Mermaid 流程图：放大字号与间距后渲染尺寸增大", "[ma
     CHECK(enlarged.width >= compact.width);
     CHECK(enlarged.height > compact.height);
     CHECK(enlarged.nodes[0].y < enlarged.nodes[1].y);
+}
+
+namespace
+{
+    std::wstring JoinPreviewRuns(const easypad::PreviewLine& line)
+    {
+        std::wstring text;
+        for (const easypad::PreviewRun& run : line.runs)
+        {
+            text += run.text;
+        }
+        return text;
+    }
+
+    const easypad::PreviewRun* FindRun(const easypad::PreviewLine& line, const std::wstring& text)
+    {
+        for (const easypad::PreviewRun& run : line.runs)
+        {
+            if (run.text == text)
+            {
+                return &run;
+            }
+        }
+        return nullptr;
+    }
+
+    double TestLinearChannel(uint32_t channel)
+    {
+        const double value = channel / 255.0;
+        return value <= 0.04045 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4);
+    }
+
+    double TestContrast(uint32_t first, uint32_t second)
+    {
+        const auto luminance = [](uint32_t rgb)
+        {
+            return 0.2126 * TestLinearChannel((rgb >> 16) & 0xFF)
+                + 0.7152 * TestLinearChannel((rgb >> 8) & 0xFF)
+                + 0.0722 * TestLinearChannel(rgb & 0xFF);
+        };
+        const double a = luminance(first);
+        const double b = luminance(second);
+        return (std::max(a, b) + 0.05) / (std::min(a, b) + 0.05);
+    }
+}
+
+TEST_CASE("高亮写法：==文字== 基础、嵌套、未闭合与代码块隔离", "[markdown][highlight]")
+{
+    using namespace easypad;
+
+    const PreviewDocument document = buildMarkdownPreview(
+        "普通 ==高亮== 文字\n"
+        "\n"
+        "**粗体 ==内部高亮== 粗体**\n"
+        "\n"
+        "==**粗体高亮** 与 *斜体*==\n"
+        "\n"
+        "未闭合 ==保持原样\n"
+        "\n"
+        "a == b 不是高亮\n"
+        "\n"
+        "===三个等号===\n"
+        "\n"
+        "`==代码内不高亮==`\n"
+        "\n"
+        "| 列 |\n"
+        "| --- |\n"
+        "| ==单元格== |\n");
+
+    REQUIRE(document.lines.size() >= 7);
+
+    // 第 1 行：基础高亮，定界符不显示
+    const PreviewLine& plainLine = document.lines[0];
+    CHECK(JoinPreviewRuns(plainLine) == L"普通 高亮 文字");
+    const PreviewRun* plainHighlight = FindRun(plainLine, L"高亮");
+    REQUIRE(plainHighlight != nullptr);
+    CHECK(plainHighlight->style.highlight);
+    const PreviewRun* normalBefore = FindRun(plainLine, L"普通 ");
+    REQUIRE(normalBefore != nullptr);
+    CHECK_FALSE(normalBefore->style.highlight);
+
+    // 第 2 行：**粗体 ==内部高亮== 粗体** —— 高亮与 strong 叠加
+    const PreviewLine& strongLine = document.lines[2];
+    const PreviewRun* innerHighlight = FindRun(strongLine, L"内部高亮");
+    REQUIRE(innerHighlight != nullptr);
+    CHECK(innerHighlight->style.highlight);
+    CHECK(innerHighlight->style.strong);
+    const PreviewRun* outerStrong = FindRun(strongLine, L"粗体 ");
+    REQUIRE(outerStrong != nullptr);
+    CHECK(outerStrong->style.strong);
+    CHECK_FALSE(outerStrong->style.highlight);
+
+    // 第 3 行：==**粗体高亮** 与 *斜体*== —— 高亮包裹 strong/emphasis
+    const PreviewLine& nestedLine = document.lines[4];
+    CHECK(JoinPreviewRuns(nestedLine) == L"粗体高亮 与 斜体");
+    const PreviewRun* boldHighlight = FindRun(nestedLine, L"粗体高亮");
+    REQUIRE(boldHighlight != nullptr);
+    CHECK(boldHighlight->style.highlight);
+    CHECK(boldHighlight->style.strong);
+    const PreviewRun* italicHighlight = FindRun(nestedLine, L"斜体");
+    REQUIRE(italicHighlight != nullptr);
+    CHECK(italicHighlight->style.highlight);
+    CHECK(italicHighlight->style.emphasis);
+
+    // 第 4 行：未闭合 == 原样显示，不产生 highlight
+    const PreviewLine& unclosedLine = document.lines[6];
+    CHECK(JoinPreviewRuns(unclosedLine) == L"未闭合 ==保持原样");
+    for (const PreviewRun& run : unclosedLine.runs)
+    {
+        CHECK_FALSE(run.style.highlight);
+    }
+
+    // 第 5 行：== 后面是空白，不是高亮
+    const PreviewLine& spacedLine = document.lines[8];
+    CHECK(JoinPreviewRuns(spacedLine) == L"a == b 不是高亮");
+    for (const PreviewRun& run : spacedLine.runs)
+    {
+        CHECK_FALSE(run.style.highlight);
+    }
+
+    // 第 6 行：连续三个及以上等号不作定界符
+    const PreviewLine& tripleLine = document.lines[10];
+    CHECK(JoinPreviewRuns(tripleLine) == L"===三个等号===");
+    for (const PreviewRun& run : tripleLine.runs)
+    {
+        CHECK_FALSE(run.style.highlight);
+    }
+
+    // 第 7 行：行内代码不解析 ==
+    const PreviewLine& codeLine = document.lines[12];
+    const PreviewRun* codeRun = FindRun(codeLine, L"==代码内不高亮==");
+    REQUIRE(codeRun != nullptr);
+    CHECK(codeRun->style.code);
+    CHECK_FALSE(codeRun->style.highlight);
+
+    // 表格单元格内的 ==高亮== 同样生效，且定界符不占列宽
+    REQUIRE(document.tables.size() == 1);
+    REQUIRE(!document.tables[0].cells.empty());
+    bool tableCellHighlighted = false;
+    for (const PreviewTableCell& cell : document.tables[0].cells)
+    {
+        for (const PreviewRun& run : cell.runs)
+        {
+            if (run.text == L"单元格" && run.style.highlight)
+            {
+                tableCellHighlighted = true;
+            }
+            CHECK(run.text.find(L"==") == std::wstring::npos);
+        }
+    }
+    CHECK(tableCellHighlighted);
+}
+
+TEST_CASE("自定义文字颜色：<span style=color> 解析、嵌套与无效值回退", "[markdown][color]")
+{
+    using namespace easypad;
+
+    const PreviewDocument document = buildMarkdownPreview(
+        "前 <span style=\"color:#FF0000\">红色</span> 后\n"
+        "\n"
+        "<span style='color: blue'>蓝 <span style=\"color:#00ff00\">绿</span> 蓝</span>\n"
+        "\n"
+        "**<span style=\"color:#123456\">粗体着色</span>**\n"
+        "\n"
+        "<span>无色</span>\n"
+        "\n"
+        "<span style=\"color:nonsense\">无效色</span>\n"
+        "\n"
+        "`<span style=\"color:red\">代码</span>`\n"
+        "\n"
+        "==<span style=\"color:#abcdef\">高亮着色</span>==\n");
+
+    REQUIRE(document.lines.size() >= 9);
+
+    // 第 1 行：十六进制颜色生效，标签被剥离
+    const PreviewLine& hexLine = document.lines[0];
+    CHECK(JoinPreviewRuns(hexLine) == L"前 红色 后");
+    const PreviewRun* redRun = FindRun(hexLine, L"红色");
+    REQUIRE(redRun != nullptr);
+    CHECK(redRun->style.textColor == 0xFF0000u);
+    const PreviewRun* prefixRun = FindRun(hexLine, L"前 ");
+    REQUIRE(prefixRun != nullptr);
+    CHECK(prefixRun->style.textColor == 0u);
+
+    // 第 2 行：命名色 + 嵌套 span（内层覆盖、退出恢复外层）
+    const PreviewLine& nestedLine = document.lines[2];
+    CHECK(JoinPreviewRuns(nestedLine) == L"蓝 绿 蓝");
+    const PreviewRun* blueOuter = FindRun(nestedLine, L"蓝 ");
+    REQUIRE(blueOuter != nullptr);
+    CHECK(blueOuter->style.textColor == 0x0000FFu);
+    const PreviewRun* greenInner = FindRun(nestedLine, L"绿");
+    REQUIRE(greenInner != nullptr);
+    CHECK(greenInner->style.textColor == 0x00FF00u);
+    const PreviewRun* blueTail = FindRun(nestedLine, L" 蓝");
+    REQUIRE(blueTail != nullptr);
+    CHECK(blueTail->style.textColor == 0x0000FFu);
+
+    // 第 3 行：强调样式与颜色叠加
+    const PreviewLine& boldLine = document.lines[4];
+    CHECK(JoinPreviewRuns(boldLine) == L"粗体着色");
+    const PreviewRun* boldColored = FindRun(boldLine, L"粗体着色");
+    REQUIRE(boldColored != nullptr);
+    CHECK(boldColored->style.strong);
+    CHECK(boldColored->style.textColor == 0x123456u);
+
+    // 第 4 行：无 style 的 span 不产生颜色
+    const PreviewLine& plainSpan = document.lines[6];
+    CHECK(JoinPreviewRuns(plainSpan) == L"无色");
+    const PreviewRun* plainRun = FindRun(plainSpan, L"无色");
+    REQUIRE(plainRun != nullptr);
+    CHECK(plainRun->style.textColor == 0u);
+
+    // 第 5 行：无效颜色值按未指定处理，标签仍被剥离
+    const PreviewLine& invalidLine = document.lines[8];
+    CHECK(JoinPreviewRuns(invalidLine) == L"无效色");
+    const PreviewRun* invalidRun = FindRun(invalidLine, L"无效色");
+    REQUIRE(invalidRun != nullptr);
+    CHECK(invalidRun->style.textColor == 0u);
+
+    // 第 6 行：行内代码内不解析 span
+    const PreviewLine& codeLine = document.lines[10];
+    const PreviewRun* codeRun = FindRun(codeLine, L"<span style=\"color:red\">代码</span>");
+    REQUIRE(codeRun != nullptr);
+    CHECK(codeRun->style.code);
+    CHECK(codeRun->style.textColor == 0u);
+
+    // 第 7 行：高亮与颜色叠加
+    const PreviewLine& mixedLine = document.lines[12];
+    CHECK(JoinPreviewRuns(mixedLine) == L"高亮着色");
+    const PreviewRun* mixedRun = FindRun(mixedLine, L"高亮着色");
+    REQUIRE(mixedRun != nullptr);
+    CHECK(mixedRun->style.highlight);
+    CHECK(mixedRun->style.textColor == 0xABCDEFu);
+}
+
+TEST_CASE("自定义文字颜色：EnsureReadableContrast 自动调整对比度", "[theme][contrast]")
+{
+    using namespace easypad;
+
+    // 深底上的白字与浅底上的黑字已达标，原样返回
+    CHECK(EnsureReadableContrast(0xFFFFFFu, 0x1E1E1E, 4.5) == 0xFFFFFFu);
+    CHECK(EnsureReadableContrast(0x000000u, 0xFDFFFC, 4.5) == 0x000000u);
+
+    // 浅底上的白字必须被压暗到 4.5:1 以上
+    const uint32_t adjustedLight = EnsureReadableContrast(0xFFFFFFu, 0xFDFFFC, 4.5);
+    CHECK(adjustedLight != 0xFFFFFFu);
+    CHECK(TestContrast(adjustedLight, 0xFDFFFC) >= 4.5);
+
+    // 深底上的黑字必须被提亮到 4.5:1 以上
+    const uint32_t adjustedDark = EnsureReadableContrast(0x000000u, 0x1E1E1E, 4.5);
+    CHECK(adjustedDark != 0x000000u);
+    CHECK(TestContrast(adjustedDark, 0x1E1E1E) >= 4.5);
+
+    // 中灰底上的红色可调到达标
+    const uint32_t adjustedGray = EnsureReadableContrast(0xFF0000u, 0x808080, 4.5);
+    CHECK(TestContrast(adjustedGray, 0x808080) >= 4.5);
+
+    // 已达到要求的自定义色不被改动
+    CHECK(EnsureReadableContrast(0x1A7F37u, 0xFFFFFFu, 4.5) == 0x1A7F37u);
+}
+
+TEST_CASE("打印分页与版式工具", "[print]")
+{
+    using namespace easypad;
+
+    CHECK(GetPaperDimensionsMm(PrintPaperSize::A4).width == 210.0);
+    CHECK(GetPaperDimensionsMm(PrintPaperSize::A4).height == 297.0);
+    CHECK(GetPaperDimensionsMm(PrintPaperSize::A5).height == 210.0);
+    CHECK(std::wstring(PrintPaperDisplayName(PrintPaperSize::LETTER)).find(L"Letter") != std::wstring::npos);
+    CHECK(FormatPageNumberLabel(1, 3) == L"第 1 / 3 页");
+    CHECK(FormatPageNumberLabel(1, 0) == L"第 1 / 1 页");
+
+    const auto emptyPages = PaginatePrintItems({}, 100.0);
+    REQUIRE(emptyPages.size() == 1u);
+    CHECK(emptyPages[0].itemCount == 0u);
+
+    const auto pages = PaginatePrintItems({ 40.0, 40.0, 40.0, 30.0 }, 100.0);
+    REQUIRE(pages.size() == 2u);
+    CHECK(pages[0].firstItem == 0u);
+    CHECK(pages[0].itemCount == 2u);
+    CHECK(pages[1].firstItem == 2u);
+    CHECK(pages[1].itemCount == 2u);
+
+    const auto tall = PaginatePrintItems({ 10.0, 300.0, 10.0 }, 100.0);
+    REQUIRE(tall.size() == 3u);
+    CHECK(tall[0].itemCount == 1u);
+    CHECK(tall[1].firstItem == 1u);
+    CHECK(tall[1].itemCount == 1u);
+    CHECK(tall[2].firstItem == 2u);
+
+    const auto exact = PaginatePrintItems({ 50.0, 50.0 }, 100.0);
+    REQUIRE(exact.size() == 1u);
+    CHECK(exact[0].itemCount == 2u);
+
+    const PrintPageSettings defaults;
+    CHECK(defaults.paper == PrintPaperSize::A4);
+    CHECK(defaults.headerEnabled);
+    CHECK(defaults.pageNumbersEnabled);
+    CHECK(defaults.marginLeftMm > 0.0);
+}
+
+
+TEST_CASE("导出文档包：图片引用扫描与改写", "[markdown][assets]")
+{
+    using namespace easypad;
+
+    const std::string text =
+        "# 标题\n"
+        "![图](images/a.png)\n"
+        "![带空格](<images/带 空格.png> \"标题\")\n"
+        "<img src=\"images/html.png\" width=\"10\">\n"
+        "<IMG SRC='html2.jpg'>\n"
+        "\\![转义](not-image.png)\n"
+        "![链接](https://example.com/x.png?w=1)\n"
+        "![内嵌](data:image/png;base64,AAAA)\n"
+        "![未闭合](images/broken.png\n"
+        "<img data-src=\"ignored.png\">\n";
+
+    const std::vector<MarkdownImageRef> refs = FindImageReferences(text);
+    REQUIRE(refs.size() == 6u);
+
+    CHECK(refs[0].source == "images/a.png");
+    CHECK_FALSE(refs[0].html);
+    CHECK_FALSE(refs[0].angle);
+    CHECK(text.substr(refs[0].start, refs[0].end - refs[0].start) == "images/a.png");
+
+    CHECK(refs[1].source == "images/\xE5\xB8\xA6 \xE7\xA9\xBA\xE6\xA0\xBC.png");   // images/带 空格.png
+    CHECK(refs[1].angle);
+    CHECK(text.substr(refs[1].start, refs[1].end - refs[1].start)
+        == "<images/\xE5\xB8\xA6 \xE7\xA9\xBA\xE6\xA0\xBC.png>");
+
+    CHECK(refs[2].html);
+    CHECK(refs[2].source == "images/html.png");
+    CHECK(text.substr(refs[2].start, refs[2].end - refs[2].start) == "images/html.png");
+
+    CHECK(refs[3].html);
+    CHECK(refs[3].source == "html2.jpg");
+
+    CHECK(refs[4].source == "https://example.com/x.png?w=1");
+    CHECK(IsRemoteImageSource(refs[4].source));
+    CHECK_FALSE(IsRemoteImageSource(refs[0].source));
+    CHECK_FALSE(IsRemoteImageSource("HTTPX://example.com/a.png"));
+    CHECK(IsRemoteImageSource("HTTP://example.com/a.png"));
+
+    CHECK(IsDataImageSource(refs[5].source));
+    CHECK_FALSE(IsDataImageSource(refs[0].source));
+
+    // 目标格式：含空白/括号/尖括号时用 <...> 包裹
+    CHECK(FormatMarkdownImageDestination("assets/a.png") == "assets/a.png");
+    CHECK(FormatMarkdownImageDestination("assets/a b.png") == "<assets/a b.png>");
+    CHECK(FormatMarkdownImageDestination("assets/(x).png") == "<assets/(x).png>");
+
+    // 改写：全部替换为同一相对路径，原尖括号区间一并替换
+    std::vector<std::string> replacements(refs.size(), "assets/img.png");
+    const std::string rewritten = ReplaceImageReferences(text, refs, replacements);
+    CHECK(rewritten.find("![图](assets/img.png)") != std::string::npos);
+    CHECK(rewritten.find("![带空格](assets/img.png \"标题\")") != std::string::npos);
+    CHECK(rewritten.find("<img src=\"assets/img.png\" width=\"10\">") != std::string::npos);
+    CHECK(rewritten.find("<IMG SRC='assets/img.png'>") != std::string::npos);
+    CHECK(rewritten.find("\\![转义](not-image.png)") != std::string::npos);
+    CHECK(rewritten.find("![未闭合](images/broken.png") != std::string::npos);
+    CHECK(rewritten.find("<img data-src=\"ignored.png\">") != std::string::npos);
+    CHECK(rewritten.find("images/a.png") == std::string::npos);
+
+    // 替换列表短于引用列表时，未覆盖的引用保持原样
+    const std::string partial = ReplaceImageReferences(text, refs,
+        std::vector<std::string>{ "assets/only.png" });
+    CHECK(partial.find("![图](assets/only.png)") != std::string::npos);
+    CHECK(partial.find("![链接](https://example.com/x.png?w=1)") != std::string::npos);
 }

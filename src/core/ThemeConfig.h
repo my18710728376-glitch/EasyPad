@@ -126,4 +126,14 @@ namespace easypad
      * @return 与填充本身对比达到 WCAG AA（4.5:1）的文字色。
      */
     uint32_t DeriveSoftAccentFillText(uint32_t fill, uint32_t preferred);
+
+    /**
+     * @brief 将自定义前景色调整到相对背景达到 WCAG AA 对比度；已达标时原样返回。
+     * @param foreground 用户指定的 0xRRGGBB 前景色。
+     * @param background 0xRRGGBB 背景色（预览底色）。
+     * @param minRatio 最低对比度，默认 4.5:1。
+     * @return 调整后的 0xRRGGBB 前景色（向黑或向白混合，选择先达标者）。
+     */
+    uint32_t EnsureReadableContrast(uint32_t foreground, uint32_t background,
+        double minRatio = 4.5);
 }

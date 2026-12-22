@@ -107,6 +107,8 @@ namespace easypad
 
         /** @brief 用成对标记包裹/取消包裹当前选区（如 **加粗**、*斜体*、`代码`）。 */
         void ToggleInlineWrap(const std::string& before, const std::string& after);
+        /** @brief 用不同的前后缀包裹选区（空选区插入成对标记并把光标放到中间），作为单个撤销步骤。 */
+        void WrapSelection(const std::string& before, const std::string& after);
         /** @brief 在当前行循环切换 Markdown 标题级别：无 → # → ## → ### → 无。 */
         void ToggleHeading();
         /** @brief 对选中行切换 Markdown 引用前缀（> ）。 */

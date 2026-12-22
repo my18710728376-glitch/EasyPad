@@ -8,6 +8,7 @@
 #include "ZufyUIWindowTool.h"
 #include "UiTheme.h"
 #include "core/MarkdownInsertService.h"
+#include "core/PrintLayout.h"
 #include "core/SyntaxHighlight.h"
 #include "core/ThemeConfig.h"
 
@@ -158,6 +159,21 @@ namespace easypad
      * @brief 代码块插入对话框：语言、缩进风格。
      */
     void ShowInsertCodeBlockDialog(ZufyUI::Window& owner, CodeBlockInsertHost host);
+
+    /** @brief 打印设置对话框的输入与输出。 */
+    struct PrintSettingsHost
+    {
+        PrintPageSettings settings;      /**< 输入初始设置（推荐默认），输出用户修改后的设置。 */
+        std::wstring documentTitle;      /**< 文档名，用作页眉留空时的占位提示。 */
+        bool hasSelection = false;       /**< 编辑器当前是否存在选区。 */
+        bool selectionOnly = false;      /**< 输出：是否仅打印选区。 */
+        bool accepted = false;           /**< 输出：是否点击确定。 */
+    };
+
+    /**
+     * @brief 打印设置对话框：打印范围（整篇 / 选区）、纸张、边距、页眉页脚与页码。
+     */
+    void ShowPrintSettingsDialog(ZufyUI::Window& owner, PrintSettingsHost& host);
 
     /** @brief 代码高亮设置对话框的输入与输出。 */
     struct CodeHighlightDialogState

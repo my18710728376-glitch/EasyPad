@@ -1963,6 +1963,26 @@ namespace easypad
         FocusEditor();
     }
 
+    void EditorHost::WrapSelection(const std::string& before, const std::string& after)
+    {
+        if (sciWindow_ == nullptr || before.empty() || after.empty())
+        {
+            return;
+        }
+        const std::size_t start = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETSELECTIONSTART, 0, 0));
+        const std::size_t end = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETSELECTIONEND, 0, 0));
+        const std::string selected = GetRange(start, end);
+        SendMessageW(sciWindow_, SCI_BEGINUNDOACTION, 0, 0);
+        ReplaceRange(start, end, before + selected + after);
+        const std::size_t inner = start + before.size();
+        SendMessageW(sciWindow_, SCI_SETSEL, static_cast<WPARAM>(inner),
+            static_cast<sptr_t>(inner + selected.size()));
+        SendMessageW(sciWindow_, SCI_ENDUNDOACTION, 0, 0);
+        FocusEditor();
+    }
+
     void EditorHost::ToggleHeading()
     {
         if (sciWindow_ == nullptr)

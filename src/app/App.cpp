@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <cwchar>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -23,6 +25,7 @@
 #include "core/DocumentIO.h"
 #include "core/InstanceIpc.h"
 #include "core/JsonService.h"
+#include "core/MarkdownAssets.h"
 #include "core/MarkdownInsertService.h"
 #include "core/MarkdownPreview.h"
 #include "core/MathFormula.h"
@@ -37,6 +40,7 @@
 
 #include "AppFonts.h"
 #include "MathTypesetter.h"
+#include "PrintService.h"
 #include "SingleInstance.h"
 #include "DiffWindow.h"
 #include "OutlineToggleStyle.h"
@@ -2371,11 +2375,11 @@ namespace easypad
             {
                 return result;
             }
-            HINTERNET session = WinHttpOpen(L"EasyPad/2.1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            HINTERNET session = WinHttpOpen(L"EasyPad/2.1.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                 WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
             if (session == nullptr)
             {
-                session = WinHttpOpen(L"EasyPad/2.1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                session = WinHttpOpen(L"EasyPad/2.1.1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
             }
             if (session == nullptr)
@@ -4433,6 +4437,10 @@ namespace easypad
         fileMenu->AddSeparator();
         fileMenu->AddItem(L"保存              Ctrl+S", [this]() { SaveActiveDocument(false); });
         fileMenu->AddItem(L"另存为…           Ctrl+Shift+S", [this]() { SaveActiveDocument(true); });
+        fileMenu->AddItem(L"导出文档包…", [this]() { ExportDocumentBundle(); });
+        fileMenu->AddSeparator();
+        fileMenu->AddItem(L"打印…             Ctrl+P", [this]() { PrintActiveDocument(); });
+        fileMenu->AddItem(L"导出为 PDF…", [this]() { ExportActivePdf(); });
         fileMenu->AddSeparator();
         fileMenu->AddItem(L"关闭当前标签      Ctrl+W",
             [this]() { RequestCloseDocument(activeIndex_); });
@@ -4719,6 +4727,10 @@ namespace easypad
 
         linkButton_ = makeIconButton(ZufyUI::Icon::Link, L"链接", L"插入链接（Ctrl+K）",
             [this]() { if (editor_) editor_->InsertLink(); });
+
+        textColorButton_ = makeTextIconButton(L"A", L"文字颜色",
+            L"设置选中文字颜色（<span style=\"color:#…\">）", [this]() { PickTextColor(); });
+        textColorButton_->SetFont(MakeFont(14.0f, true));
 
         bulletButton_ = makeIconButton(iconBulletList, L"无序列表", L"切换无序列表",
             [this]() { if (editor_) editor_->ApplyListCommand(MarkdownListKind::BULLET); });
@@ -6225,6 +6237,256 @@ namespace easypad
         return true;
     }
 
+    void App::ExportDocumentBundle()
+    {
+        TextDocument* document = ActiveDocument();
+        if (document == nullptr || editor_ == nullptr)
+        {
+            return;
+        }
+
+        ZufyUI::FileDialogOptions options;
+        options.title = L"选择导出目录";
+        const std::optional<std::wstring> picked =
+            ZufyUI::FileDialog::PickFolder(window_.GetHwnd(), options);
+        if (!picked.has_value() || picked->empty())
+        {
+            return;
+        }
+
+        const std::string currentText = editor_->GetText();
+
+        // 包目录：<目标目录>/<文档名>；已存在同名目录时依次追加 (2)、(3)…
+        const std::wstring fileName = document->name.empty() ? L"document.md" : document->name;
+        std::wstring stem = fileName;
+        const std::size_t dot = stem.rfind(L'.');
+        if (dot != std::wstring::npos && dot > 0)
+        {
+            stem.resize(dot);
+        }
+        if (stem.empty())
+        {
+            stem = L"document";
+        }
+        const std::filesystem::path root(*picked);
+        std::filesystem::path bundleDir = root / stem;
+        std::error_code ec;
+        for (int suffix = 2; std::filesystem::exists(bundleDir, ec) && !ec; ++suffix)
+        {
+            bundleDir = root / (stem + L" (" + std::to_wstring(suffix) + L")");
+        }
+        const std::filesystem::path assetsDir = bundleDir / L"assets";
+        std::filesystem::create_directories(assetsDir, ec);
+        if (ec)
+        {
+            ShowMessage(L"导出文档包", L"无法创建导出目录：\n" + bundleDir.wstring(),
+                ZufyUI::MessageBox::Icon::Error);
+            return;
+        }
+
+        const std::filesystem::path documentDir = document->path.empty()
+            ? std::filesystem::path()
+            : std::filesystem::path(document->path).parent_path();
+        const std::vector<MarkdownImageRef> refs = FindImageReferences(currentText);
+
+        std::vector<std::wstring> usedNames;
+        const auto sanitizeFileName = [](std::wstring name) -> std::wstring
+        {
+            for (wchar_t& ch : name)
+            {
+                if (ch < 0x20 || ch == L'<' || ch == L'>' || ch == L':' || ch == L'"'
+                    || ch == L'/' || ch == L'\\' || ch == L'|' || ch == L'?' || ch == L'*')
+                {
+                    ch = L'_';
+                }
+            }
+            while (!name.empty() && (name.back() == L'.' || name.back() == L' '))
+            {
+                name.pop_back();
+            }
+            return name.empty() ? std::wstring(L"image") : name;
+        };
+        const auto makeUniqueName = [&usedNames](const std::wstring& name) -> std::wstring
+        {
+            const auto lower = [](std::wstring value)
+            {
+                for (wchar_t& ch : value)
+                {
+                    if (ch >= L'A' && ch <= L'Z')
+                    {
+                        ch = static_cast<wchar_t>(ch - L'A' + L'a');
+                    }
+                }
+                return value;
+            };
+            const std::size_t extPos = name.rfind(L'.');
+            const std::wstring ext = (extPos != std::wstring::npos && extPos > 0)
+                ? name.substr(extPos) : std::wstring();
+            const std::wstring base = ext.empty() ? name : name.substr(0, name.size() - ext.size());
+            std::wstring candidate = name;
+            for (int suffix = 2;; ++suffix)
+            {
+                const std::wstring key = lower(candidate);
+                if (std::find(usedNames.begin(), usedNames.end(), key) == usedNames.end())
+                {
+                    usedNames.push_back(key);
+                    return candidate;
+                }
+                candidate = base + L"-" + std::to_wstring(suffix) + ext;
+            }
+        };
+        const auto extensionFromBytes = [](const std::vector<unsigned char>& bytes) -> std::wstring
+        {
+            if (bytes.size() >= 8 && bytes[0] == 0x89 && bytes[1] == 'P' && bytes[2] == 'N'
+                && bytes[3] == 'G')
+            {
+                return L".png";
+            }
+            if (bytes.size() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF)
+            {
+                return L".jpg";
+            }
+            if (bytes.size() >= 4 && bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F')
+            {
+                return L".gif";
+            }
+            if (bytes.size() >= 2 && bytes[0] == 'B' && bytes[1] == 'M')
+            {
+                return L".bmp";
+            }
+            if (bytes.size() >= 12 && bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B'
+                && bytes[11] == 'P')
+            {
+                return L".webp";
+            }
+            return {};
+        };
+
+        std::vector<std::string> replacements;
+        replacements.reserve(refs.size());
+        int bundled = 0;
+        int skipped = 0;
+        for (const MarkdownImageRef& ref : refs)
+        {
+            replacements.push_back(currentText.substr(ref.start, ref.end - ref.start));
+            if (IsDataImageSource(ref.source))
+            {
+                continue;   // data URI 自带数据，无需打包
+            }
+            const bool remote = IsRemoteImageSource(ref.source);
+            std::wstring baseName;
+            std::filesystem::path localPath;
+            std::vector<unsigned char> remoteBytes;
+            if (remote)
+            {
+                const std::wstring url = Utf8ToWide(ref.source);
+                std::wstring tail = url;
+                const std::size_t query = tail.find_first_of(L"?#");
+                if (query != std::wstring::npos)
+                {
+                    tail.resize(query);
+                }
+                const std::size_t slash = tail.find_last_of(L'/');
+                if (slash != std::wstring::npos)
+                {
+                    baseName = tail.substr(slash + 1);
+                }
+                remoteBytes = DownloadRemoteImage(url);
+                if (remoteBytes.empty())
+                {
+                    ++skipped;
+                    continue;
+                }
+                if (baseName.empty() || baseName.find(L'.') == std::wstring::npos)
+                {
+                    baseName += extensionFromBytes(remoteBytes);
+                }
+                if (baseName.empty() || baseName == L".")
+                {
+                    baseName = L"remote-image";
+                }
+            }
+            else
+            {
+                std::string pathUtf8 = ref.source;
+                if (pathUtf8.rfind("file://", 0) == 0)
+                {
+                    pathUtf8 = pathUtf8.substr(7);
+                    if (pathUtf8.size() >= 3 && pathUtf8[0] == '/' && pathUtf8[2] == ':')
+                    {
+                        pathUtf8.erase(0, 1);
+                    }
+                }
+                pathUtf8 = PercentDecodePath(pathUtf8);
+                localPath = std::filesystem::path(Utf8ToWide(pathUtf8));
+                if (localPath.is_relative())
+                {
+                    if (documentDir.empty())
+                    {
+                        ++skipped;
+                        continue;
+                    }
+                    localPath = documentDir / localPath;
+                }
+                if (!std::filesystem::is_regular_file(localPath, ec) || ec)
+                {
+                    ++skipped;
+                    continue;
+                }
+                baseName = localPath.filename().wstring();
+            }
+
+            const std::wstring uniqueName = makeUniqueName(sanitizeFileName(baseName));
+            const std::filesystem::path targetPath = assetsDir / uniqueName;
+            if (remote)
+            {
+                std::ofstream stream(targetPath, std::ios::binary | std::ios::trunc);
+                stream.write(reinterpret_cast<const char*>(remoteBytes.data()),
+                    static_cast<std::streamsize>(remoteBytes.size()));
+                if (!stream)
+                {
+                    ++skipped;
+                    continue;
+                }
+            }
+            else
+            {
+                std::filesystem::copy_file(localPath, targetPath,
+                    std::filesystem::copy_options::overwrite_existing, ec);
+                if (ec)
+                {
+                    ++skipped;
+                    continue;
+                }
+            }
+
+            const std::string relative = "assets/" + text::wideToUtf8(uniqueName);
+            replacements.back() = ref.html ? relative : FormatMarkdownImageDestination(relative);
+            ++bundled;
+        }
+
+        const std::string outputText = ReplaceImageReferences(currentText, refs, replacements);
+        const std::wstring targetName = (dot != std::wstring::npos && dot > 0)
+            ? fileName : (stem + L".md");
+        std::string error;
+        if (!saveTextFile(bundleDir / targetName, outputText, TextEncoding::UTF8, document->eol, error))
+        {
+            ShowMessage(L"导出文档包", L"写入文档失败：" + Utf8ToWide(error),
+                ZufyUI::MessageBox::Icon::Error);
+            return;
+        }
+
+        std::wstring summary = L"已导出文档包：\n" + (bundleDir / targetName).wstring()
+            + L"\n\n已打包图片 " + std::to_wstring(bundled) + L" 张";
+        if (skipped > 0)
+        {
+            summary += L"，跳过 " + std::to_wstring(skipped)
+                + L" 张（文件不存在或下载失败，原引用保持不变）";
+        }
+        summary += L"。";
+        ShowMessage(L"导出文档包", summary, ZufyUI::MessageBox::Icon::Info);
+    }
+
     bool App::RequestCloseDocument(int index)
     {
         if (index < 0 || index >= static_cast<int>(documents_.size()))
@@ -6890,21 +7152,21 @@ namespace easypad
         const bool isData = document != nullptr
             && (document->language == TextLanguage::JSON || document->language == TextLanguage::YAML);
 
-        // 仅 Markdown 语义的排版按钮：TXT 下直接隐藏，其他格式保持原状。
+        // 仅 Markdown 语义的排版按钮：TXT 与代码等格式不可用，直接隐藏避免占位。
         const std::shared_ptr<ZufyUI::Button> markdownOnlyButtons[] = {
-            headingButton_, boldButton_, italicButton_, linkButton_,
+            headingButton_, boldButton_, italicButton_, linkButton_, textColorButton_,
             taskButton_, quoteButton_, codeButton_, insertCodeBlockButton_, insertMermaidButton_
         };
         for (const std::shared_ptr<ZufyUI::Button>& button : markdownOnlyButtons)
         {
             if (button)
             {
-                button->SetVisible(!isPlainText);
+                button->SetVisible(isMarkdownLike && !isPlainText);
                 button->SetEnabled(isMarkdownLike);
             }
         }
 
-        // TXT 保留的列表与表格按钮：保持可见并按格式启停。
+        // 列表与表格按钮：Markdown 与 TXT 可用；代码与数据文档不可用，直接隐藏。
         const std::shared_ptr<ZufyUI::Button> listButtons[] = {
             orderedButton_, bulletButton_, insertTableButton_
         };
@@ -6912,7 +7174,7 @@ namespace easypad
         {
             if (button)
             {
-                button->SetVisible(true);
+                button->SetVisible(isMarkdownLike);
                 button->SetEnabled(isMarkdownLike);
             }
         }
@@ -7983,7 +8245,7 @@ namespace easypad
 
         const std::shared_ptr<ZufyUI::Button> iconButtons[] = {
             newTextButton_, openButton_, saveButton_, diffButton_, undoButton_, redoButton_,
-            headingButton_, boldButton_, italicButton_, linkButton_,
+            headingButton_, boldButton_, italicButton_, linkButton_, textColorButton_,
             orderedButton_, bulletButton_, taskButton_, quoteButton_, codeButton_,
             formatButton_, validateButton_, settingsButton_
         };
@@ -8332,6 +8594,10 @@ namespace easypad
             MixThemeColor(resolvedTheme.surface, resolvedTheme.text, theme.isDark ? 0.10f : 0.055f));
         const ZufyUI::Color previewLine = UiColor(
             MixThemeColor(resolvedTheme.surface, resolvedTheme.text, theme.isDark ? 0.24f : 0.16f));
+        // ==高亮== 底色跟随主题强调色，与预览底色混合出柔和底；自定义文字颜色以此为对比度基准。
+        const uint32_t highlightRgb = MixThemeColor(resolvedTheme.surface, resolvedTheme.accent,
+            theme.isDark ? 0.34f : 0.26f);
+        const ZufyUI::Color highlightColor = UiColor(highlightRgb);
 
         const PreviewDocument model = buildMarkdownPreview(document->text,
             themeSystem_.MarkdownOptions());
@@ -8747,6 +9013,14 @@ namespace easypad
                             : secondaryColor;
                     }
                 }
+                if (run.style.textColor != 0)
+                {
+                    // 用户指定颜色按预览底色自动调整到 WCAG AA；高亮范围内按高亮底色计算。
+                    const uint32_t backdrop = run.style.highlight
+                        ? highlightRgb
+                        : resolvedTheme.surface;
+                    color = UiColor(EnsureReadableContrast(run.style.textColor, backdrop));
+                }
                 if (run.style.taskCheckbox)
                 {
                     // 任务列表复选框放大为正文字号的 4/3（原 2 倍基础上缩小三分之一）：
@@ -8810,6 +9084,10 @@ namespace easypad
                 textRun.font = font;
                 textRun.color = color;
                 textRun.underline = underline;
+                if (run.style.highlight)
+                {
+                    textRun.background = highlightColor;
+                }
                 runs.push_back(std::move(textRun));
             }
 
@@ -9199,6 +9477,18 @@ namespace easypad
                                 if (run.style.marker)
                                 {
                                     textRun.color = tableStyle.mutedText;
+                                }
+                                if (run.style.highlight)
+                                {
+                                    textRun.background = highlightColor;
+                                }
+                                if (run.style.textColor != 0)
+                                {
+                                    const uint32_t backdrop = run.style.highlight
+                                        ? highlightRgb
+                                        : resolvedTheme.surface;
+                                    textRun.color = UiColor(EnsureReadableContrast(
+                                        run.style.textColor, backdrop));
                                 }
                                 target.runs.push_back(std::move(textRun));
                             }
@@ -10355,6 +10645,26 @@ namespace easypad
         PostMessageW(window_.GetHwnd(), kFocusEditorMessage, 0, 0);
     }
 
+    void App::PickTextColor()
+    {
+        const TextDocument* document = ActiveDocument();
+        if (document == nullptr || !SupportsMarkdownEditing(document->language) || !editor_)
+        {
+            ShowMessage(L"文字颜色", L"文字颜色标记仅支持 Markdown 与纯文本文档。",
+                ZufyUI::MessageBox::Icon::Info);
+            return;
+        }
+        const uint32_t picked = ShowTabColorDialog(window_, 0);
+        if (picked == 0)
+        {
+            return;
+        }
+        char open[48] = {};
+        std::snprintf(open, sizeof(open), "<span style=\"color:#%06X\">", picked & 0xFFFFFFu);
+        editor_->WrapSelection(open, "</span>");
+        PostMessageW(window_.GetHwnd(), kFocusEditorMessage, 0, 0);
+    }
+
     void App::InsertMarkdownCodeBlock(const std::string& fence, CodeIndentStyle style)
     {
         if (!CanInsertMarkdownBlock() || !editor_)
@@ -10633,6 +10943,11 @@ namespace easypad
             keyCode -= 'a' - 'A';
         }
 
+        // Markdown 排版快捷键只在支持 Markdown 编辑的文档中生效，其他格式同步禁用。
+        const TextDocument* activeDocument = ActiveDocument();
+        const bool markdownEditing = activeDocument != nullptr
+            && SupportsMarkdownEditing(activeDocument->language);
+
         if (ctrl && !alt && keyCode == 'S')
         {
             SaveActiveDocument(shift);
@@ -10665,6 +10980,10 @@ namespace easypad
         }
         if (ctrl && shift && keyCode == 'C')
         {
+            if (!markdownEditing)
+            {
+                return false;
+            }
             OpenInsertCodeBlockDialog();
             return true;
         }
@@ -10675,6 +10994,10 @@ namespace easypad
         }
         if (ctrl && !alt && !shift && keyCode == 'T')
         {
+            if (!markdownEditing)
+            {
+                return false;
+            }
             OpenInsertTableDialog();
             return true;
         }
@@ -10688,13 +11011,18 @@ namespace easypad
             ShowReplace();
             return true;
         }
+        if (ctrl && !alt && !shift && keyCode == 'P')
+        {
+            PrintActiveDocument();
+            return true;
+        }
         if (ctrl && !alt && !shift && keyCode == 'B')
         {
-            if (editor_)
+            if (editor_ && markdownEditing)
             {
                 editor_->ToggleInlineWrap("**", "**");
             }
-            return true;
+            return markdownEditing;
         }
         if (ctrl && shift && !alt && keyCode == 'B')
         {
@@ -10719,27 +11047,27 @@ namespace easypad
         }
         if (ctrl && !alt && !shift && keyCode == 'I')
         {
-            if (editor_)
+            if (editor_ && markdownEditing)
             {
                 editor_->ToggleInlineWrap("*", "*");
             }
-            return true;
+            return markdownEditing;
         }
         if (ctrl && !alt && !shift && keyCode == 'K')
         {
-            if (editor_)
+            if (editor_ && markdownEditing)
             {
                 editor_->InsertLink();
             }
-            return true;
+            return markdownEditing;
         }
         if (ctrl && !alt && keyCode == VK_OEM_3)
         {
-            if (editor_)
+            if (editor_ && markdownEditing)
             {
                 editor_->ToggleInlineWrap("`", "`");
             }
-            return true;
+            return markdownEditing;
         }
         if (ctrl && shift && keyCode == 'F')
         {
@@ -10840,6 +11168,101 @@ namespace easypad
     {
         ShowFindReplaceDialog(window_, BuildFindReplaceHost(), true);
         PostMessageW(window_.GetHwnd(), kFocusEditorMessage, 0, 0);
+    }
+
+    void App::PrintActiveDocument()
+    {
+        RunPrintFlow(false);
+    }
+
+    void App::ExportActivePdf()
+    {
+        RunPrintFlow(true);
+    }
+
+    void App::RunPrintFlow(bool exportPdf)
+    {
+        TextDocument* document = ActiveDocument();
+        if (document == nullptr || editor_ == nullptr)
+        {
+            return;
+        }
+        const std::size_t selectionStart = editor_->GetSelectionStart();
+        const std::size_t selectionEnd = editor_->GetSelectionEnd();
+        const bool hasSelection = selectionEnd > selectionStart;
+
+        PrintSettingsHost host;
+        host.settings = printSettings_;
+        host.documentTitle = document->name;
+        host.hasSelection = hasSelection;
+        host.selectionOnly = hasSelection;
+        ShowPrintSettingsDialog(window_, host);
+        if (!host.accepted)
+        {
+            return;
+        }
+        printSettings_ = host.settings;
+        const bool selectionOnly = host.selectionOnly && hasSelection;
+
+        PrintJobOptions options;
+        options.title = document->name.empty() ? L"EasyPad 文档" : document->name;
+        options.markdown = document->language == TextLanguage::MARKDOWN;
+        options.text = selectionOnly
+            ? editor_->GetTextRange(selectionStart, selectionEnd)
+            : editor_->GetText();
+        options.baseDir = document->path.empty() ? std::wstring() : ParentPathOf(document->path);
+        const syntax::SyntaxHighlightSettings& highlightSettings = themeSystem_.HighlightSettings();
+        options.codeFontFamily = text::utf8ToWide(
+            fonts::resolveFamilyUtf8(highlightSettings.codeFont, fonts::Role::CODE));
+        options.settings = host.settings;
+
+        if (exportPdf)
+        {
+            std::wstring stem = options.title;
+            const std::size_t dot = stem.rfind(L'.');
+            if (dot != std::wstring::npos && dot > 0)
+            {
+                stem.resize(dot);
+            }
+            ZufyUI::FileDialogOptions saveOptions;
+            saveOptions.title = L"导出为 PDF";
+            saveOptions.save = true;
+            saveOptions.addAllFiles = false;
+            saveOptions.defaultFileName = stem + L".pdf";
+            saveOptions.defaultExtension = L"pdf";
+            ZufyUI::FileFilter filter;
+            filter.label = L"PDF 文件";
+            filter.patterns = { L"*.pdf" };
+            saveOptions.filters = { filter };
+            if (!document->path.empty())
+            {
+                saveOptions.initialDir = ParentPathOf(document->path);
+            }
+            const std::optional<std::wstring> picked =
+                ZufyUI::FileDialog::SaveOne(window_.GetHwnd(), saveOptions);
+            if (!picked.has_value() || picked->empty())
+            {
+                return;
+            }
+            std::wstring error;
+            if (!ExportDocumentToPdf(options, *picked, error))
+            {
+                ShowMessage(L"导出 PDF 失败", error, ZufyUI::MessageBox::Icon::Error);
+                return;
+            }
+            ShowMessage(L"导出为 PDF", L"已导出：\n" + *picked, ZufyUI::MessageBox::Icon::Info);
+            return;
+        }
+
+        std::wstring error;
+        if (!PrintDocumentInteractive(window_.GetHwnd(), options, error))
+        {
+            if (!error.empty())
+            {
+                ShowMessage(L"打印失败", error, ZufyUI::MessageBox::Icon::Error);
+            }
+            return;
+        }
     }
 
     FindReplaceHost App::BuildFindReplaceHost()

@@ -160,6 +160,33 @@ namespace easypad
         return RelativeLuminance(fill) > 0.4 ? 0x000000u : 0xFFFFFFu;
     }
 
+    uint32_t EnsureReadableContrast(uint32_t foreground, uint32_t background, double minRatio)
+    {
+        if (ContrastRatio(foreground, background) >= minRatio)
+        {
+            return foreground;
+        }
+        // 深背景优先变亮、浅背景优先变暗；不达标再尝试另一方向。
+        const bool darkBackground = RelativeLuminance(background) <= 0.4;
+        const uint32_t targets[2] = {
+            darkBackground ? 0xFFFFFFu : 0x000000u,
+            darkBackground ? 0x000000u : 0xFFFFFFu,
+        };
+        for (uint32_t target : targets)
+        {
+            for (int step = 1; step <= 20; ++step)
+            {
+                const uint32_t candidate = MixColor(foreground, target,
+                    static_cast<float>(step) / 20.0f);
+                if (ContrastRatio(candidate, background) >= minRatio)
+                {
+                    return candidate;
+                }
+            }
+        }
+        return RelativeLuminance(background) > 0.4 ? 0x000000u : 0xFFFFFFu;
+    }
+
     bool ParseThemeConfig(const std::string& json, ThemeConfig& out, std::string& error)
     {
         error.clear();

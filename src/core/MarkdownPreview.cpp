@@ -958,6 +958,409 @@ namespace easypad
             }
         }
 
+        // ---------- 行内扩展：==高亮== 与 <span style="color:..."> ----------
+        // md4c 原生不支持这两种写法（且启用 NOHTML 后 <span> 只作为普通文本输出），
+        // 因此在行/单元格落盘前对 run 序列统一做一次转换。
+
+        bool IsInlineTextRun(const PreviewRun& run)
+        {
+            if (!run.mathSource.empty())
+            {
+                return false;
+            }
+            const PreviewInlineStyle& s = run.style;
+            return !(s.code || s.math || s.marker || s.taskCheckbox || s.codeLabel
+                || s.codeKeyword || s.codeString || s.codeComment || s.codeNumber
+                || s.codeProperty);
+        }
+
+        bool IsInlineSpace(wchar_t ch)
+        {
+            return ch == L' ' || ch == L'\t' || ch == L'\r' || ch == L'\n'
+                || ch == 0x00A0 || ch == 0x3000;
+        }
+
+        int HexDigit(wchar_t ch)
+        {
+            if (ch >= L'0' && ch <= L'9') return ch - L'0';
+            if (ch >= L'a' && ch <= L'f') return ch - L'a' + 10;
+            if (ch >= L'A' && ch <= L'F') return ch - L'A' + 10;
+            return -1;
+        }
+
+        std::wstring AsciiLowerWide(std::wstring value)
+        {
+            for (wchar_t& ch : value)
+            {
+                if (ch >= L'A' && ch <= L'Z')
+                {
+                    ch = static_cast<wchar_t>(ch - L'A' + L'a');
+                }
+            }
+            return value;
+        }
+
+        /** @brief 解析 CSS 颜色值（#RGB / #RRGGBB / 常见命名色），无效返回 0。 */
+        uint32_t ParseCssColor(const std::wstring& raw)
+        {
+            std::size_t begin = 0;
+            while (begin < raw.size() && IsInlineSpace(raw[begin])) ++begin;
+            std::size_t end = raw.size();
+            while (end > begin && IsInlineSpace(raw[end - 1])) --end;
+            const std::wstring value = AsciiLowerWide(raw.substr(begin, end - begin));
+            if (value.empty())
+            {
+                return 0;
+            }
+            if (value[0] == L'#')
+            {
+                if (value.size() == 4)
+                {
+                    const int r = HexDigit(value[1]);
+                    const int g = HexDigit(value[2]);
+                    const int b = HexDigit(value[3]);
+                    if (r < 0 || g < 0 || b < 0) return 0;
+                    return (static_cast<uint32_t>(r * 17) << 16)
+                        | (static_cast<uint32_t>(g * 17) << 8)
+                        | static_cast<uint32_t>(b * 17);
+                }
+                if (value.size() == 7)
+                {
+                    uint32_t rgb = 0;
+                    for (std::size_t i = 1; i < 7; ++i)
+                    {
+                        const int digit = HexDigit(value[i]);
+                        if (digit < 0) return 0;
+                        rgb = (rgb << 4) | static_cast<uint32_t>(digit);
+                    }
+                    return rgb;
+                }
+                return 0;
+            }
+            static const std::pair<const wchar_t*, uint32_t> kNamed[] = {
+                { L"black", 0x000000 }, { L"white", 0xFFFFFF }, { L"red", 0xFF0000 },
+                { L"green", 0x008000 }, { L"blue", 0x0000FF }, { L"yellow", 0xFFFF00 },
+                { L"orange", 0xFFA500 }, { L"purple", 0x800080 }, { L"gray", 0x808080 },
+                { L"grey", 0x808080 }, { L"pink", 0xFFC0CB }, { L"brown", 0xA52A2A },
+                { L"cyan", 0x00FFFF }, { L"aqua", 0x00FFFF }, { L"magenta", 0xFF00FF },
+                { L"teal", 0x008080 }, { L"navy", 0x000080 }, { L"olive", 0x808000 },
+                { L"maroon", 0x800000 }, { L"lime", 0x00FF00 }, { L"silver", 0xC0C0C0 },
+                { L"gold", 0xFFD700 }, { L"indigo", 0x4B0082 }, { L"violet", 0xEE82EE },
+                { L"coral", 0xFF7F50 }, { L"tomato", 0xFF6347 }, { L"crimson", 0xDC143C },
+                { L"salmon", 0xFA8072 }, { L"skyblue", 0x87CEEB },
+            };
+            for (const auto& entry : kNamed)
+            {
+                if (value == entry.first)
+                {
+                    return entry.second;
+                }
+            }
+            return 0;
+        }
+
+        /** @brief 从 <span ...> 的属性文本里取 style="color:..." 的颜色值。 */
+        uint32_t ParseSpanColor(const std::wstring& attrs)
+        {
+            std::size_t pos = 0;
+            while (pos < attrs.size())
+            {
+                while (pos < attrs.size() && IsInlineSpace(attrs[pos])) ++pos;
+                if (pos >= attrs.size()) break;
+                const std::size_t nameBegin = pos;
+                while (pos < attrs.size() && attrs[pos] != L'=' && !IsInlineSpace(attrs[pos])) ++pos;
+                const std::wstring name = AsciiLowerWide(attrs.substr(nameBegin, pos - nameBegin));
+                while (pos < attrs.size() && IsInlineSpace(attrs[pos])) ++pos;
+                if (pos >= attrs.size() || attrs[pos] != L'=')
+                {
+                    if (pos == nameBegin) ++pos;   // 无属性名时防死循环
+                    continue;
+                }
+                ++pos;
+                while (pos < attrs.size() && IsInlineSpace(attrs[pos])) ++pos;
+                if (pos >= attrs.size()) break;
+                std::wstring value;
+                if (attrs[pos] == L'"' || attrs[pos] == L'\'')
+                {
+                    const wchar_t quote = attrs[pos++];
+                    const std::size_t close = attrs.find(quote, pos);
+                    if (close == std::wstring::npos) break;
+                    value = attrs.substr(pos, close - pos);
+                    pos = close + 1;
+                }
+                else
+                {
+                    const std::size_t begin = pos;
+                    while (pos < attrs.size() && !IsInlineSpace(attrs[pos])) ++pos;
+                    value = attrs.substr(begin, pos - begin);
+                }
+                if (name != L"style") continue;
+                std::size_t declStart = 0;
+                while (declStart < value.size())
+                {
+                    std::size_t declEnd = value.find(L';', declStart);
+                    if (declEnd == std::wstring::npos) declEnd = value.size();
+                    const std::wstring decl = value.substr(declStart, declEnd - declStart);
+                    const std::size_t colon = decl.find(L':');
+                    if (colon != std::wstring::npos)
+                    {
+                        std::wstring prop = decl.substr(0, colon);
+                        std::size_t b = 0;
+                        while (b < prop.size() && IsInlineSpace(prop[b])) ++b;
+                        std::size_t e = prop.size();
+                        while (e > b && IsInlineSpace(prop[e - 1])) --e;
+                        prop = AsciiLowerWide(prop.substr(b, e - b));
+                        if (prop == L"color")
+                        {
+                            const uint32_t rgb = ParseCssColor(decl.substr(colon + 1));
+                            if (rgb != 0)
+                            {
+                                return rgb;
+                            }
+                        }
+                    }
+                    declStart = declEnd + 1;
+                }
+            }
+            return 0;
+        }
+
+        /** @brief 解析 <span style="color:..."> / </span>：标签从文本中剥离并给范围内 run 写入 textColor。 */
+        void ApplySpanColors(std::vector<PreviewRun>& runs)
+        {
+            std::vector<PreviewRun> output;
+            output.reserve(runs.size());
+            std::vector<uint32_t> colors{ 0 };   // 栈顶为当前覆盖色，0 表示无
+            auto emit = [&output, &colors](const std::wstring& text, const PreviewInlineStyle& style)
+            {
+                if (text.empty()) return;
+                PreviewInlineStyle s = style;
+                s.textColor = colors.back();
+                if (!output.empty() && output.back().style == s && output.back().mathSource.empty())
+                {
+                    output.back().text += text;
+                }
+                else
+                {
+                    output.push_back(PreviewRun{ text, s, {} });
+                }
+            };
+
+            for (const PreviewRun& run : runs)
+            {
+                if (!IsInlineTextRun(run))
+                {
+                    output.push_back(run);
+                    continue;
+                }
+                const std::wstring& text = run.text;
+                std::size_t start = 0;
+                std::size_t i = 0;
+                while (i < text.size())
+                {
+                    if (text[i] != L'<')
+                    {
+                        ++i;
+                        continue;
+                    }
+                    if (i + 1 < text.size() && text[i + 1] == L'/')
+                    {
+                        std::size_t j = i + 2;
+                        std::wstring name;
+                        while (j < text.size() && ((text[j] >= L'a' && text[j] <= L'z')
+                            || (text[j] >= L'A' && text[j] <= L'Z')))
+                        {
+                            name += text[j++];
+                        }
+                        while (j < text.size() && IsInlineSpace(text[j])) ++j;
+                        if (AsciiLowerWide(name) == L"span" && j < text.size() && text[j] == L'>')
+                        {
+                            emit(text.substr(start, i - start), run.style);
+                            if (colors.size() > 1) colors.pop_back();
+                            i = j + 1;
+                            start = i;
+                            continue;
+                        }
+                        ++i;
+                        continue;
+                    }
+                    std::size_t j = i + 1;
+                    std::wstring name;
+                    while (j < text.size() && ((text[j] >= L'a' && text[j] <= L'z')
+                        || (text[j] >= L'A' && text[j] <= L'Z')))
+                    {
+                        name += text[j++];
+                    }
+                    if (AsciiLowerWide(name) != L"span")
+                    {
+                        ++i;
+                        continue;
+                    }
+                    if (j < text.size() && text[j] == '>')
+                    {
+                        emit(text.substr(start, i - start), run.style);
+                        colors.push_back(0);
+                        i = j + 1;
+                        start = i;
+                        continue;
+                    }
+                    if (j < text.size() && IsInlineSpace(text[j]))
+                    {
+                        const std::size_t close = text.find(L'>', j);
+                        if (close != std::wstring::npos)
+                        {
+                            emit(text.substr(start, i - start), run.style);
+                            colors.push_back(ParseSpanColor(text.substr(j, close - j)));
+                            i = close + 1;
+                            start = i;
+                            continue;
+                        }
+                    }
+                    ++i;
+                }
+                emit(text.substr(start), run.style);
+            }
+            runs = std::move(output);
+        }
+
+        /** @brief 把 ==文字== 转为 highlight 标记（可嵌套其他行内样式）；未闭合的 == 还原为普通文本。 */
+        void ApplyHighlightMarks(std::vector<PreviewRun>& runs)
+        {
+            auto nextCharFrom = [&runs](std::size_t runIndex, std::size_t index) -> wchar_t
+            {
+                for (std::size_t r = runIndex; r < runs.size(); ++r)
+                {
+                    const std::wstring& t = runs[r].text;
+                    const std::size_t pos = (r == runIndex) ? index : 0;
+                    if (pos < t.size()) return t[pos];
+                }
+                return 0;
+            };
+            auto prevCharBefore = [&runs](std::size_t runIndex, std::size_t index) -> wchar_t
+            {
+                for (std::size_t r = runIndex + 1; r-- > 0;)
+                {
+                    const std::wstring& t = runs[r].text;
+                    const std::size_t pos = (r == runIndex) ? index : t.size();
+                    if (pos > 0 && pos <= t.size()) return t[pos - 1];
+                }
+                return 0;
+            };
+
+            std::vector<PreviewRun> output;
+            output.reserve(runs.size());
+            bool open = false;
+            std::size_t openOutIndex = 0;
+            PreviewInlineStyle openStyle;
+            auto emit = [&output](const std::wstring& text, const PreviewInlineStyle& style, bool highlight)
+            {
+                if (text.empty()) return;
+                PreviewInlineStyle s = style;
+                s.highlight = highlight;
+                if (!output.empty() && output.back().style == s && output.back().mathSource.empty())
+                {
+                    output.back().text += text;
+                }
+                else
+                {
+                    output.push_back(PreviewRun{ text, s, {} });
+                }
+            };
+
+            for (std::size_t ri = 0; ri < runs.size(); ++ri)
+            {
+                const PreviewRun& run = runs[ri];
+                if (!IsInlineTextRun(run))
+                {
+                    output.push_back(run);
+                    continue;
+                }
+                const std::wstring& text = run.text;
+                std::size_t segmentStart = 0;
+                std::size_t i = 0;
+                while (i < text.size())
+                {
+                    if (text[i] != L'=' || i + 1 >= text.size() || text[i + 1] != L'=')
+                    {
+                        ++i;
+                        continue;
+                    }
+                    const wchar_t prevCh = (i > 0) ? text[i - 1] : prevCharBefore(ri, i);
+                    const wchar_t nextCh = (i + 2 < text.size()) ? text[i + 2] : nextCharFrom(ri, i + 2);
+                    if (prevCh == L'=' || nextCh == L'=')
+                    {
+                        ++i;   // 三个及以上连续的 = 不是定界符
+                        continue;
+                    }
+                    if (!open)
+                    {
+                        if (nextCh == 0 || IsInlineSpace(nextCh))
+                        {
+                            i += 2;   // 后面无内容或空白：按普通文本
+                            continue;
+                        }
+                        emit(text.substr(segmentStart, i - segmentStart), run.style, false);
+                        openOutIndex = output.size();
+                        openStyle = run.style;
+                        open = true;
+                        i += 2;
+                        segmentStart = i;
+                        continue;
+                    }
+                    if (prevCh == 0 || IsInlineSpace(prevCh))
+                    {
+                        i += 2;   // 高亮内部前面是空白的 == 不闭合
+                        continue;
+                    }
+                    emit(text.substr(segmentStart, i - segmentStart), run.style, true);
+                    open = false;
+                    i += 2;
+                    segmentStart = i;
+                }
+                emit(text.substr(segmentStart), run.style, open);
+            }
+
+            if (open)
+            {
+                // 未闭合：恢复字面 "==" 并清除该段 highlight
+                std::vector<PreviewRun> fixed;
+                fixed.reserve(output.size() + 1);
+                auto pushMerged = [&fixed](PreviewRun candidate)
+                {
+                    if (!fixed.empty() && fixed.back().style == candidate.style
+                        && fixed.back().mathSource.empty() && candidate.mathSource.empty())
+                    {
+                        fixed.back().text += candidate.text;
+                    }
+                    else
+                    {
+                        fixed.push_back(std::move(candidate));
+                    }
+                };
+                for (std::size_t k = 0; k < openOutIndex && k < output.size(); ++k)
+                {
+                    pushMerged(std::move(output[k]));
+                }
+                PreviewInlineStyle literalStyle = openStyle;
+                literalStyle.highlight = false;
+                pushMerged(PreviewRun{ L"==", literalStyle, {} });
+                for (std::size_t k = openOutIndex; k < output.size(); ++k)
+                {
+                    PreviewRun restored = std::move(output[k]);
+                    restored.style.highlight = false;
+                    pushMerged(std::move(restored));
+                }
+                output = std::move(fixed);
+            }
+            runs = std::move(output);
+        }
+
+        void ApplyInlineExtensions(std::vector<PreviewRun>& runs)
+        {
+            ApplySpanColors(runs);
+            ApplyHighlightMarks(runs);
+        }
+
         class PreviewBuilder
         {
         public:
@@ -1708,6 +2111,10 @@ namespace easypad
                     return;
                 }
 
+                if (current_.style != PreviewLineStyle::CODE)
+                {
+                    ApplyInlineExtensions(current_.runs);
+                }
                 trimCurrentLine();
                 if (!current_.runs.empty() || current_.style == PreviewLineStyle::CODE)
                 {
@@ -1896,6 +2303,7 @@ namespace easypad
             /** @brief 剥离单元格末尾的隐形合并标记，换算跨行/跨列数。 */
             void finalizeTableCell(TableCell& cell)
             {
+                ApplyInlineExtensions(cell.runs);
                 int horizontal = 0;
                 int vertical = 0;
                 bool stopped = false;

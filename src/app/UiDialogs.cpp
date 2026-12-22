@@ -703,7 +703,7 @@ namespace easypad
         nameRow->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
         nameRow->AddChild(MakeLabel(L"EasyPad", 26.0f, GetUiPalette().text, true,
             fonts::Role::LATIN));
-        auto version = MakeLabel(L"v2.1.0", 10.5f, GetUiPalette().accent, true,
+        auto version = MakeLabel(L"v2.1.1", 10.5f, GetUiPalette().accent, true,
             fonts::Role::LATIN);
         version->SetBackgroundColor(GetUiPalette().surfaceAlt);
         version->SetBackgroundCornerRadius(8.0f);
@@ -3062,5 +3062,165 @@ namespace easypad
         // 选项较多：收紧外边距与行间距，保证 680 高度内完整展示不裁切。
         RunDialog(dialog, owner, nullptr, ZufyUI::Thickness(26, 14, 26, 14), 8.0f);
         return accepted;
+    }
+
+    void ShowPrintSettingsDialog(ZufyUI::Window& owner, PrintSettingsHost& host)
+    {
+        auto dialog = CreateModalWindow(owner, 580, 520, L"打印设置");
+        if (!dialog)
+        {
+            return;
+        }
+        auto root = dialog->GetRootColumnBox();
+
+        const auto makeCheckRow = [](const std::wstring& text, bool checked,
+            std::shared_ptr<ZufyUI::CheckBox>& outCheck) -> std::shared_ptr<ZufyUI::RowBox>
+        {
+            outCheck = std::make_shared<ZufyUI::CheckBox>(checked);
+            outCheck->SetSize(16.0f);
+            outCheck->SetCornerRadius(5.0f);
+            outCheck->SetBoxColor(GetUiPalette().accent);
+            outCheck->SetHoverBoxColor(GetUiPalette().accentHover);
+            outCheck->SetBorderColor(GetUiPalette().border);
+            outCheck->SetCheckColor(Hex(0xFFFFFF));
+            auto row = std::make_shared<ZufyUI::RowBox>();
+            row->SetHeight(24.0f);
+            row->SetSpacing(6.0f);
+            row->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+            row->AddChild(outCheck);
+            row->AddChild(MakeLabel(text, 12.0f, GetUiPalette().text));
+            return row;
+        };
+        const auto makeTextBox = [](const std::wstring& text, const std::wstring& placeholder)
+            -> std::shared_ptr<ZufyUI::TextBox>
+        {
+            auto box = std::make_shared<ZufyUI::TextBox>();
+            box->SetHeight(32.0f);
+            box->SetFont(Font(12.5f));
+            box->SetText(text);
+            box->SetPlaceholder(placeholder);
+            box->SetBackgroundColor(GetUiPalette().surface);
+            box->SetBorderColor(GetUiPalette().border);
+            box->SetTextColor(GetUiPalette().text);
+            box->SetPlaceholderColor(GetUiPalette().textSecondary);
+            box->SetHorizontalStretchWeight(1.0f);
+            return box;
+        };
+
+        // 打印范围
+        std::shared_ptr<ZufyUI::CheckBox> selectionCheck;
+        auto selectionRow = makeCheckRow(L"仅打印选区（使用编辑器当前选中内容）", host.selectionOnly && host.hasSelection,
+            selectionCheck);
+        if (!host.hasSelection)
+        {
+            selectionCheck->SetEnabled(false);
+        }
+        root->AddChild(selectionRow);
+
+        // 纸张
+        auto paperCombo = std::make_shared<ZufyUI::ComboBox>();
+        for (const PrintPaperSize size : { PrintPaperSize::A4, PrintPaperSize::A5,
+            PrintPaperSize::B5, PrintPaperSize::LETTER })
+        {
+            paperCombo->AddItem(PrintPaperDisplayName(size));
+        }
+        paperCombo->SetSelectedIndex(static_cast<int>(host.settings.paper));
+        paperCombo->SetHorizontalStretchWeight(1.0f);
+        StyleComboBox(paperCombo);
+        root->AddChild(MakeFormRow(L"纸张大小", paperCombo, 100.0f));
+
+        // 边距
+        const auto makeMarginBox = [](double value) -> std::shared_ptr<ZufyUI::NumberBox>
+        {
+            auto box = std::make_shared<ZufyUI::NumberBox>(value);
+            box->SetRange(5.0, 60.0);
+            box->SetStep(1.0);
+            box->SetDecimals(0);
+            box->SetWidth(84.0f);
+            StyleNumberBox(box);
+            return box;
+        };
+        auto marginTopBox = makeMarginBox(host.settings.marginTopMm);
+        auto marginBottomBox = makeMarginBox(host.settings.marginBottomMm);
+        auto marginLeftBox = makeMarginBox(host.settings.marginLeftMm);
+        auto marginRightBox = makeMarginBox(host.settings.marginRightMm);
+        auto marginRow1 = std::make_shared<ZufyUI::RowBox>();
+        marginRow1->SetHeight(34.0f);
+        marginRow1->SetSpacing(10.0f);
+        marginRow1->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+        auto marginLabel1 = MakeLabel(L"边距（mm）", 12.0f, GetUiPalette().text);
+        marginLabel1->SetWidth(100.0f);
+        marginRow1->AddChild(marginLabel1);
+        for (const auto& pair : { std::pair<const wchar_t*, std::shared_ptr<ZufyUI::NumberBox>>{ L"上", marginTopBox },
+            { L"下", marginBottomBox }, { L"左", marginLeftBox }, { L"右", marginRightBox } })
+        {
+            marginRow1->AddChild(MakeLabel(pair.first, 12.0f, GetUiPalette().textSecondary));
+            marginRow1->AddChild(pair.second);
+            auto gap = MakeLabel(L"", 12.0f, GetUiPalette().text);
+            gap->SetWidth(4.0f);
+            marginRow1->AddChild(gap);
+        }
+        root->AddChild(marginRow1);
+
+        // 页眉
+        std::shared_ptr<ZufyUI::CheckBox> headerCheck;
+        auto headerCheckRow = makeCheckRow(L"显示页眉", host.settings.headerEnabled, headerCheck);
+        auto headerBox = makeTextBox(host.settings.headerText,
+            host.documentTitle.empty() ? L"留空则使用文档名" : host.documentTitle);
+        auto headerRow = std::make_shared<ZufyUI::RowBox>();
+        headerRow->SetHeight(36.0f);
+        headerRow->SetSpacing(12.0f);
+        headerRow->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+        headerRow->AddChild(headerCheckRow);
+        headerRow->AddChild(headerBox);
+        root->AddChild(headerRow);
+
+        // 页脚与页码
+        std::shared_ptr<ZufyUI::CheckBox> pageNumberCheck;
+        auto pageNumberRow = makeCheckRow(L"显示页码", host.settings.pageNumbersEnabled, pageNumberCheck);
+        root->AddChild(pageNumberRow);
+        auto footerBox = makeTextBox(host.settings.footerText, L"页脚附加文字（可选）");
+        root->AddChild(MakeFormRow(L"页脚文字", footerBox, 100.0f));
+
+        auto hint = MakeLabel(L"导出 PDF 将使用系统「Microsoft Print to PDF」驱动；Markdown 文档按预览版式分页。",
+            11.0f, GetUiPalette().textSecondary);
+        hint->SetTextOverflow(ZufyUI::Label::TextOverflow::Wrap);
+        root->AddChild(hint);
+
+        auto footer = std::make_shared<ZufyUI::RowBox>();
+        footer->SetHeight(36.0f);
+        footer->SetSpacing(10.0f);
+        footer->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+        auto footerStretch = MakeLabel(L"", 12.0f, GetUiPalette().text);
+        footerStretch->SetHeight(1.0f);
+        footerStretch->SetHorizontalStretchWeight(1.0f);
+        footer->AddChild(footerStretch);
+
+        auto cancel = MakeGhostButton(L"取消", 88.0f);
+        cancel->Connect(cancel->Clicked, [dialog]() { dialog->Close(); });
+        footer->AddChild(cancel);
+
+        auto confirm = MakePrimaryButton(L"确定", 96.0f);
+        confirm->Connect(confirm->Clicked,
+            [dialog, &host, selectionCheck, paperCombo, marginTopBox, marginBottomBox, marginLeftBox,
+                marginRightBox, headerCheck, headerBox, pageNumberCheck, footerBox]()
+            {
+                host.settings.paper = static_cast<PrintPaperSize>(std::clamp(paperCombo->GetSelectedIndex(), 0, 3));
+                host.settings.marginTopMm = marginTopBox->GetValue();
+                host.settings.marginBottomMm = marginBottomBox->GetValue();
+                host.settings.marginLeftMm = marginLeftBox->GetValue();
+                host.settings.marginRightMm = marginRightBox->GetValue();
+                host.settings.headerEnabled = headerCheck->IsChecked();
+                host.settings.headerText = headerBox->GetText();
+                host.settings.pageNumbersEnabled = pageNumberCheck->IsChecked();
+                host.settings.footerText = footerBox->GetText();
+                host.selectionOnly = selectionCheck->IsChecked() && host.hasSelection;
+                host.accepted = true;
+                dialog->Close();
+            });
+        footer->AddChild(confirm);
+        root->AddChild(footer);
+
+        RunDialog(dialog, owner);
     }
 }

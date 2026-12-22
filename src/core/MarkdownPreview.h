@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -50,6 +51,10 @@ namespace easypad
         bool taskCheckbox = false;
         /** @brief 任务列表复选框已勾选。 */
         bool taskChecked = false;
+        /** @brief 高亮写法 ==文字==。 */
+        bool highlight = false;
+        /** @brief 自定义文字颜色（<span style="color:...">）；0 表示未指定，否则为 0xRRGGBB。 */
+        uint32_t textColor = 0;
 
         bool operator==(const PreviewInlineStyle& other) const = default;
     };
