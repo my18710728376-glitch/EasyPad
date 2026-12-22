@@ -421,6 +421,14 @@ namespace easypad
         };
         /** @brief 最近一次预览构建的任务列表项（键为预览输出行索引）。 */
         std::map<int, PreviewTaskMarker> previewTaskMarkers_;
+        /** @brief 预览链接在输出行内的字符区间（键为预览输出行索引）。 */
+        struct PreviewLinkRange
+        {
+            int runStart = 0;
+            int runLength = 0;
+            std::wstring url;
+        };
+        std::map<int, std::vector<PreviewLinkRange>> previewLinks_;
         /** @brief 预览图片缓存（键为解析后的绝对路径或 data URI）。 */
         std::unordered_map<std::wstring, std::shared_ptr<ZufyUI::Image>> previewImageCache_;
         std::shared_ptr<ZufyUI::Card> problemsCard_;
@@ -459,6 +467,7 @@ namespace easypad
         std::shared_ptr<ZufyUI::Button> headingButton_;
         std::shared_ptr<ZufyUI::Button> boldButton_;
         std::shared_ptr<ZufyUI::Button> italicButton_;
+        std::shared_ptr<ZufyUI::Button> strikethroughButton_;
         std::shared_ptr<ZufyUI::Button> linkButton_;
         std::shared_ptr<ZufyUI::Button> textColorButton_;
         std::shared_ptr<ZufyUI::Button> orderedButton_;
@@ -466,6 +475,7 @@ namespace easypad
         std::shared_ptr<ZufyUI::Button> taskButton_;
         std::shared_ptr<ZufyUI::Button> quoteButton_;
         std::shared_ptr<ZufyUI::Button> codeButton_;
+        std::shared_ptr<ZufyUI::Button> footnoteButton_;
         std::shared_ptr<ZufyUI::Button> insertTableButton_;
         std::shared_ptr<ZufyUI::Button> insertCodeBlockButton_;
         std::shared_ptr<ZufyUI::Button> insertMermaidButton_;

@@ -2144,6 +2144,91 @@ namespace easypad
         FocusEditor();
     }
 
+    void EditorHost::InsertFootnote()
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+
+        const std::size_t end = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETSELECTIONEND, 0, 0));
+        const std::size_t length = static_cast<std::size_t>(
+            SendMessageW(sciWindow_, SCI_GETLENGTH, 0, 0));
+        const std::string text = GetRange(0, length);
+
+        // 扫描已有的 [^n] 引用与定义，取最大编号 + 1，避免重复编号。
+        int nextId = 1;
+        std::size_t pos = 0;
+        while ((pos = text.find("[^", pos)) != std::string::npos)
+        {
+            std::size_t i = pos + 2;
+            const std::size_t digitsBegin = i;
+            while (i < text.size() && text[i] >= '0' && text[i] <= '9')
+            {
+                ++i;
+            }
+            if (i > digitsBegin && i < text.size() && text[i] == ']')
+            {
+                int id = 0;
+                for (std::size_t k = digitsBegin; k < i && id <= 100000; ++k)
+                {
+                    id = id * 10 + (text[k] - '0');
+                }
+                if (id >= nextId)
+                {
+                    nextId = id + 1;
+                }
+                pos = i + 1;
+            }
+            else
+            {
+                ++pos;
+            }
+        }
+
+        const std::string marker = "[^" + std::to_string(nextId) + "]";
+        const std::string placeholder = "脚注内容";
+        const std::string definition = marker + ": " + placeholder;
+
+        std::string tail;
+        if (end >= length)
+        {
+            // 引用插在文档末尾时，定义需与引用之间保留空行分隔。
+            tail = "\n\n" + definition;
+        }
+        else if (text.empty())
+        {
+            tail = definition;
+        }
+        else if (text.size() >= 2 && text[text.size() - 1] == '\n'
+            && text[text.size() - 2] == '\n')
+        {
+            tail = definition;
+        }
+        else if (text.back() == '\n')
+        {
+            tail = "\n" + definition;
+        }
+        else
+        {
+            tail = "\n\n" + definition;
+        }
+        const std::size_t tailOffset = tail.size() - definition.size();
+
+        SendMessageW(sciWindow_, SCI_BEGINUNDOACTION, 0, 0);
+        // 先追加定义，再在选区末尾插入引用；引用插入会把文末定义整体后移。
+        ReplaceRange(length, length, tail);
+        ReplaceRange(end, end, marker);
+        const std::size_t definitionPos = length + marker.size() + tailOffset;
+        const std::size_t placeholderStart = definitionPos + marker.size() + 2;
+        SendMessageW(sciWindow_, SCI_SETSEL, static_cast<WPARAM>(placeholderStart),
+            static_cast<sptr_t>(placeholderStart + placeholder.size()));
+        SendMessageW(sciWindow_, SCI_SCROLLCARET, 0, 0);
+        SendMessageW(sciWindow_, SCI_ENDUNDOACTION, 0, 0);
+        FocusEditor();
+    }
+
     bool EditorHost::IsWholeWordMatchAt(std::size_t start, std::size_t end) const
     {
         if (sciWindow_ == nullptr || start >= end)

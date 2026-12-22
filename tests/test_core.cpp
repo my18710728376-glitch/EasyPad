@@ -579,7 +579,11 @@ TEST_CASE("Markdown 预览：标题、任务、代码与内联样式", "[markdow
         "**粗体** 与 [链接](https://example.com) 以及 `code`\n\n"
         "```json\n"
         "{\"a\": 1}\n"
-        "```\n";
+        "```\n\n"
+        "- 一级\n"
+        "  - 二级\n"
+        "    - 三级\n"
+        "      - 四级\n";
 
     const PreviewDocument document = buildMarkdownPreview(markdown);
     REQUIRE_FALSE(document.lines.empty());
@@ -587,6 +591,34 @@ TEST_CASE("Markdown 预览：标题、任务、代码与内联样式", "[markdow
     REQUIRE(hasLineWith(document, PreviewLineStyle::LIST_ITEM, L"\u2611"));
     REQUIRE(hasLineWith(document, PreviewLineStyle::LIST_ITEM, L"\u2610"));
     REQUIRE(hasLineWith(document, PreviewLineStyle::CODE, L"\"a\""));
+
+    // 无序列表按嵌套层级循环使用实心圆 / 空心圆 / 实心方块作为标记。
+    std::vector<std::wstring> bulletPrefixes;
+    for (const PreviewLine& line : document.lines)
+    {
+        if (line.style != PreviewLineStyle::LIST_ITEM || line.runs.empty()
+            || !line.runs.front().style.marker)
+        {
+            continue;
+        }
+        std::wstring all;
+        for (const PreviewRun& run : line.runs)
+        {
+            all += run.text;
+        }
+        if (all.find(L"一级") != std::wstring::npos
+            || all.find(L"二级") != std::wstring::npos
+            || all.find(L"三级") != std::wstring::npos
+            || all.find(L"四级") != std::wstring::npos)
+        {
+            bulletPrefixes.push_back(line.runs.front().text);
+        }
+    }
+    REQUIRE(bulletPrefixes.size() == 4);
+    CHECK(bulletPrefixes[0].find(L"\u2022") != std::wstring::npos);
+    CHECK(bulletPrefixes[1].find(L"\u25E6") != std::wstring::npos);
+    CHECK(bulletPrefixes[2].find(L"\u25AA") != std::wstring::npos);
+    CHECK(bulletPrefixes[3].find(L"\u2022") != std::wstring::npos);
 
     bool strongFound = false;
     bool linkFound = false;
@@ -603,6 +635,350 @@ TEST_CASE("Markdown 预览：标题、任务、代码与内联样式", "[markdow
     REQUIRE(strongFound);
     REQUIRE(linkFound);
     REQUIRE(codeFound);
+}
+
+TEST_CASE("Markdown 删除线：嵌套、单/双波浪线、转义、未闭合与代码隔离", "[markdown][inline]")
+{
+    using namespace easypad;
+
+    const std::string markdown =
+        "~~删除~~ 与 ~~**粗体** *斜体*~~ 以及 `~~代码内~~`\n\n"
+        "单个 ~非删除~、\\~\\~转义\\~\\~ 与 ~~未闭合\n";
+    const PreviewDocument document = buildMarkdownPreview(markdown);
+    REQUIRE(document.lines.size() >= 2);
+
+    bool strikeDelete = false;
+    bool strongStrike = false;
+    bool emphasisStrike = false;
+    bool codeNoStrike = false;
+    for (const PreviewRun& run : document.lines[0].runs)
+    {
+        if (run.style.strikethrough && run.text.find(L"删除") != std::wstring::npos)
+        {
+            strikeDelete = true;
+        }
+        if (run.style.strikethrough && run.style.strong
+            && run.text.find(L"粗体") != std::wstring::npos)
+        {
+            strongStrike = true;
+        }
+        if (run.style.strikethrough && run.style.emphasis
+            && run.text.find(L"斜体") != std::wstring::npos)
+        {
+            emphasisStrike = true;
+        }
+        if (run.style.code && run.text == L"~~代码内~~" && !run.style.strikethrough)
+        {
+            codeNoStrike = true;
+        }
+    }
+    CHECK(strikeDelete);
+    CHECK(strongStrike);
+    CHECK(emphasisStrike);
+    CHECK(codeNoStrike);
+
+    std::wstring plain;
+    bool singleTildeStrike = false;
+    bool escapedStrike = false;
+    bool unclosedFound = false;
+    bool unclosedStrike = false;
+    for (const PreviewRun& run : document.lines[2].runs)
+    {
+        plain += run.text;
+        if (run.style.strikethrough && run.text.find(L"非删除") != std::wstring::npos)
+        {
+            singleTildeStrike = true;
+        }
+        if (run.style.strikethrough && run.text.find(L"转义") != std::wstring::npos)
+        {
+            escapedStrike = true;
+        }
+        if (run.text.find(L"未闭合") != std::wstring::npos)
+        {
+            unclosedFound = true;
+            unclosedStrike = unclosedStrike || run.style.strikethrough;
+        }
+    }
+    CHECK(singleTildeStrike);
+    CHECK_FALSE(escapedStrike);
+    CHECK(plain.find(L"~~转义~~") != std::wstring::npos);
+    CHECK(unclosedFound);
+    CHECK(plain.find(L"~~未闭合") != std::wstring::npos);
+    CHECK_FALSE(unclosedStrike);
+}
+
+TEST_CASE("Markdown 行内代码：多反引号、嵌套、表格与未闭合回退", "[markdown][inline]")
+{
+    using namespace easypad;
+
+    const std::string markdown =
+        "`code` 与 ``a ` b`` 与 **`粗体内代码`**\n\n"
+        "| 名称 | 值 |\n"
+        "| --- | --- |\n"
+        "| `x` | **`y`** |\n";
+    const PreviewDocument document = buildMarkdownPreview(markdown);
+    REQUIRE_FALSE(document.lines.empty());
+
+    bool simpleCode = false;
+    bool doubleBacktick = false;
+    bool strongCode = false;
+    for (const PreviewRun& run : document.lines[0].runs)
+    {
+        if (run.style.code && !run.style.strong && run.text == L"code")
+        {
+            simpleCode = true;
+        }
+        if (run.style.code && run.text == L"a ` b")
+        {
+            doubleBacktick = true;
+        }
+        if (run.style.code && run.style.strong && run.text == L"粗体内代码")
+        {
+            strongCode = true;
+        }
+    }
+    CHECK(simpleCode);
+    CHECK(doubleBacktick);
+    CHECK(strongCode);
+
+    const PreviewDocument unclosed = buildMarkdownPreview("未闭合 `code 与文本\n");
+    REQUIRE(unclosed.lines.size() == 1);
+    std::wstring unclosedPlain;
+    bool unclosedHasCode = false;
+    for (const PreviewRun& run : unclosed.lines[0].runs)
+    {
+        unclosedPlain += run.text;
+        unclosedHasCode = unclosedHasCode || run.style.code;
+    }
+    CHECK(unclosedPlain.find(L"`code") != std::wstring::npos);
+    CHECK_FALSE(unclosedHasCode);
+
+    const PreviewDocument escaped = buildMarkdownPreview("\\`转义\\` 与 \\`\\`\n");
+    REQUIRE(escaped.lines.size() == 1);
+    std::wstring escapedPlain;
+    bool escapedHasCode = false;
+    for (const PreviewRun& run : escaped.lines[0].runs)
+    {
+        escapedPlain += run.text;
+        escapedHasCode = escapedHasCode || run.style.code;
+    }
+    CHECK(escapedPlain.find(L"`转义`") != std::wstring::npos);
+    CHECK(escapedPlain.find(L"``") != std::wstring::npos);
+    CHECK_FALSE(escapedHasCode);
+
+    REQUIRE(document.tables.size() == 1);
+    REQUIRE(document.tables[0].cells.size() >= 4);
+    const PreviewTableCell& firstCell = document.tables[0].cells[2];
+    const PreviewTableCell& secondCell = document.tables[0].cells[3];
+    bool tableCode = false;
+    bool tableStrongCode = false;
+    for (const PreviewRun& run : firstCell.runs)
+    {
+        tableCode = tableCode || (run.style.code && run.text == L"x");
+    }
+    for (const PreviewRun& run : secondCell.runs)
+    {
+        tableStrongCode = tableStrongCode
+            || (run.style.code && run.style.strong && run.text == L"y");
+    }
+    CHECK(tableCode);
+    CHECK(tableStrongCode);
+}
+
+TEST_CASE("Markdown 链接：目标地址、标题、自动链接、引用与表格", "[markdown][link]")
+{
+    using namespace easypad;
+
+    const std::string markdown =
+        "[链接](https://example.com/path?x=1&y=2 \"标题\") 与 "
+        "[**粗体** `code`](https://example.com/nested)\n\n"
+        "自动链接 <https://example.com/a?b=1&c=2> 与 <user@example.com> 与 "
+        "[引用][ref] 与 [空]() 与 \\[不是链接\\](https://example.com/x)\n\n"
+        "[ref]: https://example.com/ref \"参考标题\"\n\n"
+        "| 单元格 |\n"
+        "| --- |\n"
+        "| [表内链接](https://example.com/table) |\n";
+    const PreviewDocument document = buildMarkdownPreview(markdown);
+
+    bool titledLink = false;
+    bool nestedStrongLink = false;
+    bool nestedCodeLink = false;
+    for (const PreviewRun& run : document.lines[0].runs)
+    {
+        if (run.style.link && run.text == L"链接"
+            && run.linkUrl == L"https://example.com/path?x=1&y=2"
+            && run.linkTitle == L"标题")
+        {
+            titledLink = true;
+        }
+        if (run.style.link && run.style.strong && run.text == L"粗体"
+            && run.linkUrl == L"https://example.com/nested")
+        {
+            nestedStrongLink = true;
+        }
+        if (run.style.link && run.style.code && run.text == L"code"
+            && run.linkUrl == L"https://example.com/nested")
+        {
+            nestedCodeLink = true;
+        }
+    }
+    CHECK(titledLink);
+    CHECK(nestedStrongLink);
+    CHECK(nestedCodeLink);
+
+    bool autoLink = false;
+    bool mailLink = false;
+    bool referenceLink = false;
+    bool emptyTarget = false;
+    bool escapedNotLink = false;
+    std::wstring plain;
+    for (const PreviewRun& run : document.lines[2].runs)
+    {
+        plain += run.text;
+        if (run.style.link && run.text == L"https://example.com/a?b=1&c=2"
+            && run.linkUrl == L"https://example.com/a?b=1&c=2")
+        {
+            autoLink = true;
+        }
+        if (run.style.link && run.text == L"user@example.com"
+            && run.linkUrl == L"mailto:user@example.com")
+        {
+            mailLink = true;
+        }
+        if (run.style.link && run.text == L"引用"
+            && run.linkUrl == L"https://example.com/ref"
+            && run.linkTitle == L"参考标题")
+        {
+            referenceLink = true;
+        }
+        if (run.style.link && run.text == L"空" && run.linkUrl.empty())
+        {
+            emptyTarget = true;
+        }
+        if (!run.linkUrl.empty() && run.text.find(L"不是链接") != std::wstring::npos)
+        {
+            escapedNotLink = true;
+        }
+    }
+    CHECK(autoLink);
+    CHECK(mailLink);
+    CHECK(referenceLink);
+    CHECK(emptyTarget);
+    CHECK_FALSE(escapedNotLink);
+    CHECK(plain.find(L"[不是链接](https://example.com/x)") != std::wstring::npos);
+
+    REQUIRE(document.tables.size() == 1);
+    REQUIRE(document.tables[0].cells.size() >= 2);
+    bool tableLink = false;
+    for (const PreviewRun& run : document.tables[0].cells[1].runs)
+    {
+        tableLink = tableLink || (run.style.link && run.text == L"表内链接"
+            && run.linkUrl == L"https://example.com/table");
+    }
+    CHECK(tableLink);
+}
+
+TEST_CASE("Markdown 脚注：引用编号、定义区、重复引用与边界", "[markdown][footnote]")
+{
+    using namespace easypad;
+
+    const std::string markdown =
+        "正文[^note] 与重复[^note] 与第二[^2]。缺失[^missing]。\n\n"
+        "[^2]: 第二个脚注，含 **粗体** 与 `code`。\n\n"
+        "[^note]: 命名脚注内容，含 [链接](https://example.com/fn)。\n\n"
+        "[^unused]: 未被引用。\n";
+    const PreviewDocument document = buildMarkdownPreview(markdown);
+    REQUIRE(document.lines.size() >= 5);
+
+    int ref1 = 0;
+    int ref2 = 0;
+    int footnoteRefs = 0;
+    std::wstring firstPlain;
+    for (const PreviewRun& run : document.lines[0].runs)
+    {
+        firstPlain += run.text;
+        if (run.style.footnoteRef)
+        {
+            ++footnoteRefs;
+            if (run.text == L"[1]") ++ref1;
+            if (run.text == L"[2]") ++ref2;
+        }
+    }
+    CHECK(ref1 == 2);
+    CHECK(ref2 == 1);
+    CHECK(footnoteRefs == 3);
+    CHECK(firstPlain.find(L"[^missing]") != std::wstring::npos);
+    CHECK(firstPlain.find(L"[^note]:") == std::wstring::npos);
+    CHECK(firstPlain.find(L"[3]") == std::wstring::npos);
+
+    bool hasRule = false;
+    std::vector<const PreviewLine*> definitions;
+    for (const PreviewLine& line : document.lines)
+    {
+        hasRule = hasRule || line.style == PreviewLineStyle::HORIZONTAL_RULE;
+        if (line.style == PreviewLineStyle::FOOTNOTE)
+        {
+            definitions.push_back(&line);
+        }
+    }
+    CHECK(hasRule);
+    REQUIRE(definitions.size() == 2);
+
+    std::wstring def1Text;
+    bool def1Label = false;
+    bool def1Link = false;
+    for (const PreviewRun& run : definitions[0]->runs)
+    {
+        def1Text += run.text;
+        if (run.style.footnoteRef && run.text == L"[1] ")
+        {
+            def1Label = true;
+        }
+        if (run.style.link && run.text == L"链接"
+            && run.linkUrl == L"https://example.com/fn")
+        {
+            def1Link = true;
+        }
+    }
+    CHECK(def1Label);
+    CHECK(def1Link);
+    CHECK(def1Text.find(L"命名脚注内容") != std::wstring::npos);
+
+    std::wstring def2Text;
+    bool def2Label = false;
+    bool def2Strong = false;
+    bool def2Code = false;
+    for (const PreviewRun& run : definitions[1]->runs)
+    {
+        def2Text += run.text;
+        if (run.style.footnoteRef && run.text == L"[2] ")
+        {
+            def2Label = true;
+        }
+        if (run.style.strong && run.text == L"粗体")
+        {
+            def2Strong = true;
+        }
+        if (run.style.code && run.text == L"code")
+        {
+            def2Code = true;
+        }
+    }
+    CHECK(def2Label);
+    CHECK(def2Strong);
+    CHECK(def2Code);
+    CHECK(def2Text.find(L"第二个脚注") != std::wstring::npos);
+
+    std::wstring allText;
+    for (const PreviewLine& line : document.lines)
+    {
+        for (const PreviewRun& run : line.runs)
+        {
+            allText += run.text;
+        }
+    }
+    CHECK(allText.find(L"未被引用") == std::wstring::npos);
+    CHECK(allText.find(L"[^unused]") == std::wstring::npos);
 }
 
 TEST_CASE("Markdown 大纲：标题层级、行号与代码块过滤", "[markdown]")
@@ -3523,6 +3899,46 @@ TEST_CASE("Mermaid 流程图：放大字号与间距后渲染尺寸增大", "[ma
     CHECK(enlarged.width >= compact.width);
     CHECK(enlarged.height > compact.height);
     CHECK(enlarged.nodes[0].y < enlarged.nodes[1].y);
+}
+
+TEST_CASE("Mermaid：打印尺寸下的流程图 / 时序图布局与非法源码回退", "[markdown][mermaid][print]")
+{
+    using namespace easypad;
+
+    const float printWidth = 600.0f;
+    const std::string flowchartSource =
+        "flowchart TD\n"
+        "  A[开始导出] --> B{解析图表}\n"
+        "  B -->|是| C[渲染流程图]\n";
+    MermaidFlowchart chart;
+    REQUIRE(parseMermaidFlowchart(flowchartSource, chart));
+    const MermaidLayout layout = layoutMermaidFlowchart(chart, printWidth, 16.0f);
+    REQUIRE(layout.nodes.size() == 3);
+    CHECK(layout.width > 0.0f);
+    CHECK(layout.width <= printWidth);
+    CHECK(layout.height > 0.0f);
+
+    const std::string sequenceSource =
+        "sequenceDiagram\n"
+        "  participant U as 用户\n"
+        "  participant P as 导出器\n"
+        "  U->>P: 导出 Markdown\n"
+        "  P-->>U: 渲染后的图表\n";
+    MermaidFlowchart notFlowchart;
+    CHECK_FALSE(parseMermaidFlowchart(sequenceSource, notFlowchart));
+    MermaidSequence sequence;
+    REQUIRE(parseMermaidSequence(sequenceSource, sequence));
+    const MermaidSequenceLayout sequenceLayout = layoutMermaidSequence(sequence, printWidth, 13.0f);
+    REQUIRE(sequenceLayout.centerX.size() == 2);
+    REQUIRE(sequenceLayout.messageY.size() == 2);
+    CHECK(sequenceLayout.width > 0.0f);
+    CHECK(sequenceLayout.width <= printWidth);
+    CHECK(sequenceLayout.height > sequenceLayout.boxHeight);
+
+    MermaidFlowchart invalidFlowchart;
+    MermaidSequence invalidSequence;
+    CHECK_FALSE(parseMermaidFlowchart("not a supported diagram", invalidFlowchart));
+    CHECK_FALSE(parseMermaidSequence("not a supported diagram", invalidSequence));
 }
 
 namespace

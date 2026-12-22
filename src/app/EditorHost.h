@@ -115,6 +115,8 @@ namespace easypad
         void ToggleBlockQuote();
         /** @brief 插入 Markdown 链接；有选区时以选区作为链接文字并选中 URL。 */
         void InsertLink();
+        /** @brief 插入 Markdown 脚注引用与文末定义，并把光标定位到定义内容处。 */
+        void InsertFootnote();
 
         /** @brief 文本搜索选项。 */
         struct TextSearchOptions

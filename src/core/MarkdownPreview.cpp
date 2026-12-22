@@ -25,6 +25,13 @@ namespace easypad
             MATH
         };
 
+        /** @brief 当前打开的链接目标（支持 MD_SPAN_A 的属性保存）。 */
+        struct LinkContext
+        {
+            std::wstring url;
+            std::wstring title;
+        };
+
         /** @brief 代码块的语法家族，用于选择注释/字符串规则与关键字表。 */
         enum class CodeFamily
         {
@@ -974,6 +981,14 @@ namespace easypad
                 || s.codeProperty);
         }
 
+        bool CanMergePreviewRun(const PreviewRun& existing, const PreviewRun& candidate)
+        {
+            return existing.style == candidate.style
+                && existing.mathSource.empty() && candidate.mathSource.empty()
+                && existing.linkUrl == candidate.linkUrl
+                && existing.linkTitle == candidate.linkTitle;
+        }
+
         bool IsInlineSpace(wchar_t ch)
         {
             return ch == L' ' || ch == L'\t' || ch == L'\r' || ch == L'\n'
@@ -1131,18 +1146,19 @@ namespace easypad
             std::vector<PreviewRun> output;
             output.reserve(runs.size());
             std::vector<uint32_t> colors{ 0 };   // 栈顶为当前覆盖色，0 表示无
-            auto emit = [&output, &colors](const std::wstring& text, const PreviewInlineStyle& style)
+            auto emit = [&output, &colors](const std::wstring& text, const PreviewRun& source)
             {
                 if (text.empty()) return;
-                PreviewInlineStyle s = style;
-                s.textColor = colors.back();
-                if (!output.empty() && output.back().style == s && output.back().mathSource.empty())
+                PreviewRun candidate = source;
+                candidate.text = text;
+                candidate.style.textColor = colors.back();
+                if (!output.empty() && CanMergePreviewRun(output.back(), candidate))
                 {
                     output.back().text += text;
                 }
                 else
                 {
-                    output.push_back(PreviewRun{ text, s, {} });
+                    output.push_back(std::move(candidate));
                 }
             };
 
@@ -1175,7 +1191,7 @@ namespace easypad
                         while (j < text.size() && IsInlineSpace(text[j])) ++j;
                         if (AsciiLowerWide(name) == L"span" && j < text.size() && text[j] == L'>')
                         {
-                            emit(text.substr(start, i - start), run.style);
+                            emit(text.substr(start, i - start), run);
                             if (colors.size() > 1) colors.pop_back();
                             i = j + 1;
                             start = i;
@@ -1198,7 +1214,7 @@ namespace easypad
                     }
                     if (j < text.size() && text[j] == '>')
                     {
-                        emit(text.substr(start, i - start), run.style);
+                        emit(text.substr(start, i - start), run);
                         colors.push_back(0);
                         i = j + 1;
                         start = i;
@@ -1209,7 +1225,7 @@ namespace easypad
                         const std::size_t close = text.find(L'>', j);
                         if (close != std::wstring::npos)
                         {
-                            emit(text.substr(start, i - start), run.style);
+                            emit(text.substr(start, i - start), run);
                             colors.push_back(ParseSpanColor(text.substr(j, close - j)));
                             i = close + 1;
                             start = i;
@@ -1218,7 +1234,7 @@ namespace easypad
                     }
                     ++i;
                 }
-                emit(text.substr(start), run.style);
+                emit(text.substr(start), run);
             }
             runs = std::move(output);
         }
@@ -1251,19 +1267,20 @@ namespace easypad
             output.reserve(runs.size());
             bool open = false;
             std::size_t openOutIndex = 0;
-            PreviewInlineStyle openStyle;
-            auto emit = [&output](const std::wstring& text, const PreviewInlineStyle& style, bool highlight)
+            PreviewRun openRun;
+            auto emit = [&output](const std::wstring& text, const PreviewRun& source, bool highlight)
             {
                 if (text.empty()) return;
-                PreviewInlineStyle s = style;
-                s.highlight = highlight;
-                if (!output.empty() && output.back().style == s && output.back().mathSource.empty())
+                PreviewRun candidate = source;
+                candidate.text = text;
+                candidate.style.highlight = highlight;
+                if (!output.empty() && CanMergePreviewRun(output.back(), candidate))
                 {
                     output.back().text += text;
                 }
                 else
                 {
-                    output.push_back(PreviewRun{ text, s, {} });
+                    output.push_back(std::move(candidate));
                 }
             };
 
@@ -1299,9 +1316,9 @@ namespace easypad
                             i += 2;   // 后面无内容或空白：按普通文本
                             continue;
                         }
-                        emit(text.substr(segmentStart, i - segmentStart), run.style, false);
+                        emit(text.substr(segmentStart, i - segmentStart), run, false);
                         openOutIndex = output.size();
-                        openStyle = run.style;
+                        openRun = run;
                         open = true;
                         i += 2;
                         segmentStart = i;
@@ -1312,12 +1329,12 @@ namespace easypad
                         i += 2;   // 高亮内部前面是空白的 == 不闭合
                         continue;
                     }
-                    emit(text.substr(segmentStart, i - segmentStart), run.style, true);
+                    emit(text.substr(segmentStart, i - segmentStart), run, true);
                     open = false;
                     i += 2;
                     segmentStart = i;
                 }
-                emit(text.substr(segmentStart), run.style, open);
+                emit(text.substr(segmentStart), run, open);
             }
 
             if (open)
@@ -1327,8 +1344,7 @@ namespace easypad
                 fixed.reserve(output.size() + 1);
                 auto pushMerged = [&fixed](PreviewRun candidate)
                 {
-                    if (!fixed.empty() && fixed.back().style == candidate.style
-                        && fixed.back().mathSource.empty() && candidate.mathSource.empty())
+                    if (!fixed.empty() && CanMergePreviewRun(fixed.back(), candidate))
                     {
                         fixed.back().text += candidate.text;
                     }
@@ -1341,9 +1357,11 @@ namespace easypad
                 {
                     pushMerged(std::move(output[k]));
                 }
-                PreviewInlineStyle literalStyle = openStyle;
-                literalStyle.highlight = false;
-                pushMerged(PreviewRun{ L"==", literalStyle, {} });
+                PreviewRun literalRun = openRun;
+                literalRun.text = L"==";
+                literalRun.style.highlight = false;
+                literalRun.mathSource.clear();
+                pushMerged(std::move(literalRun));
                 for (std::size_t k = openOutIndex; k < output.size(); ++k)
                 {
                     PreviewRun restored = std::move(output[k]);
@@ -1590,6 +1608,39 @@ namespace easypad
                     currentCells_.push_back(std::move(cell));
                     break;
                 }
+                case MD_BLOCK_FOOTNOTE_DEF_SECTION:
+                {
+                    flushLine();
+                    addBlankLine();
+                    startLine(PreviewLineStyle::HORIZONTAL_RULE, {});
+                    PreviewInlineStyle style;
+                    style.marker = true;
+                    appendRun(L"\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500", style);
+                    flushLine();
+                    addBlankLine();
+                    break;
+                }
+                case MD_BLOCK_FOOTNOTE_DEF:
+                {
+                    flushLine();
+                    int footnoteId = 1;
+                    if (detail != nullptr)
+                    {
+                        const auto* definition = static_cast<const MD_BLOCK_FOOTNOTE_DEF_DETAIL*>(detail);
+                        if (definition->id != 0)
+                        {
+                            footnoteId = static_cast<int>(definition->id);
+                        }
+                    }
+                    // md4c 脚注定义正文直接以内联文本回调输出，不包裹 MD_BLOCK_P，
+                    // 因此在进入定义时立即建立脚注行并写入编号前缀。
+                    startLine(PreviewLineStyle::FOOTNOTE, {});
+                    PreviewInlineStyle labelStyle;
+                    labelStyle.footnoteRef = true;
+                    appendRun(L"[" + std::to_wstring(footnoteId) + L"] ", labelStyle);
+                    continuationPrefix_ = spaces(4);
+                    break;
+                }
                 case MD_BLOCK_DOC:
                 case MD_BLOCK_HTML:
                 default:
@@ -1686,6 +1737,17 @@ namespace easypad
                         currentCells_.clear();
                     }
                     break;
+                case MD_BLOCK_FOOTNOTE_DEF:
+                    flushLine();
+                    if (lists_.empty() && quoteDepth_ == 0)
+                    {
+                        addBlankLine();
+                    }
+                    break;
+                case MD_BLOCK_FOOTNOTE_DEF_SECTION:
+                    flushLine();
+                    addBlankLine();
+                    break;
                 case MD_BLOCK_DOC:
                     flushLine();
                     break;
@@ -1710,11 +1772,33 @@ namespace easypad
                     inlineStack_.push_back(InlineKind::CODE);
                     break;
                 case MD_SPAN_A:
+                {
                     inlineStack_.push_back(InlineKind::LINK);
+                    LinkContext link;
+                    if (detail != nullptr)
+                    {
+                        const auto* linkDetail = static_cast<const MD_SPAN_A_DETAIL*>(detail);
+                        link.url = text::utf8ToWide(attributeToString(linkDetail->href));
+                        link.title = text::utf8ToWide(attributeToString(linkDetail->title));
+                    }
+                    linkStack_.push_back(std::move(link));
                     break;
+                }
                 case MD_SPAN_DEL:
                     inlineStack_.push_back(InlineKind::STRIKETHROUGH);
                     break;
+                case MD_SPAN_FOOTNOTE_REF:
+                {
+                    if (detail != nullptr)
+                    {
+                        const auto* refDetail = static_cast<const MD_SPAN_FOOTNOTE_REF_DETAIL*>(detail);
+                        const unsigned int id = refDetail->id != 0 ? refDetail->id : 1;
+                        PreviewInlineStyle style = inlineStyle();
+                        style.footnoteRef = true;
+                        appendText(L"[" + std::to_wstring(id) + L"]", style);
+                    }
+                    break;
+                }
                 case MD_SPAN_IMG:
                     if (options_.images)
                     {
@@ -1770,11 +1854,20 @@ namespace easypad
                 case MD_SPAN_STRONG:
                 case MD_SPAN_EM:
                 case MD_SPAN_CODE:
-                case MD_SPAN_A:
                 case MD_SPAN_DEL:
                     if (!inlineStack_.empty())
                     {
                         inlineStack_.pop_back();
+                    }
+                    break;
+                case MD_SPAN_A:
+                    if (!inlineStack_.empty())
+                    {
+                        inlineStack_.pop_back();
+                    }
+                    if (!linkStack_.empty())
+                    {
+                        linkStack_.pop_back();
                     }
                     break;
                 case MD_SPAN_IMG:
@@ -1816,6 +1909,11 @@ namespace easypad
                             mathRun.text = rendered;
                             mathRun.style = style;
                             mathRun.mathSource = rawLatex;
+                            if (!linkStack_.empty())
+                            {
+                                mathRun.linkUrl = linkStack_.back().url;
+                                mathRun.linkTitle = linkStack_.back().title;
+                            }
                             if (type == MD_SPAN_LATEXMATH_DISPLAY || displayMath_)
                             {
                                 ensureLine();
@@ -1890,7 +1988,7 @@ namespace easypad
                 case MD_TEXT_BR:
                     if (inTable_)
                     {
-                        appendTableText(L" ");
+                        appendTableText(L" ", inlineStyle());
                     }
                     else if (!inCode_)
                     {
@@ -1902,7 +2000,7 @@ namespace easypad
                 case MD_TEXT_SOFTBR:
                     if (inTable_)
                     {
-                        appendTableText(L" ");
+                        appendTableText(L" ", inlineStyle());
                     }
                     else if (!inCode_)
                     {
@@ -2027,7 +2125,10 @@ namespace easypad
                 }
                 else
                 {
-                    prefix += L"\u2022 ";
+                    static constexpr const wchar_t* markers[] = {
+                        L"\u2022 ", L"\u25E6 ", L"\u25AA "
+                    };
+                    prefix += markers[(lists_.size() - 1) % 3];
                 }
 
                 if (detail != nullptr && options_.taskLists)
@@ -2164,19 +2265,25 @@ namespace easypad
                 }
             }
 
-            void appendRun(std::wstring text, const PreviewInlineStyle& style)
+            void appendRun(std::wstring text, const PreviewInlineStyle& style,
+                const std::wstring& linkUrl = {}, const std::wstring& linkTitle = {})
             {
                 if (text.empty())
                 {
                     return;
                 }
-                if (!current_.runs.empty() && current_.runs.back().style == style)
+                PreviewRun candidate;
+                candidate.text = std::move(text);
+                candidate.style = style;
+                candidate.linkUrl = linkUrl;
+                candidate.linkTitle = linkTitle;
+                if (!current_.runs.empty() && CanMergePreviewRun(current_.runs.back(), candidate))
                 {
-                    current_.runs.back().text += text;
+                    current_.runs.back().text += candidate.text;
                 }
                 else
                 {
-                    current_.runs.push_back({ std::move(text), style });
+                    current_.runs.push_back(std::move(candidate));
                 }
             }
 
@@ -2203,11 +2310,19 @@ namespace easypad
             {
                 if (inTable_)
                 {
-                    appendTableText(std::move(text));
+                    appendTableText(std::move(text), style);
                     return;
                 }
                 ensureLine();
-                appendRun(std::move(text), style);
+                if (!linkStack_.empty())
+                {
+                    appendRun(std::move(text), style, linkStack_.back().url,
+                        linkStack_.back().title);
+                }
+                else
+                {
+                    appendRun(std::move(text), style);
+                }
             }
 
             void appendNormalText(std::wstring text)
@@ -2215,21 +2330,28 @@ namespace easypad
                 appendText(std::move(text), inlineStyle());
             }
 
-            void appendTableText(std::wstring text)
+            void appendTableText(std::wstring text, const PreviewInlineStyle& style)
             {
                 if (!inTable_ || currentCells_.empty() || text.empty())
                 {
                     return;
                 }
                 std::vector<PreviewRun>& runs = currentCells_.back().runs;
-                const PreviewInlineStyle style = inlineStyle();
-                if (!runs.empty() && runs.back().style == style)
+                PreviewRun candidate;
+                candidate.text = std::move(text);
+                candidate.style = style;
+                if (!linkStack_.empty())
                 {
-                    runs.back().text += text;
+                    candidate.linkUrl = linkStack_.back().url;
+                    candidate.linkTitle = linkStack_.back().title;
+                }
+                if (!runs.empty() && CanMergePreviewRun(runs.back(), candidate))
+                {
+                    runs.back().text += candidate.text;
                 }
                 else
                 {
-                    runs.push_back({ std::move(text), style });
+                    runs.push_back(std::move(candidate));
                 }
             }
 
@@ -2747,6 +2869,7 @@ namespace easypad
             std::vector<TableRow> tableRows_;
             std::vector<ListContext> lists_;
             std::vector<InlineKind> inlineStack_;
+            std::vector<LinkContext> linkStack_;
         };
     }
 

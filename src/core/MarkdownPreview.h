@@ -25,7 +25,8 @@ namespace easypad
         BLANK,
         MATH_DISPLAY,   /**< 块级数学公式（居中显示）。 */
         IMAGE,          /**< 图片占位行（由预览控件加载并绘制图片）。 */
-        MERMAID         /**< Mermaid 流程图占位行（由预览控件绘制流程图）。 */
+        MERMAID,        /**< Mermaid 流程图占位行（由预览控件绘制流程图）。 */
+        FOOTNOTE        /**< 文末脚注定义段落。 */
     };
 
     /** @brief 预览文本片段的内联样式（可叠加）。 */
@@ -55,6 +56,8 @@ namespace easypad
         bool highlight = false;
         /** @brief 自定义文字颜色（<span style="color:...">）；0 表示未指定，否则为 0xRRGGBB。 */
         uint32_t textColor = 0;
+        /** @brief 脚注引用标记（如 [1]）或脚注定义编号。 */
+        bool footnoteRef = false;
 
         bool operator==(const PreviewInlineStyle& other) const = default;
     };
@@ -66,6 +69,10 @@ namespace easypad
         PreviewInlineStyle style;
         /** @brief 数学公式的原始 LaTeX 源码（仅数学 Run 非空，供界面排版使用）。 */
         std::wstring mathSource;
+        /** @brief 链接目标 URL（仅链接文本非空）。 */
+        std::wstring linkUrl;
+        /** @brief 链接标题（可选，来自 [text](url "title")）。 */
+        std::wstring linkTitle;
     };
 
     /** @brief 预览中的一行。 */
@@ -183,7 +190,7 @@ namespace easypad
      * @brief 使用 md4c 把 Markdown 解析为带样式的预览行。
      * @param utf8Markdown UTF-8 编码的 Markdown 文本。
      * @param options 功能开关：任务列表、数学公式、图片与 Mermaid 可独立启用。
-     * @details 支持标题、段落、强调、行内代码、链接、列表、任务列表、引用、
+     * @details 支持标题、段落、强调、删除线、行内代码、链接、脚注、列表、任务列表、引用、
      *          代码块、表格、分隔线、数学公式、图片与 Mermaid 流程图；不输出原始 HTML，
      *          避免预览注入；禁用某项功能时保持标准 Markdown 文本行为。
      */

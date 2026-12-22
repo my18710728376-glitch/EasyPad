@@ -8947,7 +8947,9 @@ namespace ZufyUI {
         Color color = Color::FromArgb(255, 30, 30, 30);
         Color background = Color::FromArgb(0, 0, 0, 0);    // 非透明时绘制该 Run 的背景色块
         bool underline = false;
+        bool strikethrough = false;
         int mathId = -1;                                   // 行内公式占位标记（预览控件叠绘用）
+        std::wstring linkUrl;                              // 非空时表示该 Run 为链接目标（预览点击打开）
     };
 
     /** @brief 富文本行级背景带（用于代码块等整块底色）。行号区间为闭区间。 */
@@ -9662,19 +9664,23 @@ namespace ZufyUI {
                     // 单色：整行一次画
                     if (textBrush_) rt->DrawTextLayout(D2D1::Point2F(originX, ly), lay, textBrush_.Get());
                 } else {
-                    // 富文本多 Run：逐个 Run 用其颜色/字体画（避开 drawing effect）
+                    // 富文本多 Run：仍用整行 layout 绘制，保留删除线/下划线/换行等排版属性，
+                    // 通过逐 Run 的 drawing effect 覆盖前景画刷颜色，避免重新 DrawText 丢失样式。
                     const auto& runs = rich_[l];
-                    int off = 0;
                     std::vector<DWRITE_HIT_TEST_METRICS> bgm(64);
+                    std::vector<DWRITE_TEXT_RANGE> ranges;
+                    ranges.reserve(runs.size());
+                    int off = 0;
                     for (size_t k = 0; k < runs.size(); ++k) {
                         const std::wstring& rt_text = runs[k].text;
                         if (rt_text.empty()) continue;
-                        float rx = 0, ry = 0; DWRITE_HIT_TEST_METRICS hm{}; lay->HitTestTextPosition((UINT32)off, false, &rx, &ry, &hm);
+                        const DWRITE_TEXT_RANGE range{ (UINT32)off, (UINT32)rt_text.size() };
+                        ranges.push_back(range);
                         // Run 背景色块（用于表头底色等，按实际排版矩形填充）
                         if (runs[k].background.a > 0) {
                             ID2D1SolidColorBrush* bg = BrushFor(rt, Argba(runs[k].background));
                             UINT32 cnt = 0;
-                            if (bg && SUCCEEDED(lay->HitTestTextRange((UINT32)off, (UINT32)rt_text.size(),
+                            if (bg && SUCCEEDED(lay->HitTestTextRange(range.startPosition, range.length,
                                 originX, ly, bgm.data(), (UINT32)bgm.size(), &cnt))) {
                                 for (UINT32 i = 0; i < cnt && i < bgm.size(); ++i) {
                                     rt->FillRectangle(D2D1::RectF(bgm[i].left, bgm[i].top,
@@ -9682,15 +9688,14 @@ namespace ZufyUI {
                                 }
                             }
                         }
-                        FontSpec fs = runs[k].font; if (fs.familyName.empty()) fs = baseFont_;
-                        IDWriteTextFormat* rf = FontManager::Instance().GetFormat(fs);
-                        ID2D1SolidColorBrush* br = BrushFor(rt, Argba(runs[k].color));
-                        if (rf && br) {
-                            float rh = (hm.height > 0 ? hm.height : lineH_[l]);
-                            rt->DrawText(rt_text.c_str(), (UINT32)rt_text.size(), rf,
-                                D2D1::RectF(originX + rx, ly + ry, box.right, ly + ry + rh), br);
+                        if (ID2D1SolidColorBrush* br = BrushFor(rt, Argba(runs[k].color))) {
+                            lay->SetDrawingEffect(br, range);
                         }
                         off += (int)rt_text.size();
+                    }
+                    if (textBrush_) rt->DrawTextLayout(D2D1::Point2F(originX, ly), lay, textBrush_.Get());
+                    for (const DWRITE_TEXT_RANGE& range : ranges) {
+                        lay->SetDrawingEffect(nullptr, range);
                     }
                 }
                 if (showNewlines_ && l + 1 < LineCount() && !IsStructuredGridLine(l)) {   // 行尾换行符可视化（与正文同字号，用同一 layout 路径）
@@ -10619,8 +10624,25 @@ namespace ZufyUI {
                 layout->SetFontWeight(font.weight, range);
                 layout->SetFontStyle(font.style, range);
                 layout->SetUnderline(run.underline, range);
+                layout->SetStrikethrough(run.strikethrough, range);
                 if (!font.familyName.empty() && font.familyName != baseFont.familyName) {
                     layout->SetFontFamilyName(font.familyName.c_str(), range);
+                }
+                if (run.background.a > 0) {
+                    ID2D1SolidColorBrush* bg = BrushFor(rt, Argba(run.background));
+                    if (bg) {
+                        std::vector<DWRITE_HIT_TEST_METRICS> metrics(run.text.size() + 1);
+                        UINT32 metricCount = 0;
+                        if (SUCCEEDED(layout->HitTestTextRange(range.startPosition, range.length,
+                            x0 + g.cellPaddingX, y0 + g.cellPaddingY, metrics.data(),
+                            (UINT32)metrics.size(), &metricCount))) {
+                            for (UINT32 i = 0; i < metricCount && i < metrics.size(); ++i) {
+                                const DWRITE_HIT_TEST_METRICS& m = metrics[i];
+                                rt->FillRectangle(D2D1::RectF(m.left, m.top,
+                                    m.left + m.width, m.top + m.height), bg);
+                            }
+                        }
+                    }
                 }
                 offset += (int)run.text.size();
             }
@@ -10696,6 +10718,7 @@ namespace ZufyUI {
                 lay->SetFontWeight(fs.weight, range);
                 lay->SetFontStyle(fs.style, range);
                 lay->SetUnderline(r.underline, range);
+                lay->SetStrikethrough(r.strikethrough, range);
                 if (r.background.a > 0) e.hasRunBg = true;
                 if (!fs.familyName.empty() && fs.familyName != baseFont_.familyName) lay->SetFontFamilyName(fs.familyName.c_str(), range);
                 e.runColors.push_back(Argba(r.color));

@@ -14,15 +14,21 @@
 
 #include <commdlg.h>
 #include <objidl.h>
+#include <d2d1.h>
 #include <gdiplus.h>
+#include <wrl/client.h>
 
 #ifndef CLR_NONE
 #define CLR_NONE 0xFFFFFFFFL
 #endif
 
 #include "core/MarkdownPreview.h"
+#include "core/MermaidFlowchart.h"
+#include "core/MermaidSequence.h"
 #include "core/TextUtils.h"
 #include "core/ThemeConfig.h"
+
+#include "MermaidDiagramRenderer.h"
 
 namespace easypad
 {
@@ -34,6 +40,7 @@ namespace easypad
         constexpr uint32_t kAccentColor = 0x287A3D;
         constexpr uint32_t kCodeTextColor = 0x4A6352;
         constexpr uint32_t kCodeBackground = 0xF2F6F2;
+        constexpr uint32_t kInlineCodeBackground = 0xE8F0EA;
         constexpr uint32_t kBorderColor = 0xD2DED4;
         constexpr uint32_t kTableHeaderBackground = 0xF5F8F3;
         constexpr uint32_t kTableZebraBackground = 0xF3F8F1;
@@ -140,6 +147,7 @@ namespace easypad
             HFONT font = nullptr;
             COLORREF color = 0;
             COLORREF background = CLR_NONE;
+            bool strikethrough = false;
         };
 
         struct PrintPiece
@@ -148,6 +156,7 @@ namespace easypad
             HFONT font = nullptr;
             COLORREF color = 0;
             COLORREF background = CLR_NONE;
+            bool strikethrough = false;
             int x = 0;
             int width = 0;
         };
@@ -195,6 +204,7 @@ namespace easypad
             std::unique_ptr<Gdiplus::Bitmap> bitmap;
             int imageWidth = 0;
             int imageHeight = 0;
+            bool centerImage = false;
         };
 
         struct JobContext
@@ -276,10 +286,11 @@ namespace easypad
                 x = 0;
             };
             const auto appendPiece = [&](const std::wstring& text, HFONT font, COLORREF color,
-                COLORREF background, int width)
+                COLORREF background, bool strikethrough, int width)
             {
                 if (!line.pieces.empty() && line.pieces.back().font == font
-                    && line.pieces.back().color == color && line.pieces.back().background == background)
+                    && line.pieces.back().color == color && line.pieces.back().background == background
+                    && line.pieces.back().strikethrough == strikethrough)
                 {
                     line.pieces.back().text += text;
                     line.pieces.back().width += width;
@@ -291,6 +302,7 @@ namespace easypad
                     piece.font = font;
                     piece.color = color;
                     piece.background = background;
+                    piece.strikethrough = strikethrough;
                     piece.x = x;
                     piece.width = width;
                     line.pieces.push_back(std::move(piece));
@@ -341,12 +353,14 @@ namespace easypad
                             {
                                 flush();
                             }
-                            appendPiece(single, run.font, run.color, run.background, chWidth);
+                            appendPiece(single, run.font, run.color, run.background,
+                                run.strikethrough, chWidth);
                         }
                     }
                     else
                     {
-                        appendPiece(token, run.font, run.color, run.background, tokenWidth);
+                        appendPiece(token, run.font, run.color, run.background,
+                            run.strikethrough, tokenWidth);
                     }
                     i = tokenEnd;
                 }
@@ -390,6 +404,23 @@ namespace easypad
                     piece.text.c_str(), static_cast<int>(piece.text.size()));
                 SelectObject(hdc, old);
             }
+            for (const PrintPiece& piece : line.pieces)
+            {
+                if (!piece.strikethrough || piece.width <= 0)
+                {
+                    continue;
+                }
+                const TEXTMETRICW& tm = ctx.Metrics(piece.font);
+                const int thickness = std::max(1, ctx.dpi / 96);
+                const int strikeY = top + line.baseline
+                    - static_cast<int>(std::lround(tm.tmAscent * 0.36));
+                HPEN pen = CreatePen(PS_SOLID, thickness, piece.color);
+                HPEN oldPen = static_cast<HPEN>(SelectObject(hdc, pen));
+                MoveToEx(hdc, contentLeft + piece.x, strikeY, nullptr);
+                LineTo(hdc, contentLeft + piece.x + piece.width, strikeY);
+                SelectObject(hdc, oldPen);
+                DeleteObject(pen);
+            }
         }
 
         // ---------- 预览行 → 打印样式 ----------
@@ -400,6 +431,7 @@ namespace easypad
             bool bold = false;
             bool italic = false;
             bool underline = false;
+            bool strikethrough = false;
             COLORREF color = 0;
         };
 
@@ -457,6 +489,10 @@ namespace easypad
                 spec.bold = true;
                 spec.color = RgbOf(kAccentColor);
                 break;
+            case PreviewLineStyle::FOOTNOTE:
+                spec.pt10 = 100;
+                spec.color = RgbOf(kSecondaryColor);
+                break;
             case PreviewLineStyle::LIST_ITEM:
             case PreviewLineStyle::PARAGRAPH:
             default:
@@ -495,7 +531,13 @@ namespace easypad
                 }
                 if (run.style.strikethrough)
                 {
-                    spec.color = RgbOf(kSecondaryColor);
+                    spec.strikethrough = true;
+                }
+                if (run.style.footnoteRef)
+                {
+                    spec.color = RgbOf(kAccentColor);
+                    spec.pt10 = std::max(75, spec.pt10 * 4 / 5);
+                    spec.bold = true;
                 }
                 if (run.style.marker)
                 {
@@ -519,6 +561,10 @@ namespace easypad
                 else if (run.style.codeString) spec.color = RgbOf(0xB45309);
                 else if (run.style.codeNumber) spec.color = RgbOf(0xBE185D);
                 else if (run.style.codeProperty) spec.color = RgbOf(0x3D5A80);
+                if (run.style.code && line.style != PreviewLineStyle::CODE && !run.style.codeLabel)
+                {
+                    background = RgbOf(kInlineCodeBackground);
+                }
                 if (run.style.highlight)
                 {
                     background = RgbOf(kHighlightBackground);
@@ -538,6 +584,7 @@ namespace easypad
                 styled.font = fonts.Get(spec.mono, spec.pt10, spec.bold, spec.italic, spec.underline);
                 styled.color = spec.color;
                 styled.background = background;
+                styled.strikethrough = spec.strikethrough;
                 runs.push_back(std::move(styled));
             }
             return runs;
@@ -845,6 +892,156 @@ namespace easypad
             DeleteObject(pen);
         }
 
+        // ---------- Mermaid 图表离屏渲染 ----------
+        bool BuildMermaidPrintItem(JobContext& ctx, const std::string& source,
+            int contentWidth, int contentHeight, PrintItem& out)
+        {
+            if (source.empty() || contentWidth <= 0 || contentHeight <= 0 || ctx.dpi <= 0)
+            {
+                return false;
+            }
+
+            const double targetScale = static_cast<double>(ctx.dpi) / 96.0;
+            const double contentWidthDip = static_cast<double>(contentWidth) / targetScale;
+            const double contentHeightDip = static_cast<double>(contentHeight) / targetScale;
+            constexpr double kHorizontalPaddingDip = 16.0;
+            constexpr double kVerticalPaddingDip = 8.0;
+            const float maxLayoutWidth = static_cast<float>(
+                std::max(80.0, contentWidthDip - kHorizontalPaddingDip * 2.0));
+
+            MermaidFlowchart chart;
+            MermaidLayout flowchartLayout;
+            MermaidSequence sequence;
+            MermaidSequenceLayout sequenceLayout;
+            bool flowchart = false;
+            if (parseMermaidFlowchart(source, chart))
+            {
+                flowchartLayout = layoutMermaidFlowchart(chart, maxLayoutWidth, 16.0f);
+                flowchart = flowchartLayout.width > 0.0f && !flowchartLayout.nodes.empty();
+            }
+            if (!flowchart)
+            {
+                if (!parseMermaidSequence(source, sequence))
+                {
+                    return false;
+                }
+                sequenceLayout = layoutMermaidSequence(sequence, maxLayoutWidth, 13.0f);
+                if (sequenceLayout.width <= 0.0f || sequenceLayout.centerX.empty())
+                {
+                    return false;
+                }
+            }
+
+            const double layoutWidth = flowchart
+                ? static_cast<double>(flowchartLayout.width)
+                : static_cast<double>(sequenceLayout.width);
+            const double layoutHeight = flowchart
+                ? static_cast<double>(flowchartLayout.height)
+                : static_cast<double>(sequenceLayout.height);
+            const double totalHeightDip = layoutHeight + kVerticalPaddingDip * 2.0;
+            const double fit = totalHeightDip > contentHeightDip
+                ? contentHeightDip / totalHeightDip : 1.0;
+            const double outputWidthDip = contentWidthDip * fit;
+            const double outputHeightDip = totalHeightDip * fit;
+            const int renderDpi = std::clamp(ctx.dpi, 96, 300);
+            const double renderScale = static_cast<double>(renderDpi) / 96.0 * fit;
+            const int bitmapWidth = std::max(1, static_cast<int>(std::lround(outputWidthDip * renderDpi / 96.0)));
+            const int bitmapHeight = std::max(1, static_cast<int>(std::lround(outputHeightDip * renderDpi / 96.0)));
+            const int imageWidth = std::max(1, static_cast<int>(std::lround(outputWidthDip * targetScale)));
+            const int imageHeight = std::max(1, static_cast<int>(std::lround(outputHeightDip * targetScale)));
+
+            HDC memDc = CreateCompatibleDC(nullptr);
+            if (memDc == nullptr)
+            {
+                return false;
+            }
+            BITMAPINFO bitmapInfo{};
+            bitmapInfo.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bitmapInfo.bmiHeader.biWidth = bitmapWidth;
+            bitmapInfo.bmiHeader.biHeight = -bitmapHeight;
+            bitmapInfo.bmiHeader.biPlanes = 1;
+            bitmapInfo.bmiHeader.biBitCount = 32;
+            bitmapInfo.bmiHeader.biCompression = BI_RGB;
+            void* pixels = nullptr;
+            HBITMAP dib = CreateDIBSection(memDc, &bitmapInfo, DIB_RGB_COLORS, &pixels, nullptr, 0);
+            if (dib == nullptr || pixels == nullptr)
+            {
+                DeleteDC(memDc);
+                return false;
+            }
+            HGDIOBJ oldBitmap = SelectObject(memDc, dib);
+
+            bool rendered = false;
+            Microsoft::WRL::ComPtr<ID2D1Factory> factory;
+            if (SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,
+                factory.GetAddressOf())) && factory)
+            {
+                const D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+                    D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+                    96.0f, 96.0f);
+                Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> target;
+                if (SUCCEEDED(factory->CreateDCRenderTarget(&props, target.GetAddressOf())) && target)
+                {
+                    RECT bindRect{ 0, 0, bitmapWidth, bitmapHeight };
+                    if (SUCCEEDED(target->BindDC(memDc, &bindRect)))
+                    {
+                        target->BeginDraw();
+                        target->SetTransform(D2D1::Matrix3x2F::Identity());
+                        target->Clear(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+                        const float scale = static_cast<float>(renderScale);
+                        target->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale));
+                        const float originX = static_cast<float>(
+                            (contentWidthDip - layoutWidth) * 0.5);
+                        const float originY = static_cast<float>(kVerticalPaddingDip);
+                        const MermaidDiagramPalette palette;
+                        if (flowchart)
+                        {
+                            DrawMermaidFlowchartDiagram(target.Get(), chart, flowchartLayout,
+                                originX, originY, palette);
+                        }
+                        else
+                        {
+                            DrawMermaidSequenceDiagram(target.Get(), sequence, sequenceLayout,
+                                originX, originY, palette);
+                        }
+                        rendered = SUCCEEDED(target->EndDraw());
+                    }
+                }
+            }
+
+            SelectObject(memDc, oldBitmap);
+            std::unique_ptr<Gdiplus::Bitmap> bitmap;
+            if (rendered)
+            {
+                Gdiplus::Bitmap* raw = Gdiplus::Bitmap::FromHBITMAP(dib, nullptr);
+                if (raw != nullptr && raw->GetLastStatus() == Gdiplus::Ok
+                    && raw->GetWidth() == static_cast<UINT>(bitmapWidth)
+                    && raw->GetHeight() == static_cast<UINT>(bitmapHeight))
+                {
+                    bitmap.reset(raw);
+                }
+                else
+                {
+                    delete raw;
+                }
+            }
+            DeleteObject(dib);
+            DeleteDC(memDc);
+            if (!bitmap)
+            {
+                return false;
+            }
+
+            out.kind = PrintItem::Kind::IMAGE;
+            out.bitmap = std::move(bitmap);
+            out.imageWidth = imageWidth;
+            out.imageHeight = imageHeight;
+            out.height = imageHeight;
+            out.centerImage = true;
+            return true;
+        }
+
         // ---------- 文档 → 打印条目 ----------
         std::vector<PrintItem> BuildPrintItems(JobContext& ctx, const std::wstring& baseDir,
             const PreviewDocument& model, int contentWidth, int contentHeight)
@@ -1008,6 +1205,13 @@ namespace easypad
                     const PreviewMermaidBlock* block = findMermaid(lineIndex);
                     if (block != nullptr)
                     {
+                        PrintItem diagram;
+                        if (BuildMermaidPrintItem(ctx, block->source, contentWidth, contentHeight,
+                            diagram))
+                        {
+                            items.push_back(std::move(diagram));
+                            break;
+                        }
                         const std::wstring source = text::utf8ToWide(block->source);
                         std::size_t start = 0;
                         while (start <= source.size())
@@ -1100,10 +1304,12 @@ namespace easypad
             case PrintItem::Kind::IMAGE:
                 if (item.bitmap)
                 {
+                    const int left = contentLeft + (item.centerImage
+                        ? std::max(0, (contentWidth - item.imageWidth) / 2) : 0);
                     Gdiplus::Graphics graphics(ctx.hdc);
                     graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
                     graphics.DrawImage(item.bitmap.get(),
-                        Gdiplus::Rect(contentLeft, top, item.imageWidth, item.imageHeight));
+                        Gdiplus::Rect(left, top, item.imageWidth, item.imageHeight));
                 }
                 break;
             case PrintItem::Kind::TABLE:

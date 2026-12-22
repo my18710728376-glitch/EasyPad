@@ -20,6 +20,7 @@ add_executable(EasyPad WIN32
     main.cpp
     App.cpp
     MathTypesetter.cpp
+    MermaidDiagramRenderer.cpp
     AppFonts.cpp
     EditorHost.cpp
     EditorThemes.cpp
