@@ -542,4 +542,137 @@ namespace easypad
         }
         return false;
     }
+
+    LatexMathValidation validateLatexMath(const std::string& utf8Latex)
+    {
+        LatexMathValidation result;
+        const std::wstring text = text::utf8ToWide(utf8Latex);
+        std::size_t first = 0;
+        while (first < text.size() && (text[first] == L' ' || text[first] == L'\t'
+            || text[first] == L'\r' || text[first] == L'\n'))
+        {
+            ++first;
+        }
+        std::size_t last = text.size();
+        while (last > first && (text[last - 1] == L' ' || text[last - 1] == L'\t'
+            || text[last - 1] == L'\r' || text[last - 1] == L'\n'))
+        {
+            --last;
+        }
+        if (first >= last)
+        {
+            result.valid = false;
+            result.message = L"公式不能为空。";
+            return result;
+        }
+
+        const auto isStructuralCommand = [](const std::wstring& name)
+        {
+            static const wchar_t* const commands[] = {
+                L"frac", L"dfrac", L"tfrac", L"sqrt", L"text", L"textrm", L"textbf",
+                L"textit", L"mathrm", L"mathbf", L"mathit", L"operatorname", L"left",
+                L"right", L"big", L"Big", L"bigg", L"Bigg", L"bigl", L"bigr",
+                L"quad", L"qquad", L"begin", L"end"
+            };
+            for (const wchar_t* command : commands)
+            {
+                if (name == command)
+                {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        std::vector<int> braceLines;
+        int line = 1;
+        std::wstring warning;
+        for (std::size_t i = first; i < last; ++i)
+        {
+            const wchar_t ch = text[i];
+            if (ch == L'\n')
+            {
+                ++line;
+                continue;
+            }
+            if (ch == L'\\')
+            {
+                if (i + 1 >= last)
+                {
+                    result.valid = false;
+                    result.message = L"第 " + std::to_wstring(line) + L" 行：反斜杠后缺少命令名。";
+                    return result;
+                }
+                const wchar_t next = text[++i];
+                if (!std::iswalpha(static_cast<wint_t>(next)))
+                {
+                    if (next == L'\n')
+                    {
+                        ++line;
+                    }
+                    continue;
+                }
+                std::wstring name;
+                while (i < last && std::iswalpha(static_cast<wint_t>(text[i])))
+                {
+                    name.push_back(text[i]);
+                    ++i;
+                }
+                --i;
+                std::wstring symbol;
+                bool italicSymbol = false;
+                bool bigOperator = false;
+                bool limitsAbove = false;
+                if (!isStructuralCommand(name)
+                    && !lookupLatexMathSymbol(name, symbol, italicSymbol, bigOperator, limitsAbove)
+                    && warning.empty())
+                {
+                    warning = L"第 " + std::to_wstring(line) + L" 行：暂不支持命令 \\"
+                        + name + L"，将按文字显示。";
+                }
+                continue;
+            }
+            if (ch == L'{')
+            {
+                braceLines.push_back(line);
+                continue;
+            }
+            if (ch == L'}')
+            {
+                if (braceLines.empty())
+                {
+                    result.valid = false;
+                    result.message = L"第 " + std::to_wstring(line) + L" 行：多余的右花括号 }。";
+                    return result;
+                }
+                braceLines.pop_back();
+                continue;
+            }
+            if (ch == L'^' || ch == L'_')
+            {
+                std::size_t next = i + 1;
+                while (next < last && (text[next] == L' ' || text[next] == L'\t'))
+                {
+                    ++next;
+                }
+                if (next >= last || text[next] == L'}' || text[next] == L'^'
+                    || text[next] == L'_')
+                {
+                    result.valid = false;
+                    result.message = L"第 " + std::to_wstring(line)
+                        + L" 行：上下标缺少内容。";
+                    return result;
+                }
+            }
+        }
+        if (!braceLines.empty())
+        {
+            result.valid = false;
+            result.message = L"第 " + std::to_wstring(braceLines.back())
+                + L" 行：缺少右花括号 }。";
+            return result;
+        }
+        result.message = warning;
+        return result;
+    }
 }

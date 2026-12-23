@@ -9,6 +9,7 @@
 #include <md4c.h>
 
 #include "MathFormula.h"
+#include "MarkdownObjectRanges.h"
 #include "TextUtils.h"
 
 namespace easypad
@@ -528,6 +529,11 @@ namespace easypad
         std::wstring spaces(std::size_t count)
         {
             return std::wstring(count, L' ');
+        }
+
+        std::wstring wideSpaces(std::size_t count)
+        {
+            return std::wstring(count, L'\u3000');
         }
 
         std::string decodeHtmlEntity(const std::string& entity)
@@ -1386,6 +1392,10 @@ namespace easypad
 
             PreviewDocument build(const std::string& markdown)
             {
+                mathRanges_ = scanMathRanges(markdown);
+                mermaidRanges_ = scanMermaidBlocks(markdown);
+                nextMathRange_ = 0;
+                nextMermaidRange_ = 0;
                 MD_PARSER parser{};
                 parser.flags = MD_DIALECT_GITHUB | MD_FLAG_NOHTML;
                 if (!options_.taskLists)
@@ -1528,6 +1538,7 @@ namespace easypad
                 {
                     flushLine();
                     addBlankLine();
+                    codePending_.clear();
                     continuationPrefix_.clear();
                     codeLanguage_.clear();
                     if (detail != nullptr)
@@ -1705,10 +1716,26 @@ namespace easypad
                         placeholder.style = PreviewLineStyle::MERMAID;
                         placeholder.runs.push_back({ L" ", PreviewInlineStyle{} });
                         document_.lines.push_back(std::move(placeholder));
-                        document_.mermaid.push_back({ lineIndex, mermaidSource_ });
+                        PreviewMermaidBlock block;
+                        block.line = lineIndex;
+                        block.source = mermaidSource_;
+                        if (nextMermaidRange_ < mermaidRanges_.size())
+                        {
+                            const MarkdownMermaidRange& range = mermaidRanges_[nextMermaidRange_++];
+                            block.sourceStart = range.start;
+                            block.sourceEnd = range.end;
+                            block.contentStart = range.contentStart;
+                            block.contentEnd = range.contentEnd;
+                        }
+                        document_.mermaid.push_back(std::move(block));
                         mermaidSource_.clear();
                         addBlankLine();
                         break;
+                    }
+                    if (!codePending_.empty())
+                    {
+                        emitCodeLine(codePending_);
+                        codePending_.clear();
                     }
                     flushLine();
                     currentBlockId_ = -1;
@@ -1900,6 +1927,8 @@ namespace easypad
                         --mathDepth_;
                         if (mathDepth_ == 0)
                         {
+                            const bool isDisplayMath = type == MD_SPAN_LATEXMATH_DISPLAY
+                                || displayMath_;
                             const std::wstring rawLatex = text::utf8ToWide(mathSource_);
                             const std::wstring rendered = renderLatexFormula(mathSource_);
                             mathSource_.clear();
@@ -1909,12 +1938,27 @@ namespace easypad
                             mathRun.text = rendered;
                             mathRun.style = style;
                             mathRun.mathSource = rawLatex;
+                            mathRun.mathDisplay = isDisplayMath;
+                            while (nextMathRange_ < mathRanges_.size()
+                                && mathRanges_[nextMathRange_].display != isDisplayMath)
+                            {
+                                ++nextMathRange_;
+                            }
+                            if (nextMathRange_ < mathRanges_.size())
+                            {
+                                const MarkdownMathRange& range = mathRanges_[nextMathRange_++];
+                                mathRun.mathSourceStart = range.start;
+                                mathRun.mathSourceEnd = range.end;
+                                mathRun.mathContentStart = range.contentStart;
+                                mathRun.mathContentEnd = range.contentEnd;
+                                mathRun.mathMultiline = range.multiline;
+                            }
                             if (!linkStack_.empty())
                             {
                                 mathRun.linkUrl = linkStack_.back().url;
                                 mathRun.linkTitle = linkStack_.back().title;
                             }
-                            if (type == MD_SPAN_LATEXMATH_DISPLAY || displayMath_)
+                            if (isDisplayMath)
                             {
                                 ensureLine();
                                 current_.runs.push_back(std::move(mathRun));
@@ -2099,7 +2143,8 @@ namespace easypad
                 {
                     return {};
                 }
-                return spaces((lists_.size() - 1) * 2 + 2);
+                // 每层缩进 2 个全角空格（等同 2 个中文字符宽度），续行再多 1 个以对齐标记后的正文。
+                return wideSpaces((lists_.size() - 1) * 2 + 1);
             }
 
             std::wstring takePendingPrefix()
@@ -2117,7 +2162,8 @@ namespace easypad
                 }
 
                 ListContext& list = lists_.back();
-                std::wstring prefix = spaces((lists_.size() - 1) * 2);
+                // 每层缩进 2 个全角空格（等同 2 个中文字符宽度）。
+                std::wstring prefix = wideSpaces((lists_.size() - 1) * 2);
                 if (list.ordered)
                 {
                     prefix += std::to_wstring(list.nextNumber++);
@@ -2357,68 +2403,58 @@ namespace easypad
 
             void appendCodeBlock(const std::string& raw)
             {
-                const std::wstring wide = text::utf8ToWide(raw);
-                std::size_t start = 0;
-                bool hadAny = false;
-
-                while (start <= wide.size())
+                // md4c 会把缩进、行内容与换行符拆成多次 MD_TEXT_CODE 回调：
+                // 先累积当前行，遇到换行再整行高亮输出，避免把单独的 "\n" 变成空行。
+                for (const char ch : raw)
                 {
-                    const std::size_t newline = wide.find(L'\n', start);
-                    const std::wstring segment = newline == std::wstring::npos
-                        ? wide.substr(start)
-                        : wide.substr(start, newline - start);
-
-                    startLine(PreviewLineStyle::CODE, {});
-                    PreviewInlineStyle codeStyle;
-                    codeStyle.code = true;
-                    appendRun(L"  ", codeStyle);
-                    for (const CodeToken& token : highlightCodeLine(segment, codeFamily_,
-                        codeInBlockComment_))
+                    if (ch == '\n')
                     {
-                        PreviewInlineStyle tokenStyle;
-                        tokenStyle.code = true;
-                        switch (token.kind)
-                        {
-                        case CodeTokenKind::KEYWORD:
-                            tokenStyle.codeKeyword = true;
-                            break;
-                        case CodeTokenKind::STRING:
-                            tokenStyle.codeString = true;
-                            break;
-                        case CodeTokenKind::COMMENT:
-                            tokenStyle.codeComment = true;
-                            break;
-                        case CodeTokenKind::NUMBER:
-                            tokenStyle.codeNumber = true;
-                            break;
-                        case CodeTokenKind::PROPERTY:
-                            tokenStyle.codeProperty = true;
-                            break;
-                        case CodeTokenKind::NORMAL:
-                        default:
-                            break;
-                        }
-                        appendRun(token.text, tokenStyle);
+                        emitCodeLine(codePending_);
+                        codePending_.clear();
                     }
-                    flushLine();
-                    hadAny = true;
-
-                    if (newline == std::wstring::npos)
+                    else if (ch != '\r')
                     {
-                        break;
-                    }
-                    start = newline + 1;
-                    if (start >= wide.size())
-                    {
-                        break;
+                        codePending_.push_back(ch);
                     }
                 }
+            }
 
-                if (!hadAny && raw.empty())
+            void emitCodeLine(const std::string& rawLine)
+            {
+                const std::wstring wide = text::utf8ToWide(rawLine);
+                startLine(PreviewLineStyle::CODE, {});
+                PreviewInlineStyle codeStyle;
+                codeStyle.code = true;
+                appendRun(L"  ", codeStyle);
+                for (const CodeToken& token : highlightCodeLine(wide, codeFamily_,
+                    codeInBlockComment_))
                 {
-                    startLine(PreviewLineStyle::CODE, {});
-                    flushLine();
+                    PreviewInlineStyle tokenStyle;
+                    tokenStyle.code = true;
+                    switch (token.kind)
+                    {
+                    case CodeTokenKind::KEYWORD:
+                        tokenStyle.codeKeyword = true;
+                        break;
+                    case CodeTokenKind::STRING:
+                        tokenStyle.codeString = true;
+                        break;
+                    case CodeTokenKind::COMMENT:
+                        tokenStyle.codeComment = true;
+                        break;
+                    case CodeTokenKind::NUMBER:
+                        tokenStyle.codeNumber = true;
+                        break;
+                    case CodeTokenKind::PROPERTY:
+                        tokenStyle.codeProperty = true;
+                        break;
+                    case CodeTokenKind::NORMAL:
+                    default:
+                        break;
+                    }
+                    appendRun(token.text, tokenStyle);
                 }
+                flushLine();
             }
 
             /** @brief 把收集到的表格单元格按显示宽度渲染为带横纵分割线的网格。 */
@@ -2849,6 +2885,7 @@ namespace easypad
             bool pendingTaskChecked_ = false;
             std::size_t pendingTaskOffset_ = std::string::npos;
             std::string codeLanguage_;
+            std::string codePending_;
             CodeFamily codeFamily_ = CodeFamily::NONE;
             bool codeInBlockComment_ = false;
             int nextBlockId_ = 1;
@@ -2857,6 +2894,10 @@ namespace easypad
             int mathDepth_ = 0;
             bool displayMath_ = false;
             std::string mathSource_;
+            std::vector<MarkdownMathRange> mathRanges_;
+            std::size_t nextMathRange_ = 0;
+            std::vector<MarkdownMermaidRange> mermaidRanges_;
+            std::size_t nextMermaidRange_ = 0;
             bool inImage_ = false;
             std::string pendingImageSrc_;
             std::string pendingImageTitle_;

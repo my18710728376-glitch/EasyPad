@@ -242,7 +242,8 @@ namespace easypad
         }
         maxWidth = std::max(120.0f, maxWidth);
         fontSize = std::max(8.0f, fontSize);
-        layout.boxHeight = 34.0f;
+        layout.fontSize = fontSize;
+        layout.boxHeight = std::max(34.0f, fontSize * 2.5f);
 
         std::vector<float> naturalWidths(static_cast<std::size_t>(count), 0.0f);
         for (int i = 0; i < count; ++i)
@@ -253,20 +254,31 @@ namespace easypad
                 const bool wide = ch >= 0x2E80 && ch <= 0xA4CF;
                 textWidth += wide ? fontSize : fontSize * 0.58f;
             }
-            naturalWidths[static_cast<std::size_t>(i)] = std::clamp(textWidth + 28.0f, 64.0f, 220.0f);
+            naturalWidths[static_cast<std::size_t>(i)] = std::clamp(
+                textWidth + fontSize * 2.2f, fontSize * 4.5f, 220.0f);
         }
-        float gap = 28.0f;
+        float gap = fontSize * 2.25f;
         float total = gap * static_cast<float>(std::max(0, count - 1));
         for (const float width : naturalWidths)
         {
             total += width;
         }
         float scale = 1.0f;
-        if (total > maxWidth)
+        if (total < maxWidth && total > 0.0f)
+        {
+            // 短时序图默认铺开占用可用宽度，避免缩在预览区中央。
+            const float grow = std::min(1.8f, maxWidth / total);
+            for (float& width : naturalWidths)
+            {
+                width *= grow;
+            }
+            gap *= grow;
+            total *= grow;
+        }
+        else if (total > maxWidth)
         {
             // 先压缩间距，再按比例缩放列宽
-            const float minGap = 12.0f;
-            gap = minGap;
+            gap = fontSize * 0.9f;
             float widthSum = 0.0f;
             for (const float width : naturalWidths)
             {
@@ -289,23 +301,24 @@ namespace easypad
         float x = 0.0f;
         for (int i = 0; i < count; ++i)
         {
-            const float width = std::max(36.0f, naturalWidths[static_cast<std::size_t>(i)] * scale);
+            const float width = std::max(fontSize * 2.25f,
+                naturalWidths[static_cast<std::size_t>(i)] * scale);
             layout.boxWidth[static_cast<std::size_t>(i)] = width;
             layout.centerX[static_cast<std::size_t>(i)] = x + width * 0.5f;
             x += width + gap;
         }
         layout.width = std::min(maxWidth, std::max(total, x - gap));
 
-        const float firstMessageY = layout.boxHeight + 34.0f;
-        const float rowHeight = 42.0f;
+        const float firstMessageY = layout.boxHeight + fontSize * 2.25f;
+        const float rowHeight = fontSize * 3.0f;
         layout.messageY.resize(sequence.messages.size(), 0.0f);
         for (std::size_t i = 0; i < sequence.messages.size(); ++i)
         {
             layout.messageY[i] = firstMessageY + rowHeight * static_cast<float>(i);
         }
         const float lastMessageY = sequence.messages.empty()
-            ? layout.boxHeight + 30.0f
-            : layout.messageY.back() + 30.0f;
+            ? layout.boxHeight + fontSize * 2.0f
+            : layout.messageY.back() + fontSize * 2.0f;
         layout.bottomBoxY = lastMessageY;
         layout.height = layout.bottomBoxY + layout.boxHeight;
         return layout;

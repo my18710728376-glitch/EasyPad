@@ -95,5 +95,5 @@ namespace easypad
      * @param fontSize 节点标签字号，用于估算节点尺寸。
      */
     MermaidLayout layoutMermaidFlowchart(const MermaidFlowchart& chart, float maxWidth,
-        float fontSize = 13.0f);
+        float fontSize = 16.0f);
 }

@@ -1214,21 +1214,26 @@ namespace easypad
         SendMessageW(sciWindow_, SCI_STYLESETBACK, STYLE_DEFAULT, palette.background);
         SendMessageW(sciWindow_, SCI_STYLECLEARALL, 0, 0);
 
-        // 行高：代码按「字号 × 行高比例」计算目标像素行高，扣除字体自然高度后均分到上下行距，
-        // 字号变化时同步重算；正文保留较舒展的段间距。
-        int extraAscent = codeDocument ? 0 : 3;
-        int extraDescent = codeDocument ? 0 : 3;
+        // 行高：代码按「字号 × 行高比例」计算；Markdown/纯文本正文统一用自然行高的 1.5 倍，
+        // 扣除字体自然高度后均分到上下行距，字号变化时同步重算。
+        int extraAscent = 0;
+        int extraDescent = 0;
+        SendMessageW(sciWindow_, SCI_SETEXTRAASCENT, 0, 0);
+        SendMessageW(sciWindow_, SCI_SETEXTRADESCENT, 0, 0);
+        const int natural = static_cast<int>(SendMessageW(sciWindow_, SCI_TEXTHEIGHT, 0, 0));
+        int target = natural;
         if (codeDocument && highlightSettings_.lineHeightRatio > 0.0f)
         {
-            SendMessageW(sciWindow_, SCI_SETEXTRAASCENT, 0, 0);
-            SendMessageW(sciWindow_, SCI_SETEXTRADESCENT, 0, 0);
-            const int natural = static_cast<int>(SendMessageW(sciWindow_, SCI_TEXTHEIGHT, 0, 0));
-            const int target = static_cast<int>(std::lround(
+            target = static_cast<int>(std::lround(
                 codeSizePx * highlightSettings_.lineHeightRatio));
-            const int extra = std::max(0, target - natural);
-            extraAscent = extra / 2;
-            extraDescent = extra - extraAscent;
         }
+        else if (!codeDocument)
+        {
+            target = static_cast<int>(std::lround(natural * 1.5f));
+        }
+        const int extra = std::max(0, target - natural);
+        extraAscent = extra / 2;
+        extraDescent = extra - extraAscent;
         SendMessageW(sciWindow_, SCI_SETEXTRAASCENT, extraAscent, 0);
         SendMessageW(sciWindow_, SCI_SETEXTRADESCENT, extraDescent, 0);
 
@@ -2816,7 +2821,9 @@ namespace easypad
                 SendMessageW(sciWindow_, SCI_LINESONSCREEN, 0, 0));
             return std::max(1, visibleLines - 1);
         }
-        return static_cast<int>(std::min<UINT>(lines, 100));
+        // 预览 TextEdit 使用约 4 行/DIP 一格；编辑区跟随同一常用步长，
+        // 同时保留系统对高灵敏度设备的小步长设置，避免把细粒度滚轮放大。
+        return static_cast<int>(std::min<UINT>(std::max<UINT>(lines, 4u), 100u));
     }
 
     void EditorHost::ApplyPendingOrderedListRenumber()

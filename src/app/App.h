@@ -23,6 +23,7 @@
 #include "ViewModeToggle.h"
 #include "core/FunctionListService.h"
 #include "core/MarkdownInsertService.h"
+#include "core/MarkdownObjectRanges.h"
 #include "core/MarkdownPreview.h"
 #include "core/PrintLayout.h"
 #include "core/TextTypes.h"
@@ -162,10 +163,21 @@ namespace easypad
         bool IsSplitScrollSyncActive() const;
         /** @brief 任一侧滚轮：按共享进度同步两侧位置；返回 true 表示已接管消息。 */
         bool HandleSplitWheel(int wheelDelta, POINT screenPoint);
-        /** @brief 把共享进度映射到两侧（编辑区按行、预览区按像素）。 */
-        void ApplySplitScrollRatio(float ratio);
+        /** @brief 把共享进度映射到两侧（编辑区按行、预览区按像素）；分屏滚轮时预览使用平滑动画。 */
+        void ApplySplitScrollRatio(float ratio, bool animatePreview = false);
         /** @brief 把预览位置对齐到编辑区当前滚动进度。 */
         void SyncPreviewToEditor();
+        /** @brief 重建/排版切换前记录预览顶部行锚点，重建后按相同内容恢复阅读位置。 */
+        struct PreviewScrollAnchor
+        {
+            bool valid = false;
+            int topLine = 0;
+            std::wstring topText;
+            float offsetInLine = 0.0f;
+            float ratio = 0.0f;
+        };
+        PreviewScrollAnchor CapturePreviewScrollAnchor();
+        void RestorePreviewScrollAnchor(const PreviewScrollAnchor& anchor, float fallbackOffset);
         /** @brief 预览表格追加按钮：axis 0=追加行，1=追加列。 */
         void OnPreviewTableAppend(int tableId, int axis);
         /** @brief 删除预览表格中选中的行/列：二次确认后写回源码并重渲染。 */
@@ -254,8 +266,17 @@ namespace easypad
         bool CanInsertMarkdownBlock() const;
         void OpenInsertTableDialog();
         void OpenInsertCodeBlockDialog();
-        /** @brief 在当前光标处插入 Mermaid 流程图模板并选中首个节点标题。 */
-        void InsertMermaidFlowchart();
+        /** @brief 打开数学公式编辑器：光标在公式内时编辑，否则插入新公式。 */
+        void OpenMathEditor();
+        /** @brief 打开 Mermaid 编辑器：光标在围栏块内时编辑，否则插入新图表。 */
+        void OpenMermaidEditor();
+        /** @brief 打开指定源码范围的数学公式编辑器。 */
+        void OpenMathEditorForRange(const MarkdownMathRange& range);
+        /** @brief 打开指定源码范围的 Mermaid 编辑器。 */
+        void OpenMermaidEditorForRange(const MarkdownMermaidRange& range);
+        /** @brief 把源码替换作为单个撤销步骤写回，并同步文档状态与预览。 */
+        void ApplyMarkdownSourceEdit(std::size_t from, std::size_t to,
+            const std::string& replacement);
         /** @brief 打开取色器并给选区包裹 <span style="color:#RRGGBB">…</span>。 */
         void PickTextColor();
         void InsertMarkdownTable(int rows, int columns, int preset);
@@ -429,6 +450,35 @@ namespace easypad
             std::wstring url;
         };
         std::map<int, std::vector<PreviewLinkRange>> previewLinks_;
+        /** @brief 预览数学公式在输出行内的字符区间与源码范围。 */
+        struct PreviewMathRange
+        {
+            int runStart = 0;
+            int runLength = 0;
+            std::size_t sourceStart = std::string::npos;
+            std::size_t sourceEnd = std::string::npos;
+            std::size_t contentStart = std::string::npos;
+            std::size_t contentEnd = std::string::npos;
+            bool display = false;
+            bool multiline = false;
+        };
+        std::map<int, std::vector<PreviewMathRange>> previewMathRanges_;
+        /** @brief 预览 Mermaid 占位行对应的源码范围。 */
+        struct PreviewMermaidRange
+        {
+            std::size_t sourceStart = std::string::npos;
+            std::size_t sourceEnd = std::string::npos;
+            std::size_t contentStart = std::string::npos;
+            std::size_t contentEnd = std::string::npos;
+            std::string source;
+        };
+        std::map<int, PreviewMermaidRange> previewMermaidRanges_;
+        /** @brief 首次预览渐显待触发；仅文档切换/首次加载重置代码块与表格渐显，主题与排版切换不重播。 */
+        bool previewRevealPending_ = true;
+        /** @brief 上次构建预览的文档索引：切换文档时重置滚动位置与区块渐显。 */
+        int previewBuiltDocumentIndex_ = -1;
+        /** @brief 从仅编辑切到仅预览时按编辑区进度恢复位置；<0 表示不使用。 */
+        float pendingPreviewRatio_ = -1.0f;
         /** @brief 预览图片缓存（键为解析后的绝对路径或 data URI）。 */
         std::unordered_map<std::wstring, std::shared_ptr<ZufyUI::Image>> previewImageCache_;
         std::shared_ptr<ZufyUI::Card> problemsCard_;
@@ -478,6 +528,7 @@ namespace easypad
         std::shared_ptr<ZufyUI::Button> footnoteButton_;
         std::shared_ptr<ZufyUI::Button> insertTableButton_;
         std::shared_ptr<ZufyUI::Button> insertCodeBlockButton_;
+        std::shared_ptr<ZufyUI::Button> insertMathButton_;
         std::shared_ptr<ZufyUI::Button> insertMermaidButton_;
         std::shared_ptr<ZufyUI::Button> formatButton_;
         std::shared_ptr<ZufyUI::Button> validateButton_;

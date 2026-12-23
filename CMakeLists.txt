@@ -43,6 +43,7 @@ add_library(easypad_core STATIC
     src/core/JsonService.cpp
     src/core/YamlService.cpp
     src/core/MarkdownListService.cpp
+    src/core/MarkdownObjectRanges.cpp
     src/core/MarkdownPreview.cpp
     src/core/MarkdownAssets.cpp
     src/core/PrintLayout.cpp
@@ -50,6 +51,7 @@ add_library(easypad_core STATIC
     src/core/MathFormula.cpp
     src/core/MermaidFlowchart.cpp
     src/core/MermaidSequence.cpp
+    src/core/MermaidValidation.cpp
     src/core/ScrollSync.cpp
     src/core/SyntaxHighlight.cpp
     src/core/FunctionListService.cpp

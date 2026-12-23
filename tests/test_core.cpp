@@ -24,11 +24,13 @@
 #include "core/MarkdownInsertService.h"
 #include "core/MarkdownListService.h"
 #include "core/MarkdownAssets.h"
+#include "core/MarkdownObjectRanges.h"
 #include "core/MarkdownPreview.h"
 #include "core/PrintLayout.h"
 #include "core/MathFormula.h"
 #include "core/MermaidFlowchart.h"
 #include "core/MermaidSequence.h"
+#include "core/MermaidValidation.h"
 #include "core/ScrollSync.h"
 #include "core/SessionStore.h"
 #include "core/SyntaxHighlight.h"
@@ -619,6 +621,28 @@ TEST_CASE("Markdown 预览：标题、任务、代码与内联样式", "[markdow
     CHECK(bulletPrefixes[1].find(L"\u25E6") != std::wstring::npos);
     CHECK(bulletPrefixes[2].find(L"\u25AA") != std::wstring::npos);
     CHECK(bulletPrefixes[3].find(L"\u2022") != std::wstring::npos);
+    // 每层缩进至少 2 个全角字符宽度。
+    for (std::size_t i = 0; i < bulletPrefixes.size(); ++i)
+    {
+        std::size_t indent = 0;
+        while (indent < bulletPrefixes[i].size() && bulletPrefixes[i][indent] == L'\u3000')
+        {
+            ++indent;
+        }
+        CHECK(indent >= i * 2);
+    }
+    // 连续列表项在解析模型中必须相邻，预览层不应再插入空行造成双倍行距。
+    bool hasAdjacentListItems = false;
+    for (std::size_t i = 0; i + 1 < document.lines.size(); ++i)
+    {
+        if (document.lines[i].style == PreviewLineStyle::LIST_ITEM
+            && document.lines[i + 1].style == PreviewLineStyle::LIST_ITEM)
+        {
+            hasAdjacentListItems = true;
+            break;
+        }
+    }
+    CHECK(hasAdjacentListItems);
 
     bool strongFound = false;
     bool linkFound = false;
@@ -1202,6 +1226,35 @@ TEST_CASE("预览：代码块键名使用属性配色", "[insert]")
     }
     REQUIRE(hasProperty);
     REQUIRE_FALSE(hasString);
+}
+
+TEST_CASE("预览：CRLF 代码块行不含回车且每行一条", "[markdown]")
+{
+    using namespace easypad;
+
+    const std::string markdown =
+        "```cpp\r\n"
+        "int a = 1;\r\n"
+        "int b = 2;\r\n"
+        "```\r\n";
+    const PreviewDocument document = buildMarkdownPreview(markdown);
+
+    int codeLines = 0;
+    for (const PreviewLine& line : document.lines)
+    {
+        if (line.style != PreviewLineStyle::CODE)
+        {
+            continue;
+        }
+        ++codeLines;
+        for (const PreviewRun& run : line.runs)
+        {
+            CHECK(run.text.find(L'\r') == std::wstring::npos);
+            CHECK(run.text.find(L'\n') == std::wstring::npos);
+        }
+    }
+    // 语言标签行 + 两行代码；每行代码应各占一条预览行，不能被回车拆成双行。
+    CHECK(codeLines == 3);
 }
 
 TEST_CASE("表格网格：合并与拆分单元格", "[table]")
@@ -3901,6 +3954,34 @@ TEST_CASE("Mermaid 流程图：放大字号与间距后渲染尺寸增大", "[ma
     CHECK(enlarged.nodes[0].y < enlarged.nodes[1].y);
 }
 
+TEST_CASE("Mermaid 时序图：默认字号与可用宽度放大渲染尺寸", "[markdown][mermaid]")
+{
+    using namespace easypad;
+
+    MermaidSequence sequence;
+    REQUIRE(parseMermaidSequence(
+        "sequenceDiagram\n"
+        "  participant U as 用户\n"
+        "  participant E as 编辑器\n"
+        "  participant F as 本地文件\n"
+        "  U->>E: 按下 Ctrl+S\n"
+        "  E->>F: 写入 .md 文件\n"
+        "  F-->>E: 保存成功\n", sequence));
+    const MermaidSequenceLayout compact = layoutMermaidSequence(sequence, 600.0f, 13.0f);
+    const MermaidSequenceLayout enlarged = layoutMermaidSequence(sequence, 600.0f);
+    REQUIRE(enlarged.centerX.size() == 3);
+    REQUIRE(enlarged.messageY.size() == 3);
+    CHECK(enlarged.fontSize > compact.fontSize);
+    CHECK(enlarged.boxHeight > compact.boxHeight);
+    CHECK(enlarged.width > compact.width);
+    CHECK(enlarged.width > 450.0f);
+    CHECK(enlarged.width <= 600.0f);
+    CHECK(enlarged.height > compact.height);
+    CHECK(enlarged.boxWidth[0] > compact.boxWidth[0]);
+    CHECK(enlarged.messageY[1] - enlarged.messageY[0]
+        > compact.messageY[1] - compact.messageY[0]);
+}
+
 TEST_CASE("Mermaid：打印尺寸下的流程图 / 时序图布局与非法源码回退", "[markdown][mermaid][print]")
 {
     using namespace easypad;
@@ -4308,4 +4389,176 @@ TEST_CASE("导出文档包：图片引用扫描与改写", "[markdown][assets]")
         std::vector<std::string>{ "assets/only.png" });
     CHECK(partial.find("![图](assets/only.png)") != std::string::npos);
     CHECK(partial.find("![链接](https://example.com/x.png?w=1)") != std::string::npos);
+}
+
+TEST_CASE("Markdown 预览：连续待办项之间只夹空行占位", "[markdown][task]")
+{
+    using namespace easypad;
+
+    const PreviewDocument document = buildMarkdownPreview(
+        "# 待办\n\n"
+        "- [x] 已完成\n"
+        "- [ ] 未完成\n"
+        "- [ ] 第三项\n\n"
+        "- 普通列表项\n");
+
+    std::vector<int> taskLines;
+    for (int i = 0; i < static_cast<int>(document.lines.size()); ++i)
+    {
+        if (document.lines[static_cast<std::size_t>(i)].taskMarkerOffset != std::string::npos)
+        {
+            taskLines.push_back(i);
+        }
+    }
+    REQUIRE(taskLines.size() == 3);
+    for (std::size_t i = 1; i < taskLines.size(); ++i)
+    {
+        REQUIRE(taskLines[i] > taskLines[i - 1]);
+        CHECK(document.lines[static_cast<std::size_t>(taskLines[i - 1] + 1)].style
+            == PreviewLineStyle::BLANK);
+        CHECK(taskLines[i] == taskLines[i - 1] + 2);
+    }
+}
+
+TEST_CASE("Markdown 对象编辑：公式与 Mermaid 范围可定位并精确重建", "[markdown][editor]")
+{
+    using namespace easypad;
+
+    const std::string markdown =
+        "# 标题\n\n"
+        "行内 $E = mc^2$ 与 `$not math$`。\n\n"
+        "$$\n"
+        "\\frac{a}{b}\n"
+        "$$\n\n"
+        "```mermaid\n"
+        "flowchart TD\n"
+        "    A[开始] --> B[结束]\n"
+        "```\n";
+
+    const std::vector<MarkdownMathRange> mathRanges = scanMathRanges(markdown);
+    REQUIRE(mathRanges.size() == 2);
+    CHECK_FALSE(mathRanges[0].display);
+    CHECK(markdown.substr(mathRanges[0].contentStart,
+        mathRanges[0].contentEnd - mathRanges[0].contentStart) == "E = mc^2");
+    CHECK(markdown.substr(mathRanges[0].start, 1) == "$");
+    CHECK(mathRanges[1].display);
+    CHECK(mathRanges[1].multiline);
+    CHECK(markdown.substr(mathRanges[1].start, 2) == "$$");
+    CHECK(markdown.substr(mathRanges[1].contentStart,
+        mathRanges[1].contentEnd - mathRanges[1].contentStart) == "\n\\frac{a}{b}\n");
+
+    const std::vector<MarkdownMermaidRange> mermaidRanges = scanMermaidBlocks(markdown);
+    REQUIRE(mermaidRanges.size() == 1);
+    CHECK(mermaidRanges[0].closed);
+    CHECK(mermaidRanges[0].source == "flowchart TD\n    A[开始] --> B[结束]");
+    CHECK(markdown.substr(mermaidRanges[0].contentStart,
+        mermaidRanges[0].source.size()) == mermaidRanges[0].source);
+
+    MarkdownMathRange mathAtCaret;
+    REQUIRE(findMathRangeAt(markdown, markdown.find("mc^2") + 4, mathAtCaret));
+    CHECK(mathAtCaret.start == mathRanges[0].start);
+    MarkdownMermaidRange mermaidAtCaret;
+    REQUIRE(findMermaidBlockAt(markdown, markdown.find("A[开始]"), mermaidAtCaret));
+    CHECK(mermaidAtCaret.start == mermaidRanges[0].start);
+
+    CHECK(formatMathSource("  \\frac{1}{2}  ", false, false) == "$\\frac{1}{2}$");
+    CHECK(formatMathSource("x^2", true, true, "\r\n") == "$$\r\nx^2\r\n$$");
+    const std::string rebuilt = rebuildMermaidBlock(markdown, mermaidRanges[0],
+        "flowchart LR\n    A --> B");
+    CHECK(rebuilt.find("```mermaid") != std::string::npos);
+    CHECK(rebuilt.find("flowchart LR") != std::string::npos);
+    CHECK((!rebuilt.empty() && rebuilt.back() == '\n'));
+}
+
+TEST_CASE("Markdown 对象编辑：公式与 Mermaid 语法校验提示", "[markdown][editor]")
+{
+    using namespace easypad;
+
+    const LatexMathValidation validMath = validateLatexMath("\\frac{a}{b} + x^2");
+    CHECK(validMath.valid);
+    CHECK(validMath.message.empty());
+
+    const LatexMathValidation missingBrace = validateLatexMath("\\frac{a}{b");
+    CHECK_FALSE(missingBrace.valid);
+    CHECK(missingBrace.message.find(L"缺少右花括号") != std::wstring::npos);
+
+    const LatexMathValidation missingScript = validateLatexMath("x^");
+    CHECK_FALSE(missingScript.valid);
+    CHECK(missingScript.message.find(L"上下标缺少内容") != std::wstring::npos);
+
+    const LatexMathValidation unsupported = validateLatexMath("\\unknowncmd{x}");
+    CHECK(unsupported.valid);
+    CHECK(unsupported.message.find(L"暂不支持") != std::wstring::npos);
+
+    CHECK_FALSE(validateLatexMath("   ").valid);
+
+    const MermaidValidationResult flowchart = validateMermaidSource(
+        "flowchart TD\n    A[开始] --> B{判断}\n    B --> C[结束]\n");
+    CHECK(flowchart.valid);
+    CHECK(flowchart.flowchart);
+
+    const MermaidValidationResult sequence = validateMermaidSource(
+        "sequenceDiagram\n"
+        "    participant U as 用户\n"
+        "    participant E as 编辑器\n"
+        "    U->>E: 你好\n");
+    CHECK(sequence.valid);
+    CHECK(sequence.sequence);
+
+    const MermaidValidationResult missingHeader = validateMermaidSource("A --> B\n");
+    CHECK_FALSE(missingHeader.valid);
+    CHECK(missingHeader.message.find(L"缺少图表声明") != std::wstring::npos);
+
+    const MermaidValidationResult brokenBracket = validateMermaidSource(
+        "flowchart TD\n    A[开始 --> B[结束]\n");
+    CHECK_FALSE(brokenBracket.valid);
+    CHECK(brokenBracket.message.find(L"未闭合") != std::wstring::npos);
+
+    CHECK_FALSE(validateMermaidSource("  \n").valid);
+}
+
+TEST_CASE("Markdown 预览：公式与 Mermaid 带源码范围", "[markdown][editor]")
+{
+    using namespace easypad;
+
+    const std::string markdown =
+        "公式 $E = mc^2$。\n\n"
+        "$$\n\\frac{a}{b}\n$$\n\n"
+        "```mermaid\nflowchart TD\n    A --> B\n```\n";
+    const PreviewDocument document = buildMarkdownPreview(markdown);
+
+    bool inlineLocated = false;
+    bool displayLocated = false;
+    for (const PreviewLine& line : document.lines)
+    {
+        for (const PreviewRun& run : line.runs)
+        {
+            if (!run.style.math || run.mathSourceStart == std::string::npos)
+            {
+                continue;
+            }
+            REQUIRE(run.mathSourceEnd <= markdown.size());
+            const std::string span = markdown.substr(run.mathSourceStart,
+                run.mathSourceEnd - run.mathSourceStart);
+            if (!run.mathDisplay && span == "$E = mc^2$")
+            {
+                inlineLocated = true;
+            }
+            if (run.mathDisplay && span.find("\\frac{a}{b}") != std::string::npos)
+            {
+                displayLocated = true;
+            }
+        }
+    }
+    CHECK(inlineLocated);
+    CHECK(displayLocated);
+
+    REQUIRE(document.mermaid.size() == 1);
+    CHECK(document.mermaid[0].sourceStart != std::string::npos);
+    CHECK(document.mermaid[0].contentStart != std::string::npos);
+    REQUIRE(document.mermaid[0].sourceEnd <= markdown.size());
+    const std::string block = markdown.substr(document.mermaid[0].sourceStart,
+        document.mermaid[0].sourceEnd - document.mermaid[0].sourceStart);
+    CHECK(block.find("```mermaid") != std::string::npos);
+    CHECK(block.find("flowchart TD") != std::string::npos);
 }

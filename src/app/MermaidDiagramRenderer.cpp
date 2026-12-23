@@ -242,11 +242,11 @@ namespace easypad
                 }
                 if (!edge.label.empty())
                 {
-                    const ZufyUI::FontSpec labelFont = MakeDiagramFont(13.0f);
+                    const ZufyUI::FontSpec labelFont = MakeDiagramFont(14.0f);
                     const float textWidth = MeasureTextWidth(edge.label, labelFont);
                     const float pillWidth = std::min(textWidth + 16.0f,
                         std::max(28.0f, layout.width));
-                    const float pillHeight = 22.0f;
+                    const float pillHeight = 24.0f;
                     // 标签放在连线上方，避免遮住短连线与箭头。
                     const float px = originX + geom.labelX - pillWidth * 0.5f;
                     const float py = originY + geom.labelY - pillHeight - 5.0f;
@@ -263,7 +263,7 @@ namespace easypad
             }
         }
 
-        const ZufyUI::FontSpec nodeFont = MakeDiagramFont(15.5f);
+        const ZufyUI::FontSpec nodeFont = MakeDiagramFont(17.0f);
         const std::size_t nodeCount = std::min(chart.nodes.size(), layout.nodes.size());
         for (std::size_t i = 0; i < nodeCount; ++i)
         {
@@ -345,7 +345,9 @@ namespace easypad
         dashStyle = CreateDashStyle(factory.Get());
 
         const float boxHeight = layout.boxHeight;
-        const ZufyUI::FontSpec labelFont = MakeDiagramFont(12.5f);
+        const float labelFontSize = layout.fontSize > 0.0f ? layout.fontSize : 16.0f;
+        const ZufyUI::FontSpec labelFont = MakeDiagramFont(labelFontSize);
+        const float labelHeight = std::max(18.0f, labelFontSize * 1.45f);
         ID2D1SolidColorBrush* lifelineBrush = EnsureBrush(rt, lineBrush, lineColor);
         if (lifelineBrush)
         {
@@ -402,8 +404,8 @@ namespace easypad
                 if (!message.label.empty())
                 {
                     const float labelWidth = MeasureTextWidth(message.label, labelFont);
-                    const ZufyUI::Rect labelRect(x1 + loopWidth + 8.0f, y - 12.0f,
-                        labelWidth + 8.0f, 20.0f);
+                    const ZufyUI::Rect labelRect(x1 + loopWidth + 8.0f, y - labelHeight * 0.6f,
+                        labelWidth + 8.0f, labelHeight);
                     if (ID2D1SolidColorBrush* bg = EnsureBrush(rt, fillBrush, surface))
                     {
                         rt->FillRoundedRectangle(D2D1::RoundedRect(
@@ -432,8 +434,8 @@ namespace easypad
                 {
                     const float midX = (x1 + x2) * 0.5f;
                     const float labelWidth = MeasureTextWidth(message.label, labelFont);
-                    const ZufyUI::Rect labelRect(midX - labelWidth * 0.5f - 4.0f, y - 22.0f,
-                        labelWidth + 8.0f, 18.0f);
+                    const ZufyUI::Rect labelRect(midX - labelWidth * 0.5f - 4.0f,
+                        y - labelHeight - 4.0f, labelWidth + 8.0f, labelHeight);
                     if (ID2D1SolidColorBrush* bg = EnsureBrush(rt, fillBrush, surface))
                     {
                         rt->FillRoundedRectangle(D2D1::RoundedRect(

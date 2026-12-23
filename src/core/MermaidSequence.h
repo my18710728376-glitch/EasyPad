@@ -46,6 +46,7 @@ namespace easypad
         float height = 0.0f;
         float boxHeight = 32.0f;
         float bottomBoxY = 0.0f;
+        float fontSize = 16.0f;
         std::vector<float> centerX;
         std::vector<float> boxWidth;
         std::vector<float> messageY;
@@ -53,5 +54,5 @@ namespace easypad
 
     /** @brief 按可用宽度布局时序图（参与者等距列、消息按行递增）。 */
     MermaidSequenceLayout layoutMermaidSequence(const MermaidSequence& sequence, float maxWidth,
-        float fontSize = 13.0f);
+        float fontSize = 16.0f);
 }

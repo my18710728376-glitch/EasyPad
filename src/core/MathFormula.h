@@ -11,6 +11,16 @@ namespace easypad
      */
     std::wstring renderLatexFormula(const std::string& utf8Latex);
 
+    /** @brief LaTeX 公式语法检查结果：invalid 时 message 为错误，valid 但 message 非空为提示。 */
+    struct LatexMathValidation
+    {
+        bool valid = true;
+        std::wstring message;
+    };
+
+    /** @brief 检查公式是否为空、花括号/上下标是否配对，并提示暂不支持的 LaTeX 命令。 */
+    LatexMathValidation validateLatexMath(const std::string& utf8Latex);
+
     /**
      * @brief 查询 LaTeX 数学符号 / 函数名（不含 \frac、\sqrt 等结构命令）。
      * @param symbol 输出的 Unicode 符号或函数名文本。

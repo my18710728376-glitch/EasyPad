@@ -1,7 +1,13 @@
 #include "UiDialogs.h"
 
 #include "AppFonts.h"
+#include "MathTypesetter.h"
+#include "MermaidDiagramRenderer.h"
 #include "UiTheme.h"
+#include "core/MathFormula.h"
+#include "core/MermaidFlowchart.h"
+#include "core/MermaidSequence.h"
+#include "core/MermaidValidation.h"
 #include "core/ThemeConfig.h"
 #include "core/TextUtils.h"
 
@@ -12,6 +18,7 @@
 #include <utility>
 #include <vector>
 #include <windows.h>
+#include <wrl/client.h>
 
 #undef min
 #undef max
@@ -667,6 +674,169 @@ namespace easypad
                 11.0f, Hex(kFdTextSecondary)));
             return panel;
         }
+
+        /** @brief 公式 / Mermaid 对话框内的实时渲染预览面。 */
+        class MarkdownObjectPreview final : public ZufyUI::UIElement
+        {
+        public:
+            MarkdownObjectPreview()
+            {
+                SetFillWidth(true);
+            }
+
+            void SetKind(MarkdownObjectKind kind)
+            {
+                kind_ = kind;
+                layoutReady_ = false;
+                RequestRepaint();
+            }
+
+            void SetSource(const std::string& source, bool valid)
+            {
+                source_ = source;
+                valid_ = valid;
+                layoutReady_ = false;
+                math_ = MathTypeset{};
+                if (valid_ && kind_ != MarkdownObjectKind::MERMAID)
+                {
+                    math_ = typesetLatexMath(text::utf8ToWide(source_),
+                        kind_ == MarkdownObjectKind::MATH_DISPLAY ? 22.0f : 18.0f);
+                }
+                RequestRepaint();
+            }
+
+            ZufyUI::Size MeasureOverride(const ZufyUI::Size& availableSize) override
+            {
+                const float width = GetWidth() > 0.0f ? GetWidth()
+                    : std::max(120.0f, availableSize.width);
+                const float height = GetHeight() > 0.0f ? GetHeight() : 220.0f;
+                return ZufyUI::Size(width, height);
+            }
+
+            void Draw(ID2D1RenderTarget* rt) override
+            {
+                if (rt == nullptr || !IsVisible())
+                {
+                    return;
+                }
+                const ZufyUI::Rect rect = GetArrangedRect();
+                if (rect.width <= 2.0f || rect.height <= 2.0f)
+                {
+                    return;
+                }
+                const UiPalette& palette = GetUiPalette();
+                Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
+                if (FAILED(rt->CreateSolidColorBrush(palette.surfaceAlt.ToD2D(), brush.GetAddressOf()))
+                    || !brush)
+                {
+                    return;
+                }
+                const D2D1_ROUNDED_RECT panel = D2D1::RoundedRect(
+                    D2D1::RectF(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height),
+                    10.0f, 10.0f);
+                rt->FillRoundedRectangle(panel, brush.Get());
+                brush->SetColor(palette.border.ToD2D());
+                rt->DrawRoundedRectangle(panel, brush.Get(), 1.0f);
+                if (!valid_)
+                {
+                    return;
+                }
+
+                const ZufyUI::Rect inner(rect.x + 10.0f, rect.y + 10.0f,
+                    std::max(1.0f, rect.width - 20.0f), std::max(1.0f, rect.height - 20.0f));
+                if (kind_ == MarkdownObjectKind::MERMAID)
+                {
+                    EnsureMermaidLayout(inner.width);
+                    const float layoutWidth = !flowLayout_.nodes.empty()
+                        ? flowLayout_.width : sequenceLayout_.width;
+                    const float layoutHeight = !flowLayout_.nodes.empty()
+                        ? flowLayout_.height : sequenceLayout_.height;
+                    if (layoutWidth <= 0.0f || layoutHeight <= 0.0f)
+                    {
+                        return;
+                    }
+                    const float scale = std::min(1.0f, std::min(inner.width / layoutWidth,
+                        inner.height / layoutHeight));
+                    const float originX = inner.x + (inner.width - layoutWidth * scale) * 0.5f;
+                    const float originY = inner.y + (inner.height - layoutHeight * scale) * 0.5f;
+                    D2D1_MATRIX_3X2_F oldTransform{};
+                    rt->GetTransform(&oldTransform);
+                    const D2D1_MATRIX_3X2_F transform = D2D1::Matrix3x2F::Scale(scale, scale)
+                        * D2D1::Matrix3x2F::Translation(originX, originY);
+                    rt->SetTransform(transform);
+                    const MermaidDiagramPalette mermaidPalette = AppThemeMermaidPalette();
+                    if (!flowLayout_.nodes.empty())
+                    {
+                        DrawMermaidFlowchartDiagram(rt, flowchart_, flowLayout_, 0.0f, 0.0f,
+                            mermaidPalette);
+                    }
+                    else
+                    {
+                        DrawMermaidSequenceDiagram(rt, sequence_, sequenceLayout_, 0.0f, 0.0f,
+                            mermaidPalette);
+                    }
+                    rt->SetTransform(oldTransform);
+                    return;
+                }
+                if (!math_.valid())
+                {
+                    return;
+                }
+                const float formulaHeight = std::max(1.0f, math_.ascent + math_.descent);
+                const float scale = std::min(1.0f, std::min(inner.width / math_.width,
+                    inner.height / formulaHeight));
+                const float originX = inner.x + (inner.width - math_.width * scale) * 0.5f;
+                const float originY = inner.y + (inner.height - formulaHeight * scale) * 0.5f;
+                D2D1_MATRIX_3X2_F oldTransform{};
+                rt->GetTransform(&oldTransform);
+                if (scale >= 0.999f)
+                {
+                    DrawMathTypeset(rt, math_, originX, originY + math_.ascent, palette.text);
+                }
+                else
+                {
+                    const D2D1_MATRIX_3X2_F transform = D2D1::Matrix3x2F::Scale(scale, scale)
+                        * D2D1::Matrix3x2F::Translation(originX, originY);
+                    rt->SetTransform(transform);
+                    DrawMathTypeset(rt, math_, 0.0f, math_.ascent, palette.text);
+                    rt->SetTransform(oldTransform);
+                }
+            }
+
+        private:
+            void EnsureMermaidLayout(float maxWidth)
+            {
+                if (layoutReady_ && std::fabs(maxWidth - layoutWidth_) < 0.5f)
+                {
+                    return;
+                }
+                layoutReady_ = true;
+                layoutWidth_ = maxWidth;
+                flowchart_ = MermaidFlowchart{};
+                flowLayout_ = MermaidLayout{};
+                sequence_ = MermaidSequence{};
+                sequenceLayout_ = MermaidSequenceLayout{};
+                if (parseMermaidFlowchart(source_, flowchart_))
+                {
+                    flowLayout_ = layoutMermaidFlowchart(flowchart_, maxWidth);
+                }
+                else if (parseMermaidSequence(source_, sequence_))
+                {
+                    sequenceLayout_ = layoutMermaidSequence(sequence_, maxWidth);
+                }
+            }
+
+            MarkdownObjectKind kind_ = MarkdownObjectKind::MATH_DISPLAY;
+            std::string source_;
+            bool valid_ = false;
+            bool layoutReady_ = false;
+            float layoutWidth_ = -1.0f;
+            MathTypeset math_;
+            MermaidFlowchart flowchart_;
+            MermaidLayout flowLayout_;
+            MermaidSequence sequence_;
+            MermaidSequenceLayout sequenceLayout_;
+        };
     }
 
     void ShowAboutDialog(ZufyUI::Window& owner,
@@ -703,7 +873,7 @@ namespace easypad
         nameRow->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
         nameRow->AddChild(MakeLabel(L"EasyPad", 26.0f, GetUiPalette().text, true,
             fonts::Role::LATIN));
-        auto version = MakeLabel(L"v2.1.1", 10.5f, GetUiPalette().accent, true,
+        auto version = MakeLabel(L"v2.3.0", 10.5f, GetUiPalette().accent, true,
             fonts::Role::LATIN);
         version->SetBackgroundColor(GetUiPalette().surfaceAlt);
         version->SetBackgroundCornerRadius(8.0f);
@@ -2629,6 +2799,126 @@ namespace easypad
         root->AddChild(footer);
 
         RunDialog(dialog, owner);
+    }
+
+    void ShowMarkdownObjectEditorDialog(ZufyUI::Window& owner, MarkdownObjectEditorHost host)
+    {
+        const bool isMermaid = host.kind == MarkdownObjectKind::MERMAID;
+        auto dialog = CreateModalWindow(owner, isMermaid ? 760 : 640, isMermaid ? 650 : 480,
+            host.title);
+        if (!dialog)
+        {
+            return;
+        }
+        auto root = dialog->GetRootColumnBox();
+        const UiPalette& palette = GetUiPalette();
+
+        auto hint = MakeLabel(isMermaid
+            ? L"直接编辑 Mermaid 源码，右侧/下方预览会随输入实时更新；语法错误会阻止应用并标出原因。"
+            : L"直接编辑 LaTeX 公式，预览会随输入实时更新；花括号、上下标与命令会即时校验。",
+            11.0f, palette.textSecondary);
+        hint->SetTextOverflow(ZufyUI::Label::TextOverflow::Wrap);
+        hint->SetHorizontalStretchWeight(1.0f);
+        root->AddChild(hint);
+
+        auto sourceLabel = MakeLabel(L"源码", 12.0f, palette.text, true);
+        root->AddChild(sourceLabel);
+
+        auto editor = std::make_shared<ZufyUI::TextEdit>();
+        editor->SetBaseFont(fonts::make(13.5f, false, false, fonts::Role::CODE));
+        editor->SetShowLineNumbers(false);
+        editor->SetWrapMode(ZufyUI::TextEdit::WrapMode::WidgetWidth);
+        editor->SetLineSpacingScale(1.3f);
+        editor->SetBackgroundColor(palette.surfaceAlt);
+        editor->SetBorderColor(palette.border);
+        editor->SetTextColor(palette.text);
+        editor->SetHeight(isMermaid ? 160.0f : 86.0f);
+        editor->SetFillWidth(true);
+        editor->SetPlaceholder(isMermaid ? L"flowchart TD\n    A[开始] --> B[结束]"
+            : L"例如：\\frac{a}{b} 或 E = mc^2");
+        editor->SetPlainText(text::utf8ToWide(host.source));
+        editor->SetCursorPosition(static_cast<int>(editor->GetText().size()));
+        root->AddChild(editor);
+
+        auto previewLabel = MakeLabel(L"实时预览", 12.0f, palette.text, true);
+        root->AddChild(previewLabel);
+
+        auto preview = std::make_shared<MarkdownObjectPreview>();
+        preview->SetKind(host.kind);
+        preview->SetHeight(isMermaid ? 250.0f : 165.0f);
+        preview->SetFillWidth(true);
+        root->AddChild(preview);
+
+        auto status = MakeLabel(L"", 11.0f, palette.textSecondary);
+        status->SetTextOverflow(ZufyUI::Label::TextOverflow::Wrap);
+        status->SetHorizontalStretchWeight(1.0f);
+        root->AddChild(status);
+
+        auto footer = std::make_shared<ZufyUI::RowBox>();
+        footer->SetHeight(38.0f);
+        footer->SetSpacing(10.0f);
+        footer->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+        auto footerStretch = MakeLabel(L"", 12.0f, palette.text);
+        footerStretch->SetHeight(1.0f);
+        footerStretch->SetHorizontalStretchWeight(1.0f);
+        footer->AddChild(footerStretch);
+
+        auto cancel = MakeGhostButton(L"取消", 92.0f);
+        cancel->Connect(cancel->Clicked, [dialog]() { dialog->Close(); });
+        footer->AddChild(cancel);
+
+        auto apply = MakePrimaryButton(host.inserting ? L"插入" : L"应用", 100.0f);
+        footer->AddChild(apply);
+        root->AddChild(footer);
+
+        auto refresh = [=]()
+        {
+            const std::string utf8 = text::wideToUtf8(editor->GetText());
+            bool valid = false;
+            std::wstring message;
+            if (isMermaid)
+            {
+                const MermaidValidationResult result = validateMermaidSource(utf8);
+                valid = result.valid;
+                message = result.message;
+            }
+            else
+            {
+                const LatexMathValidation result = validateLatexMath(utf8);
+                valid = result.valid;
+                message = result.message;
+            }
+            if (valid && message.empty())
+            {
+                status->SetText(L"语法正确，可应用修改。");
+                status->SetTextColor(palette.success);
+            }
+            else if (valid)
+            {
+                status->SetText(message);
+                status->SetTextColor(palette.warning);
+            }
+            else
+            {
+                status->SetText(message.empty() ? L"语法错误，请检查源码。" : message);
+                status->SetTextColor(palette.danger);
+            }
+            preview->SetSource(utf8, valid);
+            apply->SetEnabled(valid);
+        };
+        editor->Connect(editor->TextChanged, [refresh](const std::wstring&) { refresh(); });
+        apply->Connect(apply->Clicked, [dialog, editor, host]()
+        {
+            const std::string utf8 = text::wideToUtf8(editor->GetText());
+            dialog->Close();
+            if (host.onApply)
+            {
+                host.onApply(utf8);
+            }
+        });
+        refresh();
+
+        RunDialog(dialog, owner, editor, ZufyUI::Thickness(22, 16, 22, 16), 10.0f, true);
     }
 
     bool ShowCodeHighlightSettingsDialog(ZufyUI::Window& owner, CodeHighlightDialogState& state)

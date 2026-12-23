@@ -1,0 +1,62 @@
+#pragma once
+
+#include <cstddef>
+#include <string>
+#include <vector>
+
+namespace easypad
+{
+    /** @brief Markdown 中一个 Mermaid 围栏代码块的源码范围。 */
+    struct MarkdownMermaidRange
+    {
+        std::size_t start = std::string::npos;          /**< 起始围栏行首字节偏移。 */
+        std::size_t end = std::string::npos;            /**< 整个块结束偏移（含闭合围栏与行尾）。 */
+        std::size_t contentStart = std::string::npos;   /**< 起始围栏下一行开头。 */
+        std::size_t contentEnd = std::string::npos;     /**< 闭合围栏行开头（或文档末尾）。 */
+        std::string source;                              /**< 围栏内源码，去掉末尾换行。 */
+        std::string indent;                              /**< 起始围栏前的缩进。 */
+        std::string eol = "\n";                          /**< 该块使用的换行符。 */
+        bool closed = false;                             /**< 是否存在闭合围栏。 */
+    };
+
+    /** @brief Markdown 中一段数学公式的源码范围。 */
+    struct MarkdownMathRange
+    {
+        std::size_t start = std::string::npos;          /**< 含定界符的起始偏移。 */
+        std::size_t end = std::string::npos;            /**< 含定界符的结束偏移（开区间）。 */
+        std::size_t contentStart = std::string::npos;   /**< 公式正文起始偏移。 */
+        std::size_t contentEnd = std::string::npos;     /**< 公式正文结束偏移。 */
+        bool display = false;                           /**< 是否为 $$...$$ 块级公式。 */
+        bool multiline = false;                         /**< 定界符是否跨行。 */
+        int line = 1;                                   /**< 起始行号（1 基）。 */
+    };
+
+    /** @brief 扫描顶层 Mermaid 围栏块（跳过普通代码块）。 */
+    std::vector<MarkdownMermaidRange> scanMermaidBlocks(const std::string& markdown);
+
+    /** @brief 扫描公式范围（跳过围栏代码块与行内代码）。 */
+    std::vector<MarkdownMathRange> scanMathRanges(const std::string& markdown);
+
+    /** @brief 查找包含指定偏移的 Mermaid 块（含围栏行）。 */
+    bool findMermaidBlockAt(const std::string& markdown, std::size_t caret,
+        MarkdownMermaidRange& out);
+
+    /** @brief 查找包含指定偏移的数学公式（含定界符）。 */
+    bool findMathRangeAt(const std::string& markdown, std::size_t caret,
+        MarkdownMathRange& out);
+
+    /** @brief 去掉源码首尾空白与末尾换行，供编辑器显示与写回。 */
+    std::string trimMarkdownObjectSource(const std::string& source);
+
+    /** @brief 生成规范化数学公式源码（保留行内 / 块级与单行 / 多行风格）。 */
+    std::string formatMathSource(const std::string& source, bool display, bool multiline,
+        const std::string& eol = "\n");
+
+    /** @brief 生成规范化 Mermaid 围栏块文本；不附带块后换行。 */
+    std::string buildMermaidBlock(const std::string& source, const std::string& eol = "\n",
+        const std::string& indent = {});
+
+    /** @brief 用新源码重建原 Mermaid 块，保留缩进、换行符以及块后换行。 */
+    std::string rebuildMermaidBlock(const std::string& markdown,
+        const MarkdownMermaidRange& range, const std::string& source);
+}

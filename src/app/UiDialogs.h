@@ -160,6 +160,29 @@ namespace easypad
      */
     void ShowInsertCodeBlockDialog(ZufyUI::Window& owner, CodeBlockInsertHost host);
 
+    /** @brief 数学公式 / Mermaid 编辑器支持的 Markdown 对象类型。 */
+    enum class MarkdownObjectKind
+    {
+        MATH_INLINE,
+        MATH_DISPLAY,
+        MERMAID
+    };
+
+    /** @brief 公式 / Mermaid 实时编辑器宿主回调，source 为 UTF-8 源码。 */
+    struct MarkdownObjectEditorHost
+    {
+        MarkdownObjectKind kind = MarkdownObjectKind::MATH_DISPLAY;
+        std::wstring title;
+        std::string source;
+        bool inserting = true;
+        std::function<void(const std::string& source)> onApply;
+    };
+
+    /**
+     * @brief 统一的对象编辑对话框：源码编辑、实时预览、语法校验与错误提示。
+     */
+    void ShowMarkdownObjectEditorDialog(ZufyUI::Window& owner, MarkdownObjectEditorHost host);
+
     /** @brief 打印设置对话框的输入与输出。 */
     struct PrintSettingsHost
     {

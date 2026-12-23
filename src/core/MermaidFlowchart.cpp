@@ -591,13 +591,13 @@ namespace easypad
             const float textWidth = std::min(ApproximateTextWidth(node.label, fontSize),
                 std::max(60.0f, maxWidth - 40.0f));
             const int lines = std::max(1, LineCountOf(node.label));
-            const float labelHeight = static_cast<float>(lines) * fontSize * 1.35f;
+            const float labelHeight = static_cast<float>(lines) * fontSize * 1.45f;
             float width = std::clamp(textWidth + 36.0f, 64.0f, std::max(68.0f, maxWidth - 12.0f));
-            float height = std::max(40.0f, labelHeight + 22.0f);
+            float height = std::max(42.0f, labelHeight + 24.0f);
             if (node.shape == MermaidNodeShape::DIAMOND)
             {
                 width = std::min(std::max(width + 30.0f, 88.0f), std::max(92.0f, maxWidth - 12.0f));
-                height = std::max(56.0f, height + 16.0f);
+                height = std::max(60.0f, height + 18.0f);
             }
             else if (node.shape == MermaidNodeShape::CIRCLE)
             {
@@ -647,8 +647,8 @@ namespace easypad
 
         std::vector<MermaidLayoutNode> placed(static_cast<std::size_t>(nodeCount));
         constexpr float kNodeGapX = 56.0f;
-        constexpr float kNodeGapY = 30.0f;
-        constexpr float kLayerGap = 52.0f;
+        constexpr float kNodeGapY = 34.0f;
+        constexpr float kLayerGap = 58.0f;
         const bool horizontal = chart.direction == MermaidDirection::LR
             || chart.direction == MermaidDirection::RL;
         float totalWidth = 0.0f;

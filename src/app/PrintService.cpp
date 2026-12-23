@@ -148,6 +148,7 @@ namespace easypad
             COLORREF color = 0;
             COLORREF background = CLR_NONE;
             bool strikethrough = false;
+            bool centeredBullet = false;
         };
 
         struct PrintPiece
@@ -157,6 +158,7 @@ namespace easypad
             COLORREF color = 0;
             COLORREF background = CLR_NONE;
             bool strikethrough = false;
+            bool centeredBullet = false;
             int x = 0;
             int width = 0;
         };
@@ -251,6 +253,11 @@ namespace easypad
                 || (code >= 0xFF00 && code <= 0xFF60) || (code >= 0xFFE0 && code <= 0xFFE6);
         }
 
+        bool IsBulletMarkerGlyph(wchar_t ch)
+        {
+            return ch == L'\u2022' || ch == L'\u25E6' || ch == L'\u25AA';
+        }
+
         void FinishLineLayout(JobContext& ctx, PrintLineLayout& line)
         {
             int maxAscent = 0;
@@ -286,11 +293,12 @@ namespace easypad
                 x = 0;
             };
             const auto appendPiece = [&](const std::wstring& text, HFONT font, COLORREF color,
-                COLORREF background, bool strikethrough, int width)
+                COLORREF background, bool strikethrough, bool centeredBullet, int width)
             {
                 if (!line.pieces.empty() && line.pieces.back().font == font
                     && line.pieces.back().color == color && line.pieces.back().background == background
-                    && line.pieces.back().strikethrough == strikethrough)
+                    && line.pieces.back().strikethrough == strikethrough
+                    && line.pieces.back().centeredBullet == centeredBullet)
                 {
                     line.pieces.back().text += text;
                     line.pieces.back().width += width;
@@ -303,6 +311,7 @@ namespace easypad
                     piece.color = color;
                     piece.background = background;
                     piece.strikethrough = strikethrough;
+                    piece.centeredBullet = centeredBullet;
                     piece.x = x;
                     piece.width = width;
                     line.pieces.push_back(std::move(piece));
@@ -354,13 +363,13 @@ namespace easypad
                                 flush();
                             }
                             appendPiece(single, run.font, run.color, run.background,
-                                run.strikethrough, chWidth);
+                                run.strikethrough, run.centeredBullet, chWidth);
                         }
                     }
                     else
                     {
                         appendPiece(token, run.font, run.color, run.background,
-                            run.strikethrough, tokenWidth);
+                            run.strikethrough, run.centeredBullet, tokenWidth);
                     }
                     i = tokenEnd;
                 }
@@ -397,10 +406,16 @@ namespace easypad
             for (const PrintPiece& piece : line.pieces)
             {
                 const TEXTMETRICW& tm = ctx.Metrics(piece.font);
+                int textY = top + line.baseline - tm.tmAscent;
+                if (piece.centeredBullet)
+                {
+                    // 项目符号按整行高度居中，而不是与正文共用基线。
+                    textY = top + (line.height - tm.tmHeight - tm.tmExternalLeading) / 2;
+                }
                 SetTextColor(hdc, piece.color);
                 SetBkMode(hdc, TRANSPARENT);
                 HFONT old = static_cast<HFONT>(SelectObject(hdc, piece.font));
-                TextOutW(hdc, contentLeft + piece.x, top + line.baseline - tm.tmAscent,
+                TextOutW(hdc, contentLeft + piece.x, textY,
                     piece.text.c_str(), static_cast<int>(piece.text.size()));
                 SelectObject(hdc, old);
             }
@@ -494,6 +509,9 @@ namespace easypad
                 spec.color = RgbOf(kSecondaryColor);
                 break;
             case PreviewLineStyle::LIST_ITEM:
+                // 列表正文字号放大一号，与预览保持一致。
+                spec.pt10 = 115;
+                break;
             case PreviewLineStyle::PARAGRAPH:
             default:
                 break;
@@ -578,6 +596,33 @@ namespace easypad
                 if (run.style.math)
                 {
                     spec.color = RgbOf(kTextColor);
+                }
+                if (run.style.marker && line.style == PreviewLineStyle::LIST_ITEM
+                    && run.text.find_first_of(L"\u2022\u25E6\u25AA") != std::wstring::npos)
+                {
+                    // 项目符号按行高中线绘制；缩进与尾随空格仍按正常基线排版。
+                    std::size_t at = 0;
+                    while (at < run.text.size())
+                    {
+                        const bool bullet = IsBulletMarkerGlyph(run.text[at]);
+                        std::size_t end = at + 1;
+                        while (end < run.text.size()
+                            && IsBulletMarkerGlyph(run.text[end]) == bullet)
+                        {
+                            ++end;
+                        }
+                        StyledRun piece;
+                        piece.text = run.text.substr(at, end - at);
+                        piece.font = fonts.Get(spec.mono, spec.pt10, spec.bold, spec.italic,
+                            spec.underline);
+                        piece.color = spec.color;
+                        piece.background = background;
+                        piece.strikethrough = spec.strikethrough;
+                        piece.centeredBullet = bullet;
+                        runs.push_back(std::move(piece));
+                        at = end;
+                    }
+                    continue;
                 }
                 StyledRun styled;
                 styled.text = run.text;
@@ -916,7 +961,7 @@ namespace easypad
             bool flowchart = false;
             if (parseMermaidFlowchart(source, chart))
             {
-                flowchartLayout = layoutMermaidFlowchart(chart, maxLayoutWidth, 16.0f);
+                flowchartLayout = layoutMermaidFlowchart(chart, maxLayoutWidth);
                 flowchart = flowchartLayout.width > 0.0f && !flowchartLayout.nodes.empty();
             }
             if (!flowchart)
@@ -925,7 +970,7 @@ namespace easypad
                 {
                     return false;
                 }
-                sequenceLayout = layoutMermaidSequence(sequence, maxLayoutWidth, 13.0f);
+                sequenceLayout = layoutMermaidSequence(sequence, maxLayoutWidth);
                 if (sequenceLayout.width <= 0.0f || sequenceLayout.centerX.empty())
                 {
                     return false;

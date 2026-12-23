@@ -69,6 +69,16 @@ namespace easypad
         PreviewInlineStyle style;
         /** @brief 数学公式的原始 LaTeX 源码（仅数学 Run 非空，供界面排版使用）。 */
         std::wstring mathSource;
+        /** @brief 数学公式在源文档中的完整范围（含定界符）；未定位时为 npos。 */
+        std::size_t mathSourceStart = std::string::npos;
+        std::size_t mathSourceEnd = std::string::npos;
+        /** @brief 数学公式正文范围（不含定界符）。 */
+        std::size_t mathContentStart = std::string::npos;
+        std::size_t mathContentEnd = std::string::npos;
+        /** @brief 是否为 $$...$$ 块级公式。 */
+        bool mathDisplay = false;
+        /** @brief 公式定界符是否跨行。 */
+        bool mathMultiline = false;
         /** @brief 链接目标 URL（仅链接文本非空）。 */
         std::wstring linkUrl;
         /** @brief 链接标题（可选，来自 [text](url "title")）。 */
@@ -152,6 +162,12 @@ namespace easypad
         /** @brief 占位行在 PreviewDocument::lines 中的索引。 */
         int line = 0;
         std::string source;
+        /** @brief 整个围栏块在源文档中的字节范围（含围栏与末尾换行）。 */
+        std::size_t sourceStart = std::string::npos;
+        std::size_t sourceEnd = std::string::npos;
+        /** @brief 围栏内源码的字节范围。 */
+        std::size_t contentStart = std::string::npos;
+        std::size_t contentEnd = std::string::npos;
     };
 
     /** @brief 完整的 Markdown 预览文档。 */

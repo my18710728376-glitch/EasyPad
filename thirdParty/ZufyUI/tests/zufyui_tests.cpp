@@ -3452,6 +3452,213 @@ static void test_style_layers_v2() {
     CHECK(std::fabs(caption.DebugAnimationProgress() - 0.48f) < 0.002f);
 }
 
+static void test_textedit_click_rebuild_cancels_drag_selection() {
+    std::printf("TextEdit 点击回调重建富文本不残留拖选\n");
+
+    auto makeLines = []() {
+        std::vector<std::vector<TextRun>> lines(3);
+        const wchar_t* texts[] = { L"上方内容", L"中间内容", L"\u2610 待办事项" };
+        for (int i = 0; i < 3; ++i) {
+            TextRun run;
+            run.text = texts[i];
+            lines[i].push_back(run);
+        }
+        return lines;
+    };
+
+    TextEdit edit;
+    edit.SetRichText(makeLines());
+    edit.Measure(Size(400.0f, 200.0f));
+    edit.Arrange(Rect(0.0f, 0.0f, 400.0f, 200.0f));
+
+    int clicks = 0;
+    edit.Connect(edit.Clicked, [&](int) {
+        ++clicks;
+        // 模拟 Markdown 预览勾选待办：在 MouseDown 的 Clicked 回调里重建富文本。
+        edit.SetRichText(makeLines());
+    });
+
+    edit.OnMouseDown(60.0f, 70.0f);
+    edit.OnMouseMove(64.0f, 70.0f);
+    edit.OnMouseUp(64.0f, 70.0f);
+    CHECK(clicks == 1);
+    CHECK(!edit.HasSelection());
+    CHECK(edit.GetSelectionStart() == edit.GetSelectionEnd());
+}
+
+static void test_textedit_line_spacing_scale() {
+    std::printf("TextEdit 行距倍率统一放大所有样式\n");
+
+    TextEdit edit;
+    edit.SetPlainText(L"第一行\n第二行\n第三行");
+    edit.Measure(Size(400.0f, 200.0f));
+    edit.Arrange(Rect(0.0f, 0.0f, 400.0f, 200.0f));
+
+    const float baseGap = edit.GetLineTopOffsetY(1) - edit.GetLineTopOffsetY(0);
+    CHECK(baseGap > 0.0f);
+    edit.SetLineSpacingScale(1.5f);
+    const float scaledGap = edit.GetLineTopOffsetY(1) - edit.GetLineTopOffsetY(0);
+    CHECK(std::fabs(scaledGap / baseGap - 1.5f) < 0.02f);
+
+    edit.SetLineSpacingScale(1.0f);
+    const float restoredGap = edit.GetLineTopOffsetY(1) - edit.GetLineTopOffsetY(0);
+    CHECK(std::fabs(restoredGap / baseGap - 1.0f) < 0.02f);
+
+    auto makeTaskLines = [](float firstScale) {
+        std::vector<std::vector<TextRun>> lines(2);
+        const wchar_t* texts[] = { L"待办一", L"待办二" };
+        for (int i = 0; i < 2; ++i) {
+            TextRun run;
+            run.text = texts[i];
+            run.lineHeightScale = i == 0 ? firstScale : 1.0f;
+            lines[i].push_back(run);
+        }
+        return lines;
+    };
+    TextEdit compact;
+    compact.SetRichText(makeTaskLines(0.5f));
+    compact.Measure(Size(400.0f, 200.0f));
+    compact.Arrange(Rect(0.0f, 0.0f, 400.0f, 200.0f));
+    TextEdit collapsed;
+    collapsed.SetRichText(makeTaskLines(0.01f));
+    collapsed.Measure(Size(400.0f, 200.0f));
+    collapsed.Arrange(Rect(0.0f, 0.0f, 400.0f, 200.0f));
+    TextEdit normal;
+    normal.SetRichText(makeTaskLines(1.0f));
+    normal.Measure(Size(400.0f, 200.0f));
+    normal.Arrange(Rect(0.0f, 0.0f, 400.0f, 200.0f));
+    const float compactGap = compact.GetLineTopOffsetY(1) - compact.GetLineTopOffsetY(0);
+    const float collapsedGap = collapsed.GetLineTopOffsetY(1) - collapsed.GetLineTopOffsetY(0);
+    const float normalGap = normal.GetLineTopOffsetY(1) - normal.GetLineTopOffsetY(0);
+    CHECK(std::fabs(compactGap / normalGap - 0.5f) < 0.02f);
+    CHECK(collapsedGap / normalGap < 0.05f);
+}
+
+static void test_textedit_smooth_scroll() {
+    std::printf("TextEdit 平滑滚动：单调收敛且帧数有上限\n");
+    TextEdit edit;
+    std::wstring text;
+    for (int i = 0; i < 240; ++i) {
+        if (i) text += L'\n';
+        text += L"第 " + std::to_wstring(i) + L" 行内容";
+    }
+    edit.SetPlainText(text);
+    edit.Measure(Size(400.0f, 200.0f));
+    edit.Arrange(Rect(0.0f, 0.0f, 400.0f, 200.0f));
+    const float start = edit.GetScrollOffsetY();
+    edit.OnMouseWheel(0.0f, -3.0f);
+    const float target = edit.GetTargetScrollOffsetY();
+    CHECK(target > start);
+    float previous = start;
+    bool monotonic = true;
+    bool settled = false;
+    int frames = 0;
+    for (int i = 0; i < 60; ++i) {
+        edit.UpdateAnimation(1.0f / 60.0f);
+        const float current = edit.GetScrollOffsetY();
+        if (current < previous - 0.001f) monotonic = false;
+        previous = current;
+        ++frames;
+        if (std::fabs(current - target) < 0.01f && !edit.HasActiveAnimation()) {
+            settled = true;
+            break;
+        }
+    }
+    CHECK(monotonic);
+    CHECK(settled);
+    CHECK(frames <= 24);
+    CHECK(std::fabs(edit.GetScrollOffsetY() - target) < 0.05f);
+    CHECK(!edit.HasActiveAnimation());
+}
+
+static void test_textedit_continuous_wheel_scroll() {
+    std::printf("TextEdit 连续滚轮：目标累积且滚动单调\n");
+    TextEdit edit;
+    std::wstring text;
+    for (int i = 0; i < 600; ++i) {
+        if (i) text += L'\n';
+        text += L"Line " + std::to_wstring(i);
+    }
+    edit.SetPlainText(text);
+    edit.Measure(Size(500.0f, 240.0f));
+    edit.Arrange(Rect(0.0f, 0.0f, 500.0f, 240.0f));
+
+    edit.OnMouseWheel(0.0f, -1.0f);
+    edit.UpdateAnimation(1.0f / 120.0f);
+    const float afterFirstFrame = edit.GetScrollOffsetY();
+    const float firstTarget = edit.GetTargetScrollOffsetY();
+    for (int i = 0; i < 8; ++i) {
+        edit.OnMouseWheel(0.0f, -1.0f);
+        edit.UpdateAnimation(1.0f / 120.0f);
+        CHECK(edit.GetScrollOffsetY() >= afterFirstFrame - 0.01f);
+    }
+    CHECK(edit.GetTargetScrollOffsetY() > firstTarget);
+
+    float previous = edit.GetScrollOffsetY();
+    for (int i = 0; i < 60 && edit.HasActiveAnimation(); ++i) {
+        edit.UpdateAnimation(1.0f / 120.0f);
+        const float current = edit.GetScrollOffsetY();
+        CHECK(current >= previous - 0.01f);
+        previous = current;
+    }
+    CHECK(std::fabs(edit.GetScrollOffsetY() - edit.GetTargetScrollOffsetY()) < 0.05f);
+    CHECK(!edit.HasActiveAnimation());
+}
+
+static void test_textedit_wheel_step_matches_browsing_density() {
+    std::printf("TextEdit 滚轮步长：约四行且保持平滑\n");
+    TextEdit edit;
+    std::wstring text;
+    for (int i = 0; i < 100; ++i) {
+        if (i) text += L'\n';
+        text += L"Line " + std::to_wstring(i);
+    }
+    edit.SetPlainText(text);
+    edit.Measure(Size(500.0f, 240.0f));
+    edit.Arrange(Rect(0.0f, 0.0f, 500.0f, 240.0f));
+    const float lineHeight = edit.GetLineTopOffsetY(1) - edit.GetLineTopOffsetY(0);
+    CHECK(edit.GetWheelScrollStep() >= lineHeight * 3.5f);
+    CHECK(edit.GetWheelScrollStep() <= lineHeight * 4.5f);
+
+    edit.OnMouseWheel(0.0f, -1.0f);
+    const float target = edit.GetTargetScrollOffsetY();
+    CHECK(target >= lineHeight * 3.5f);
+    CHECK(target <= lineHeight * 4.5f);
+    float previous = edit.GetScrollOffsetY();
+    for (int i = 0; i < 30 && edit.HasActiveAnimation(); ++i) {
+        edit.UpdateAnimation(1.0f / 60.0f);
+        const float current = edit.GetScrollOffsetY();
+        CHECK(current >= previous - 0.01f);
+        previous = current;
+    }
+    CHECK(std::fabs(edit.GetScrollOffsetY() - target) < 0.05f);
+}
+
+static void test_textedit_rich_lazy_layout() {
+    std::printf("TextEdit 富文本懒排版：估算行高与按需 layout 一致\n");
+    TextEdit edit;
+    edit.SetLineSpacingScale(1.5f);
+    edit.SetWrapMode(TextEdit::WrapMode::NoWrap);
+    std::vector<std::vector<TextRun>> lines(600);
+    for (int i = 0; i < 600; ++i) {
+        TextRun run;
+        run.text = L"预览行内容";
+        lines[(size_t)i].push_back(run);
+    }
+    edit.SetRichText(lines);
+    edit.Measure(Size(400.0f, 300.0f));
+    edit.Arrange(Rect(0.0f, 0.0f, 400.0f, 300.0f));
+    const float gap = edit.GetLineTopOffsetY(1) - edit.GetLineTopOffsetY(0);
+    CHECK(gap > 0.0f);
+    CHECK(std::fabs((edit.GetLineTopOffsetY(301) - edit.GetLineTopOffsetY(300)) - gap) < 0.05f);
+    CHECK(edit.GetMaxScrollOffsetY() > 0.0f);
+    const float totalBefore = edit.GetLineTopOffsetY(600);
+    (void)edit.GetLineTextCenterOffsetY(400);
+    const float totalAfter = edit.GetLineTopOffsetY(600);
+    CHECK(std::fabs(totalBefore - totalAfter) < 0.05f);
+    CHECK(std::fabs((edit.GetLineTopOffsetY(401) - edit.GetLineTopOffsetY(400)) - gap) < 0.05f);
+}
+
 int main() {
     SetConsoleOutputCP(CP_UTF8);   // 源码是 UTF-8：不改代码页的话中文断言输出在 cmd 里是乱码
     std::printf("=== ZufyUI 自检 ===\n");
@@ -3489,6 +3696,12 @@ int main() {
     test_signal_lifetime();
     test_signal_reentrancy_and_exception();
     test_signal_threading();
+    test_textedit_click_rebuild_cancels_drag_selection();
+    test_textedit_line_spacing_scale();
+    test_textedit_smooth_scroll();
+    test_textedit_continuous_wheel_scroll();
+    test_textedit_wheel_step_matches_browsing_density();
+    test_textedit_rich_lazy_layout();
     std::printf("\n通过 %d 项，失败 %d 项\n", g_pass, g_fail);
     if (g_fail) { std::printf("结果：FAILED\n"); return 1; }
     std::printf("结果：OK\n");

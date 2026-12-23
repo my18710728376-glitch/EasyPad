@@ -8949,7 +8949,15 @@ namespace ZufyUI {
         bool underline = false;
         bool strikethrough = false;
         int mathId = -1;                                   // 行内公式占位标记（预览控件叠绘用）
+        bool bulletOverlay = false;                        // 列表符号占位：保留排版宽度，由控件垂直居中叠绘
+        float lineHeightScale = 1.0f;                      // 单行高度倍率（仅影响该视觉行，不改字号）
         std::wstring linkUrl;                              // 非空时表示该 Run 为链接目标（预览点击打开）
+        std::size_t mathSourceStart = static_cast<std::size_t>(-1);   // 数学公式完整源码范围
+        std::size_t mathSourceEnd = static_cast<std::size_t>(-1);
+        std::size_t mathContentStart = static_cast<std::size_t>(-1);
+        std::size_t mathContentEnd = static_cast<std::size_t>(-1);
+        bool mathDisplay = false;
+        bool mathMultiline = false;
     };
 
     /** @brief 富文本行级背景带（用于代码块等整块底色）。行号区间为闭区间。 */
@@ -9086,6 +9094,9 @@ namespace ZufyUI {
         std::wstring GetText() const { return text_; }
         void SetPlainText(const std::wstring& t) {
             text_ = Normalize(t);
+            // 内容替换会让旧选区锚点失效：若此时仍处于鼠标拖选中，
+            // 后续 MouseMove 会把“锚点 0 → 当前鼠标”整段选中。
+            dragging_ = false; dragArm_ = false; dragMoved_ = false; tableDragging_ = false;
             ClampCursor();
             RebuildLines(); InvalidateMetrics(); InvalidateLayout();
             ClearUndoHistory();
@@ -9106,6 +9117,34 @@ namespace ZufyUI {
 
         // ---------- 只读富文本 ----------
         void SetRichText(const std::vector<std::vector<TextRun>>& lines) {
+            auto _rg = GuardRender();
+            // 增量布局复用（shape memo）：字体 / 换行上下文未变时，按行内容复用旧 DWrite 布局。
+            // 颜色、背景、占位标记不参与排版，只需刷新绘制元数据，主题切换与局部编辑无需整篇重建。
+            const bool canReuse = !rich_.empty() && !lineCache_.empty()
+                && lineCache_.size() == rich_.size()
+                && SameFontSpec(baseFont_, richBaseFont_)
+                && wrapMode_ == richWrapMode_ && tabSize_ == richTabSize_
+                && (wrapMode_ != WrapMode::WidgetWidth || fabs(wrapWidth_ - richWrapWidth_) < 0.01f);
+            std::vector<LineEntry> reusedCache;
+            if (canReuse) {
+                std::unordered_map<uint64_t, std::vector<size_t>> buckets;
+                buckets.reserve(rich_.size() * 2 + 1);
+                for (size_t i = 0; i < rich_.size(); ++i) buckets[RichLineLayoutHash(rich_[i])].push_back(i);
+                std::vector<char> used(rich_.size(), 0);
+                reusedCache.resize(lines.size());
+                for (size_t i = 0; i < lines.size(); ++i) {
+                    const uint64_t h = RichLineLayoutHash(lines[i]);
+                    auto it = buckets.find(h);
+                    if (it == buckets.end()) continue;
+                    for (size_t oldIndex : it->second) {
+                        if (used[oldIndex] || !SameRichLineLayout(rich_[oldIndex], lines[i])) continue;
+                        used[oldIndex] = 1;
+                        reusedCache[i] = std::move(lineCache_[oldIndex]);
+                        RefreshLineEntryPaint(reusedCache[i], lines[i]);
+                        break;
+                    }
+                }
+            }
             rich_ = lines;
             richLineMinHeights_.clear();
             bands_.clear();
@@ -9114,6 +9153,10 @@ namespace ZufyUI {
             hoverAppendAxis_ = -1;
             tableSelection_ = TableSelection{};
             tableDragging_ = false;
+            // 预览点击处理可能在 OnMouseDown → Clicked 回调里重建富文本（如勾选任务列表）。
+            // 必须同时取消拖选状态，否则随后 MouseMove 会沿用重置为 0 的 selAnchor_，
+            // 把顶部到鼠标处的内容整段选中。
+            dragging_ = false; dragArm_ = false; dragMoved_ = false;
             std::wstring t;
             for (size_t i = 0; i < rich_.size(); ++i) { for (auto& r : rich_[i]) t += r.text; if (i + 1 < rich_.size()) t += L'\n'; }
             text_ = t;
@@ -9121,33 +9164,53 @@ namespace ZufyUI {
             cursorPos_ = selStart_ = selEnd_ = selAnchor_ = 0;
             EnsureVisible_ = false;                    // 内容重建不沿用旧的“滚动到光标”请求
             RebuildLines(); InvalidateMetrics(); InvalidateLayout();
+            if (canReuse && reusedCache.size() == lineCache_.size()) {
+                lineCache_ = std::move(reusedCache);
+            }
+            richBaseFont_ = baseFont_;
+            richWrapMode_ = wrapMode_;
+            richWrapWidth_ = wrapWidth_;
+            richTabSize_ = tabSize_;
             ClearUndoHistory(); NotifyCursor(); RequestRepaint();
         }
         void SetRichLineBands(std::vector<RichLineBand> bands) {
+            auto _rg = GuardRender();
             bands_ = std::move(bands);
             RequestRepaint();
         }
         /** @brief 为指定富文本行设置最小行高（用于图片 / 流程图等嵌入块占位）。 */
         void SetRichLineMinHeights(std::vector<float> heights) {
+            auto _rg = GuardRender();
             richLineMinHeights_ = std::move(heights);
             metricsDirty_ = true;
             InvalidateLayout();
             RequestRepaint();
         }
         void SetRichTableGrids(std::vector<RichTableGrid> grids) {
+            auto _rg = GuardRender();
+            // 仅重置新旧表格覆盖的行缓存：表格行强制不换行影响布局，其余行保持已测量布局。
+            auto resetGridLines = [this](const RichTableGrid& g) {
+                const int first = max(0, g.firstLine);
+                const int last = min((int)lineCache_.size(), g.firstLine + g.rowCount);
+                for (int l = first; l < last; ++l) {
+                    LineEntry& e = lineCache_[(size_t)l];
+                    e.layout.Reset(); e.height = 0; e.width = 0; e.rowH = 0;
+                }
+            };
+            for (const RichTableGrid& g : grids_) resetGridLines(g);
+            for (const RichTableGrid& g : grids) resetGridLines(g);
             grids_ = std::move(grids);
             hoverTableId_ = -1;
             hoverAppendAxis_ = -1;
             tableSelection_ = TableSelection{};
             tableDragging_ = false;
             EnsureVisible_ = false;
-            // 表格行强制不换行，影响布局 → 行缓存必须重建
-            for (auto& e : lineCache_) { e.layout.Reset(); e.height = 0; e.width = 0; }
+            gridCellWidthCache_.clear();
             metricsDirty_ = true;
             InvalidateLayout();
             RequestRepaint();
         }
-        void ClearRichText() { if (!rich_.empty()) { rich_.clear(); bands_.clear(); grids_.clear(); hoverTableId_ = -1; hoverAppendAxis_ = -1; tableSelection_ = TableSelection{}; tableDragging_ = false; RebuildLines(); InvalidateMetrics(); RequestRepaint(); } }
+        void ClearRichText() { if (!rich_.empty()) { auto _rg = GuardRender(); rich_.clear(); bands_.clear(); grids_.clear(); hoverTableId_ = -1; hoverAppendAxis_ = -1; tableSelection_ = TableSelection{}; tableDragging_ = false; dragging_ = false; dragArm_ = false; dragMoved_ = false; RebuildLines(); InvalidateMetrics(); RequestRepaint(); } }
         bool IsRich() const { return !rich_.empty(); }
 
         // ---------- 光标 / 选择（字符索引）----------
@@ -9184,8 +9247,27 @@ namespace ZufyUI {
         void SetTabSize(int spaces) { tabSize_ = (spaces < 1 ? 1 : (spaces > 16 ? 16 : spaces)); RequestRepaint(); }
         int GetTabSize() const { return tabSize_; }
         void SetInsertSpaces(bool on) { insertSpaces_ = on; }
-        void SetBaseFont(const FontSpec& f) { baseFont_ = f; spaceW_ = 0; lineSpacingH_ = 0; InvalidateMetrics(); InvalidateLayout(); RequestRepaint(); }
+        void SetBaseFont(const FontSpec& f) {
+            auto _rg = GuardRender();
+            const bool changed = !SameFontSpec(baseFont_, f);
+            baseFont_ = f; spaceW_ = 0; lineSpacingH_ = 0;
+            fontLineHCache_.clear();
+            gridCellWidthCache_.clear();
+            // 基字体变化后旧布局（含空行回退字体）与行高全部失效，避免字号切换后行高不一致。
+            if (changed) ClearLineLayouts();
+            InvalidateMetrics(); InvalidateLayout(); RequestRepaint();
+        }
         FontSpec GetBaseFont() const { return baseFont_; }
+        /** @brief 统一行距倍率：1.0 保持原行高，1.5 表示所有样式行高放大 50%。 */
+        void SetLineSpacingScale(float scale) {
+            auto _rg = GuardRender();
+            lineSpacingScale_ = scale < 0.5f ? 0.5f : (scale > 3.0f ? 3.0f : scale);
+            lineSpacingH_ = 0;
+            fontLineHCache_.clear();
+            ClearLineLayouts();
+            InvalidateMetrics(); InvalidateLayout(); RequestRepaint();
+        }
+        float GetLineSpacingScale() const { return lineSpacingScale_; }
         void SetTextColor(Color c) {
             MarkUserColor(); textColor_ = c; InvalidateMetrics();
             if (!ThemeManager::IsApplying()) SetStyleValue(StyleTokens::TextColor, c);
@@ -9269,14 +9351,38 @@ namespace ZufyUI {
         }
         void EnsureCursorVisible() { EnsureVisible_ = true; }
         float GetScrollOffsetY() const { return scrollY_; }
-        void SetScrollOffsetY(float v) { scrollY_ = v; ClampScroll(); RequestRepaint(); }
+        float GetTargetScrollOffsetY() const { return targetScrollY_; }
+        void SetScrollOffsetY(float v) {
+            auto _rg = GuardRender();
+            EnsureMetrics();
+            scrollY_ = targetScrollY_ = clamp(v, 0.0f, maxScrollY_);
+            scrollAnimStartX_ = scrollX_; scrollAnimStartY_ = scrollY_;
+            scrollAnimElapsed_ = scrollAnimDuration_;
+            ClampScroll(); RequestRepaint();
+        }
+        /** @brief 平滑滚动到指定纵向偏移（受控时长 ease-out，避免指数缓动拖尾）。 */
+        void AnimateScrollOffsetY(float v) {
+            auto _rg = GuardRender();
+            EnsureMetrics();
+            const float target = clamp(v, 0.0f, maxScrollY_);
+            if (fabs(target - targetScrollY_) < 0.1f && fabs(target - scrollY_) < 0.1f) return;
+            scrollAnimStartX_ = scrollX_; scrollAnimStartY_ = scrollY_;
+            targetScrollY_ = target;
+            scrollAnimElapsed_ = 0.0f;
+            scrollAnimDuration_ = clamp(0.10f + fabs(target - scrollY_) / 1200.0f, 0.10f, 0.20f);
+            RequestRepaint();
+        }
         /** @brief 当前内容的最大纵向滚动偏移（内容高度 - 视口高度）。 */
         float GetMaxScrollOffsetY() const { return maxScrollY_; }
         /** @brief 滚轮一格的纵向滚动距离，与 OnMouseWheel 的步长保持一致。 */
-        float GetWheelScrollStep() const { return baseFont_.size * 3.0f; }
+        /** @brief 滚轮一格的纵向滚动距离：约 4 行，兼顾长文档浏览效率与跟手性。 */
+        float GetWheelScrollStep() { return LineH() * 4.0f; }
         /** @brief 立即吸附到指定偏移：同时清除缓动目标，避免动画把位置拉回旧值。 */
         void SnapScrollOffsetY(float v) {
+            auto _rg = GuardRender();
             scrollY_ = targetScrollY_ = clamp(v, 0.0f, maxScrollY_);
+            scrollAnimStartX_ = scrollX_; scrollAnimStartY_ = scrollY_;
+            scrollAnimElapsed_ = scrollAnimDuration_;
             ClampScroll();
             RequestRepaint();
         }
@@ -9286,12 +9392,40 @@ namespace ZufyUI {
             if (line < 0 || line >= static_cast<int>(lineY_.size())) return 0.0f;
             return lineY_[(size_t)line];
         }
+        /** @brief 指定行正文字符的垂直中心（相对行顶）；用于按文字而非行盒叠绘列表符号。 */
+        float GetLineTextCenterOffsetY(int line) {
+            EnsureMetrics();
+            if (line < 0 || line >= LineCount()) return LineH() * 0.5f;
+            IDWriteTextLayout* lay = BuildLine(line);
+            const int len = LineLen(line);
+            if (!lay || len <= 0) return LineH() * 0.5f;
+            float x = 0.0f, y = 0.0f;
+            DWRITE_HIT_TEST_METRICS hm{};
+            if (SUCCEEDED(lay->HitTestTextPosition((UINT32)(len - 1), false, &x, &y, &hm))
+                && hm.height > 0.0f) {
+                return y + hm.height * 0.5f;
+            }
+            return LineH() * 0.5f;
+        }
         /** @brief 当前视口顶部对应的行下标（富文本与纯文本通用）。 */
         int GetTopVisibleLineIndex() {
             EnsureMetrics();
             if (lineY_.size() < 2) return 0;
             int line = static_cast<int>(std::upper_bound(
                 lineY_.begin(), lineY_.end(), scrollY_ + 0.5f) - lineY_.begin()) - 1;
+            return clamp(line, 0, static_cast<int>(lineY_.size()) - 2);
+        }
+        /** @brief 当前视口可见行区间（闭区间），用于嵌入块 / 表格 / 按钮的按需裁剪。 */
+        void GetVisibleLineRange(int& firstLine, int& lastLine) {
+            EnsureMetrics();
+            VisibleLineRange(firstLine, lastLine);
+        }
+        /** @brief 按内容纵坐标（不含视口滚动）定位所在行，供鼠标命中裁剪使用。 */
+        int LineIndexAtOffsetY(float contentY) {
+            EnsureMetrics();
+            if (lineY_.size() < 2) return 0;
+            int line = static_cast<int>(std::upper_bound(
+                lineY_.begin(), lineY_.end(), contentY) - lineY_.begin()) - 1;
             return clamp(line, 0, static_cast<int>(lineY_.size()) - 2);
         }
         /** @brief 纵向 / 横向滚动条宽度（滚动条悬停扩张与圆角随宽度等比变化）。 */
@@ -9417,7 +9551,10 @@ namespace ZufyUI {
             float newWrapW = max(8.0f, finalRect.width - (vBarVisible_ ? barW_ : 0.0f) - GutterWidth() - 8.0f);
             if (fabs(newWrapW - wrapWidth_) > 0.01f) {   // 尺寸变化 → 换行宽度变了 → 每行布局必须重建，否则换行不更新
                 wrapWidth_ = newWrapW;
-                for (auto& e : lineCache_) { e.layout.Reset(); e.height = 0; e.width = 0; }
+                // NoWrap 下布局与宽度无关（预览已预折行），保留已测量布局避免缩放窗口时整篇重排。
+                if (wrapMode_ == WrapMode::WidgetWidth) {
+                    for (auto& e : lineCache_) { e.layout.Reset(); e.height = 0; e.width = 0; e.rowH = 0; }
+                }
             }
             InvalidateMetrics();
             EnsureMetrics();
@@ -9486,12 +9623,15 @@ namespace ZufyUI {
             // 富文本行级背景带（代码块整块底色等），先于文字绘制
             if (!bands_.empty()) {
                 const int lineCount = LineCount();
+                const float viewTop = box.top;
+                const float viewBottom = box.top + ViewH();
                 for (const RichLineBand& band : bands_) {
                     if (lineCount <= 0 || band.lastLine < 0 || band.firstLine >= lineCount) continue;
                     const int first = max(0, band.firstLine);
                     const int last = min(lineCount - 1, band.lastLine);
                     const float top = originY + lineY_[first] - band.padTop;
                     const float bottom = originY + lineY_[last + 1] + band.padBottom;
+                    if (bottom < viewTop || top > viewBottom) continue;
                     const D2D1_RECT_F r = D2D1::RectF(box.left + gutter + band.insetLeft, top,
                         box.left + ViewW() - band.insetRight, bottom);
                     const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(r, band.radius, band.radius);
@@ -9514,6 +9654,7 @@ namespace ZufyUI {
                     const int first = g.firstLine;
                     const int last = g.firstLine + g.rowCount - 1;
                     if (first < 0 || last >= LineCount()) continue;
+                    if (originY + lineY_[last + 1] < box.top || originY + lineY_[first] > box.top + ViewH()) continue;
                     const int columns = (int)g.columnCells.size() - 1;
                     if ((int)g.horizontal.size() < (g.rowCount + 1) * columns) continue;
                     if ((int)g.vertical.size() < g.rowCount * (columns + 1)) continue;
@@ -9653,22 +9794,34 @@ namespace ZufyUI {
             const Color effectiveText = style.GetColor(StyleTokens::TextColor, textColor_);
             if (!textBrush_) rt->CreateSolidColorBrush(effectiveText.ToD2D(), textBrush_.GetAddressOf());
             else textBrush_->SetColor(effectiveText.ToD2D());
-            int first = 0; while (first < LineCount() && lineY_[first + 1] < scrollY_) ++first;
+            // 可见行首行用二分定位：长文档滚动时不再从第 0 行线性扫描。
+            int first = 0, lastVisible = 0;
+            {
+                const int total = LineCount();
+                if (total > 0 && lineY_.size() >= 2) {
+                    const auto it = std::upper_bound(lineY_.begin(), lineY_.end(), scrollY_ + 0.5f);
+                    first = clamp((int)(it - lineY_.begin()) - 1, 0, total - 1);
+                }
+                lastVisible = first;
+            }
+            std::vector<DWRITE_HIT_TEST_METRICS> bgm(rich_.empty() ? 0 : 64);
+            std::vector<DWRITE_TEXT_RANGE> ranges;
             for (int l = first; l < LineCount(); ++l) {
+                if (IsStructuredGridLine(l)) { lastVisible = l; continue; }   // 单元格文字已由表格渲染器绘制
+                // 先按需测量并校正实测行高，再取行顶坐标，保证懒加载行与实测行间距一致。
+                IDWriteTextLayout* lay = EnsureMeasuredRichLine(l); if (!lay) continue;
                 float ly = originY + lineY_[l];
                 if (ly > box.top + ViewH() + 2) break;
-                if (IsStructuredGridLine(l)) continue;   // 单元格文字已由表格渲染器绘制
-                IDWriteTextLayout* lay = BuildLine(l); if (!lay) continue;
+                lastVisible = l;
                 LineEntry& e = lineCache_[l];
-                if (rich_.empty() || (e.runColors.size() <= 1 && !e.hasRunBg)) {
+                if (rich_.empty() || (e.runColors.size() <= 1 && !e.hasRunBg && !e.hasBulletOverlay)) {
                     // 单色：整行一次画
                     if (textBrush_) rt->DrawTextLayout(D2D1::Point2F(originX, ly), lay, textBrush_.Get());
                 } else {
                     // 富文本多 Run：仍用整行 layout 绘制，保留删除线/下划线/换行等排版属性，
                     // 通过逐 Run 的 drawing effect 覆盖前景画刷颜色，避免重新 DrawText 丢失样式。
                     const auto& runs = rich_[l];
-                    std::vector<DWRITE_HIT_TEST_METRICS> bgm(64);
-                    std::vector<DWRITE_TEXT_RANGE> ranges;
+                    ranges.clear();
                     ranges.reserve(runs.size());
                     int off = 0;
                     for (size_t k = 0; k < runs.size(); ++k) {
@@ -9688,7 +9841,9 @@ namespace ZufyUI {
                                 }
                             }
                         }
-                        if (ID2D1SolidColorBrush* br = BrushFor(rt, Argba(runs[k].color))) {
+                        // 列表符号占位 Run 由预览控件按行高叠绘，这里先隐藏原位字形。
+                        const uint32_t effectColor = runs[k].bulletOverlay ? 0u : Argba(runs[k].color);
+                        if (ID2D1SolidColorBrush* br = BrushFor(rt, effectColor)) {
                             lay->SetDrawingEffect(br, range);
                         }
                         off += (int)rt_text.size();
@@ -9712,6 +9867,11 @@ namespace ZufyUI {
                         }
                     }
                 }
+            }
+
+            // 视口附近有界预排版：滚动时下一屏行已提前测量，避免懒加载行首次进入视口才 shape。
+            if (PrefetchRichLayouts(first, lastVisible)) {
+                RequestRepaint();
             }
 
             // 光标
@@ -9948,10 +10108,33 @@ namespace ZufyUI {
         }
         bool OnMouseWheel(float deltaX, float deltaY) override {
             if (LineCount() == 0) return true;
-            float step = baseFont_.size * 3.0f;
+            auto _rg = GuardRender();
+            float step = LineH() * 4.0f;
+            const bool wasAnimating = scrollAnimElapsed_ < scrollAnimDuration_
+                && (fabs(scrollX_ - targetScrollX_) > 0.01f
+                    || fabs(scrollY_ - targetScrollY_) > 0.01f);
+            if (!wasAnimating) {
+                scrollAnimStartX_ = scrollX_;
+                scrollAnimStartY_ = scrollY_;
+                scrollAnimElapsed_ = 0.0f;
+            }
             if ((maxScrollX_ > 0) && (GetKeyState(VK_SHIFT) & 0x8000)) targetScrollX_ -= deltaY * step;
             else targetScrollY_ -= deltaY * step;
-            ClampScroll(); RequestRepaint();
+            ClampScroll();
+            if (!wasAnimating) {
+                scrollAnimDuration_ = clamp(0.10f + (fabs(targetScrollY_ - scrollY_)
+                    + fabs(targetScrollX_ - scrollX_)) / 1200.0f, 0.10f, 0.20f);
+            }
+            else {
+                // 连续滚轮保持同一条动画轨迹；目标距离拉大时缩短剩余时长，避免视口长期落后于指针。
+                const float distance = fabs(targetScrollY_ - scrollY_) + fabs(targetScrollX_ - scrollX_);
+                const float remaining = max(0.0f, scrollAnimDuration_ - scrollAnimElapsed_);
+                const float desiredRemaining = clamp(0.07f + distance / 2200.0f, 0.07f, 0.16f);
+                if (remaining > desiredRemaining) {
+                    scrollAnimDuration_ = scrollAnimElapsed_ + desiredRemaining;
+                }
+            }
+            RequestRepaint();
             return true;
         }
         // 只读富文本不显示光标，也不启动光标闪烁动画；否则预览获得焦点后会持续触发主窗动画，
@@ -9959,21 +10142,41 @@ namespace ZufyUI {
         void OnFocus() override { focused_ = true; showCursor_ = !readOnly_; blinkTime_ = 0; EnsureVisible_ = !readOnly_; RequestRepaint(); }
         void OnBlur() override { focused_ = false; showCursor_ = false; pendingHighSurrogate_ = 0; if (hasComposition_) { hasComposition_ = false; compositionText_.clear(); } RequestRepaint(); }
         void UpdateAnimation(float dt) override {
+            auto _rg = GuardRender();
             if (!readOnly_ && focused_ && blinkInterval_ > 0) {
                 blinkTime_ += dt;
                 if (blinkTime_ >= blinkInterval_) { blinkTime_ = 0; showCursor_ = !showCursor_; RequestRepaint(); }   // 切换后必须重绘
             }
             else if (!dropCaret_) { if (showCursor_) RequestRepaint(); showCursor_ = false; blinkTime_ = 0; }
             if (EnsureVisible_) { EnsureVisible_ = false; DoEnsureVisible(); }
-            if (dragging_) ScrollForDrag();
+            if (dragging_) {
+                ScrollForDrag();
+                scrollY_ = targetScrollY_; scrollX_ = targetScrollX_;
+                scrollAnimStartY_ = scrollY_; scrollAnimStartX_ = scrollX_;
+                scrollAnimElapsed_ = scrollAnimDuration_;
+            } else if (scrollAnimElapsed_ < scrollAnimDuration_) {
+                scrollAnimElapsed_ = min(scrollAnimDuration_, scrollAnimElapsed_ + max(0.0f, dt));
+                const float t = scrollAnimDuration_ > 0.0f
+                    ? scrollAnimElapsed_ / scrollAnimDuration_ : 1.0f;
+                const float inv = 1.0f - t;
+                const float eased = 1.0f - inv * inv * inv;
+                scrollY_ = scrollAnimStartY_ + (targetScrollY_ - scrollAnimStartY_) * eased;
+                scrollX_ = scrollAnimStartX_ + (targetScrollX_ - scrollAnimStartX_) * eased;
+                if (t >= 1.0f) { scrollY_ = targetScrollY_; scrollX_ = targetScrollX_; }
+                RequestRepaint();
+            } else if (fabs(scrollY_ - targetScrollY_) > 0.01f || fabs(scrollX_ - targetScrollX_) > 0.01f) {
+                scrollY_ = targetScrollY_; scrollX_ = targetScrollX_;
+                RequestRepaint();
+            }
             if (vBar_) vBar_->UpdateAnimation(dt);
             if (hBar_) hBar_->UpdateAnimation(dt);
-            if (fabs(scrollY_ - targetScrollY_) > 0.3f) { scrollY_ += (targetScrollY_ - scrollY_) * min(1.0f, dt * 14.0f); RequestRepaint(); } else scrollY_ = targetScrollY_;
-            if (fabs(scrollX_ - targetScrollX_) > 0.3f) { scrollX_ += (targetScrollX_ - scrollX_) * min(1.0f, dt * 14.0f); RequestRepaint(); } else scrollX_ = targetScrollX_;
         }
         bool HasActiveAnimation() const override {
+            auto _rg = GuardRender();
+            const bool scrollAnim = scrollAnimElapsed_ < scrollAnimDuration_
+                && (fabs(scrollY_ - targetScrollY_) > 0.01f || fabs(scrollX_ - targetScrollX_) > 0.01f);
             return (!readOnly_ && focused_ && blinkInterval_ > 0)
-                || fabs(scrollY_ - targetScrollY_) > 0.3f || fabs(scrollX_ - targetScrollX_) > 0.3f
+                || scrollAnim
                 || (vBar_ && vBar_->HasActiveAnimation()) || (hBar_ && hBar_->HasActiveAnimation());
         }
         void ReleaseDeviceResources() override {
@@ -9982,11 +10185,13 @@ namespace ZufyUI {
             brushCache_.clear();
             lineCache_.clear();
             metricsDirty_ = true;   // 布局已清 → 下次必须重建，否则 lineCache_[l] 越界/行高 0
+            fontLineHCache_.clear();
+            gridCellWidthCache_.clear();
             if (vBar_) vBar_->ReleaseDeviceResources();
             if (hBar_) hBar_->ReleaseDeviceResources();
             UIElement::ReleaseDeviceResources();
         }
-        void OnFontChanged() override { spaceW_ = 0; lineSpacingH_ = 0; InvalidateMetrics(); InvalidateLayout(); }
+        void OnFontChanged() override { spaceW_ = 0; lineSpacingH_ = 0; fontLineHCache_.clear(); gridCellWidthCache_.clear(); InvalidateMetrics(); InvalidateLayout(); }
 
         void OnKeyDown(WPARAM key, LPARAM) override {
             bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
@@ -10085,7 +10290,7 @@ namespace ZufyUI {
         std::wstring TabString() const { return insertSpaces_ ? std::wstring(tabSize_, L' ') : std::wstring(1, L'\t'); }
 
         // ---- 度量 / 布局 ----
-        struct LineEntry { ComPtr<IDWriteTextLayout> layout; float height = 0, width = 0, rowH = 0; bool hasRunBg = false; std::vector<int> runOff; std::vector<uint32_t> runColors; };
+        struct LineEntry { ComPtr<IDWriteTextLayout> layout; float height = 0, width = 0, rowH = 0; bool hasRunBg = false; bool hasBulletOverlay = false; std::vector<int> runOff; std::vector<uint32_t> runColors; };
         float EmptyH() {
             if (emptyH_ > 0) return emptyH_;
             IDWriteFactory* f = FontManager::Instance().GetFactory();
@@ -10110,17 +10315,25 @@ namespace ZufyUI {
             if (lineSpacingH_ > 0) return lineSpacingH_;
             // 统一行高只用拉丁度量：之前拿"中文国"取 max 会把行高撑到约 2 倍（CJK 回退字体行高大），
             // 导致 lineY_ 每行多累一倍 → 第 l 行 IME 候选 y ≈ 2 倍、换行符格子也被撑大。DPI 无关的 ×2 就是它。
-            lineSpacingH_ = EmptyH();
+            lineSpacingH_ = EmptyH() * lineSpacingScale_;
             return lineSpacingH_;
         }
         float FontLineH(const FontSpec& spec) {
+            for (const FontLineHCacheEntry& entry : fontLineHCache_) {
+                if (entry.font == spec) return entry.height;
+            }
             IDWriteFactory* f = FontManager::Instance().GetFactory();
             IDWriteTextFormat* fmt = FontManager::Instance().GetFormat(spec);
-            if (!f || !fmt) return spec.size * 1.3f;
-            ComPtr<IDWriteTextLayout> l;
-            if (FAILED(f->CreateTextLayout(L"Ag", 2, fmt, 1e5f, 1e5f, &l)) || !l) return spec.size * 1.3f;
-            DWRITE_TEXT_METRICS m{}; l->GetMetrics(&m);
-            return m.height > 0 ? m.height : spec.size * 1.3f;
+            float height = spec.size * 1.3f * lineSpacingScale_;
+            if (f && fmt) {
+                ComPtr<IDWriteTextLayout> l;
+                if (SUCCEEDED(f->CreateTextLayout(L"Ag", 2, fmt, 1e5f, 1e5f, &l)) && l) {
+                    DWRITE_TEXT_METRICS m{}; l->GetMetrics(&m);
+                    height = (m.height > 0 ? m.height : spec.size * 1.3f) * lineSpacingScale_;
+                }
+            }
+            fontLineHCache_.push_back({ spec, height });
+            return height;
         }
         float SpaceW() {
             if (spaceW_ > 0) return spaceW_;
@@ -10155,6 +10368,9 @@ namespace ZufyUI {
         float GridCellWidth(const RichTableGrid& g) {
             FontSpec cellFont = g.bodyFont;
             if (cellFont.familyName.empty()) cellFont = baseFont_;
+            for (const GridCellWidthCacheEntry& entry : gridCellWidthCache_) {
+                if (entry.font == cellFont) return entry.width;
+            }
             float cellW = 0.0f;
             if (IDWriteFactory* dw = FontManager::Instance().GetFactory()) {
                 if (IDWriteTextFormat* fmt = FontManager::Instance().GetFormat(cellFont)) {
@@ -10169,6 +10385,7 @@ namespace ZufyUI {
                 }
             }
             if (cellW <= 0.0f) cellW = SpaceW();
+            gridCellWidthCache_.push_back({ cellFont, cellW });
             return cellW;
         }
         /** @brief 水位法分配列宽：内容装得下的列钉住，剩余空间继续平分（对齐 Velora）。 */
@@ -10282,11 +10499,14 @@ namespace ZufyUI {
                 if (FAILED(dw->CreateTextLayout(text.c_str(), (UINT32)text.size(), fmt,
                     contentWidth, 1.0e6f, &layout)) || !layout) continue;
                 layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                // 行高按单元格内最大 Run 字号取，与绘制端一致，避免行内代码放大后被裁切。
+                float cellLineH = FontLineH(baseFont);
                 int offset = 0;
                 for (const TextRun& run : cell.runs) {
                     if (run.text.empty()) continue;
                     FontSpec font = run.font;
                     if (font.familyName.empty()) font = baseFont;
+                    cellLineH = max(cellLineH, FontLineH(font));
                     const DWRITE_TEXT_RANGE range{ (UINT32)offset, (UINT32)run.text.size() };
                     layout->SetFontSize(font.size, range);
                     layout->SetFontWeight(font.weight, range);
@@ -10296,6 +10516,8 @@ namespace ZufyUI {
                     }
                     offset += (int)run.text.size();
                 }
+                layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM,
+                    cellLineH, cellLineH * 0.8f);
                 DWRITE_TEXT_METRICS metrics{};
                 if (SUCCEEDED(layout->GetMetrics(&metrics))) {
                     height = max(height, metrics.height + g.cellPaddingY * 2.0f + 2.0f);
@@ -10508,6 +10730,10 @@ namespace ZufyUI {
         void DrawStructuredTables(ID2D1RenderTarget* rt, float originX, float originY) {
             for (const RichTableGrid& g : grids_) {
                 if (g.cells.empty()) continue;
+                if (g.firstLine < 0 || g.rowCount <= 0
+                    || g.firstLine + g.rowCount >= (int)lineY_.size()) continue;
+                if (originY + lineY_[g.firstLine + g.rowCount] < arrangedRect_.y
+                    || originY + lineY_[g.firstLine] > arrangedRect_.y + ViewH()) continue;
                 TableGeometry geo;
                 if (!BuildTableGeometry(g, originX, originY, geo)) continue;
                 if (geo.bottom < arrangedRect_.y || geo.top > arrangedRect_.y + ViewH()) continue;
@@ -10613,12 +10839,13 @@ namespace ZufyUI {
             else if (cell.alignment >= 0.25f) alignment = DWRITE_TEXT_ALIGNMENT_CENTER;
             layout->SetTextAlignment(alignment);
             layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-
+            float cellLineH = FontLineH(baseFont);
             int offset = 0;
             for (const TextRun& run : cell.runs) {
                 if (run.text.empty()) continue;
                 FontSpec font = run.font;
                 if (font.familyName.empty()) font = baseFont;
+                cellLineH = max(cellLineH, FontLineH(font));
                 const DWRITE_TEXT_RANGE range{ (UINT32)offset, (UINT32)run.text.size() };
                 layout->SetFontSize(font.size, range);
                 layout->SetFontWeight(font.weight, range);
@@ -10628,9 +10855,16 @@ namespace ZufyUI {
                 if (!font.familyName.empty() && font.familyName != baseFont.familyName) {
                     layout->SetFontFamilyName(font.familyName.c_str(), range);
                 }
+                offset += (int)run.text.size();
+            }
+            layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, cellLineH, cellLineH * 0.8f);
+            offset = 0;
+            for (const TextRun& run : cell.runs) {
+                if (run.text.empty()) continue;
                 if (run.background.a > 0) {
                     ID2D1SolidColorBrush* bg = BrushFor(rt, Argba(run.background));
                     if (bg) {
+                        const DWRITE_TEXT_RANGE range{ (UINT32)offset, (UINT32)run.text.size() };
                         std::vector<DWRITE_HIT_TEST_METRICS> metrics(run.text.size() + 1);
                         UINT32 metricCount = 0;
                         if (SUCCEEDED(layout->HitTestTextRange(range.startPosition, range.length,
@@ -10686,6 +10920,122 @@ namespace ZufyUI {
             drawButton((geo.left + geo.right) * 0.5f - extent * 0.5f,
                 geo.bottom + inset, hoverAppendAxis_ == 0);
         }
+        // ---- 增量布局复用 / 懒加载行高校正 / 视口裁剪辅助 ----
+        static bool SameFontSpec(const FontSpec& a, const FontSpec& b) {
+            return a.familyName == b.familyName && fabs(a.size - b.size) < 0.001f
+                && a.weight == b.weight && a.style == b.style;
+        }
+        static uint64_t HashMix64(uint64_t h, uint64_t v) {
+            h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+            return h;
+        }
+        /** @brief 富文本行排版键（仅含影响 DWrite 布局的属性，颜色 / 背景不参与）。 */
+        static uint64_t RichLineLayoutHash(const std::vector<TextRun>& line) {
+            uint64_t h = 1469598103934665603ull;
+            for (const TextRun& r : line) {
+                for (wchar_t c : r.text) { h ^= (uint64_t)c; h *= 1099511628211ull; }
+                h = HashMix64(h, (uint64_t)(int)lroundf(r.font.size * 100.0f));
+                h = HashMix64(h, (uint64_t)(int)r.font.weight);
+                h = HashMix64(h, (uint64_t)(int)r.font.style);
+                for (wchar_t c : r.font.familyName) { h ^= (uint64_t)c; h *= 1099511628211ull; }
+                h = HashMix64(h, (uint64_t)r.underline);
+                h = HashMix64(h, (uint64_t)r.strikethrough);
+                h = HashMix64(h, (uint64_t)(int)lroundf(r.lineHeightScale * 1000.0f));
+            }
+            return h;
+        }
+        static bool SameRichLineLayout(const std::vector<TextRun>& a, const std::vector<TextRun>& b) {
+            if (a.size() != b.size()) return false;
+            for (size_t i = 0; i < a.size(); ++i) {
+                const TextRun& x = a[i]; const TextRun& y = b[i];
+                if (x.text != y.text || !SameFontSpec(x.font, y.font)
+                    || x.underline != y.underline || x.strikethrough != y.strikethrough
+                    || fabs(x.lineHeightScale - y.lineHeightScale) > 0.0005f) return false;
+            }
+            return true;
+        }
+        /** @brief 布局复用后刷新每行绘制元数据（颜色 / 背景 / 占位标记）。 */
+        void RefreshLineEntryPaint(LineEntry& e, const std::vector<TextRun>& runs) {
+            e.runOff.clear(); e.runColors.clear(); e.hasRunBg = false; e.hasBulletOverlay = false;
+            e.runOff.push_back(0);
+            if (runs.empty()) {
+                e.runColors.push_back(Argba(textColor_));
+                e.runOff.push_back(0);
+                return;
+            }
+            int off = 0;
+            for (const TextRun& r : runs) {
+                if (r.background.a > 0) e.hasRunBg = true;
+                if (r.bulletOverlay) e.hasBulletOverlay = true;
+                e.runColors.push_back(Argba(r.color));
+                off += (int)r.text.size();
+                e.runOff.push_back(off);
+            }
+        }
+        /** @brief 当前视口可见行区间（闭区间），基于有序 lineY_ 二分定位。 */
+        void VisibleLineRange(int& firstLine, int& lastLine) const {
+            const int n = (int)lineY_.size() - 1;
+            if (n <= 0) { firstLine = 0; lastLine = -1; return; }
+            const float top = scrollY_;
+            const float bottom = scrollY_ + ViewH() + 4.0f;
+            const auto itFirst = std::upper_bound(lineY_.begin(), lineY_.end(), top + 0.5f);
+            firstLine = clamp((int)(itFirst - lineY_.begin()) - 1, 0, n - 1);
+            const auto itLast = std::upper_bound(lineY_.begin(), lineY_.end(), bottom);
+            lastLine = clamp((int)(itLast - lineY_.begin()) - 1, 0, n - 1);
+        }
+        float LineMinHeightAt(int l) const {
+            return (l >= 0 && l < (int)richLineMinHeights_.size()) ? richLineMinHeights_[(size_t)l] : 0.0f;
+        }
+        /**
+         * @brief 懒加载估算行高与实测行高不一致时，增量修正后续行位置（stride learning）。
+         * @details 只平移受影响行之后的 lineY_，不重建全文度量，避免滚动过程中行距跳动或重叠。
+         */
+        bool ReconcileMeasuredLineHeight(int l) {
+            // 结构化表格行高由单元格换行测量决定，不能按占位文本布局高度回写，否则多行单元格会塌陷重叠。
+            if (IsStructuredGridLine(l)) return false;
+            if (l < 0 || l >= (int)lineCache_.size() || l >= (int)lineH_.size() || l + 1 >= (int)lineY_.size()) return false;
+            const float measured = max(lineCache_[(size_t)l].height, LineMinHeightAt(l));
+            const float delta = measured - lineH_[(size_t)l];
+            if (fabs(delta) <= 0.05f) return false;
+            lineH_[(size_t)l] = measured;
+            for (int k = l + 1; k < (int)lineY_.size(); ++k) lineY_[(size_t)k] += delta;
+            contentH_ = lineY_.back();
+            ClampScroll();
+            return true;
+        }
+        /** @brief 测量单行（按需创建 DWrite layout）并校正实测行高。 */
+        IDWriteTextLayout* EnsureMeasuredRichLine(int l) {
+            IDWriteTextLayout* lay = BuildLine(l);
+            // 视口中的误差已影响可见像素，立即校正；远端预排版留到动画结束，避免拖动视口锚点。
+            const bool isVisible = l >= 0 && l < (int)lineH_.size()
+                && lineY_[(size_t)l + 1] >= scrollY_
+                && lineY_[(size_t)l] <= scrollY_ + ViewH() + 4.0f;
+            if (lay && isVisible) ReconcileMeasuredLineHeight(l);
+            return lay;
+        }
+        /** @brief 视口附近有界预排版：每帧最多预测量若干行，衔接懒加载估算与滚动首帧。 */
+        bool PrefetchRichLayouts(int firstVisible, int lastVisible) {
+            if (rich_.empty() || wrapMode_ != WrapMode::NoWrap || !readOnly_) return false;
+            if (scrollAnimElapsed_ < scrollAnimDuration_
+                && (fabs(scrollX_ - targetScrollX_) > 0.01f
+                    || fabs(scrollY_ - targetScrollY_) > 0.01f)) return false;
+            const int budget = 4;
+            int built = 0;
+            bool changed = false;
+            for (int l = lastVisible + 1; l < LineCount() && l <= lastVisible + 12 && built < budget; ++l) {
+                if (IsStructuredGridLine(l)) continue;
+                if (!lineCache_[(size_t)l].layout && CanEstimateRichLine(l)) {
+                    if (BuildLine(l)) { changed = ReconcileMeasuredLineHeight(l) || changed; ++built; }
+                }
+            }
+            for (int l = firstVisible - 1; l >= 0 && l >= firstVisible - 3 && built < budget + 2; --l) {
+                if (IsStructuredGridLine(l)) continue;
+                if (!lineCache_[(size_t)l].layout && CanEstimateRichLine(l)) {
+                    if (BuildLine(l)) { changed = ReconcileMeasuredLineHeight(l) || changed; ++built; }
+                }
+            }
+            return changed;
+        }
         IDWriteTextLayout* BuildLine(int l) {
             LineEntry& e = lineCache_[l];
             if (e.layout) return e.layout.Get();
@@ -10710,7 +11060,9 @@ namespace ZufyUI {
             if ((int)rich_.size() > l && !rich_[l].empty()) runs = rich_[l];
             else { TextRun r; r.text = t; r.font = baseFont_; r.color = textColor_; runs.push_back(r); }
             float lh = LineH();
-            int off = 0; e.runOff.clear(); e.runColors.clear(); e.hasRunBg = false; e.runOff.push_back(0);
+            float lineScale = runs.empty() ? 1.0f : runs.front().lineHeightScale;
+            if (lineScale <= 0.0f) lineScale = 1.0f;
+            int off = 0; e.runOff.clear(); e.runColors.clear(); e.hasRunBg = false; e.hasBulletOverlay = false; e.runOff.push_back(0);
             for (auto& r : runs) {
                 DWRITE_TEXT_RANGE range{ (UINT32)off, (UINT32)r.text.size() };
                 FontSpec fs = r.font; if (fs.familyName.empty()) fs = baseFont_;
@@ -10720,11 +11072,13 @@ namespace ZufyUI {
                 lay->SetUnderline(r.underline, range);
                 lay->SetStrikethrough(r.strikethrough, range);
                 if (r.background.a > 0) e.hasRunBg = true;
+                if (r.bulletOverlay) e.hasBulletOverlay = true;
                 if (!fs.familyName.empty() && fs.familyName != baseFont_.familyName) lay->SetFontFamilyName(fs.familyName.c_str(), range);
                 e.runColors.push_back(Argba(r.color));
                 lh = max(lh, FontLineH(fs));   // 行高按该行最大字号取
                 off += (int)r.text.size(); e.runOff.push_back(off);
             }
+            lh *= lineScale;   // 逐行倍率只压缩该视觉行高度，不改字号与其他样式
             lay->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, lh, lh * 0.8f);   // 行高按该行最大 Run 字号（大字号不再画到行外）
             DWRITE_TEXT_METRICS m{}; lay->GetMetrics(&m);
             // 行高 = 视觉行数 × lh：不能用 m.height（某些 DWrite 构建下 UNIFORM 会返回 ≈2×），
@@ -10735,6 +11089,30 @@ namespace ZufyUI {
             e.layout = lay;
             return e.layout.Get();
         }
+        /** @brief 只读预览的预折行文本可先按字体度量估算行高，滚到附近时再按需创建 DWrite layout。 */
+        bool CanEstimateRichLine(int l) const {
+            if (!readOnly_ || rich_.empty() || l < 0 || l >= (int)rich_.size()) return false;
+            const auto& runs = rich_[(size_t)l];
+            if (runs.empty()) return false;
+            for (const auto& r : runs) {
+                if (r.text.find(L'\n') != std::wstring::npos) return false;
+            }
+            return true;
+        }
+        float EstimateRichLineHeight(int l, float& rowH) {
+            const auto& runs = rich_[(size_t)l];
+            float lh = LineH();
+            for (const auto& r : runs) {
+                FontSpec fs = r.font;
+                if (fs.familyName.empty()) fs = baseFont_;
+                lh = max(lh, FontLineH(fs));
+            }
+            float scale = runs.front().lineHeightScale;
+            if (scale <= 0.0f) scale = 1.0f;
+            lh *= scale;
+            rowH = lh;
+            return lh;
+        }
         void EnsureMetrics() {
             if (lineCache_.size() != lineOffsets_.size()) metricsDirty_ = true;   // 尺寸不同步 → 强制重建
             if (!metricsDirty_) return;
@@ -10743,6 +11121,8 @@ namespace ZufyUI {
             int n = LineCount();
             lineY_.assign(n + 1, 0.0f); lineH_.assign(n, 0.0f);
             float y = 0, maxW = 0;
+            const bool lazyRichLines = !rich_.empty() && (int)rich_.size() == n
+                && wrapMode_ == WrapMode::NoWrap;
 
             // 预测量结构化表格的行高：按实际列宽测量单元格换行后的文本高度。
             const float tableOriginX = arrangedRect_.x + GutterWidth() + 4.0f - scrollX_;
@@ -10764,7 +11144,17 @@ namespace ZufyUI {
                 tableMeasures.push_back(std::move(measure));
             }
 
-            for (int l = 0; l < n; ++l) { lineY_[l] = y; BuildLine(l); float h = lineCache_[l].height;
+            for (int l = 0; l < n; ++l) {
+                lineY_[l] = y;
+                if (lazyRichLines && !lineCache_[l].layout && CanEstimateRichLine(l)) {
+                    float rowH = LineH();
+                    lineCache_[l].height = EstimateRichLineHeight(l, rowH);
+                    lineCache_[l].rowH = rowH;
+                    lineCache_[l].width = 0.0f;
+                } else {
+                    BuildLine(l);
+                }
+                float h = lineCache_[l].height;
                 if (l < (int)richLineMinHeights_.size()) h = max(h, richLineMinHeights_[(size_t)l]);
                 // 结构化表格行按主题行高（含换行内容）排版；文字由单元格渲染器垂直居中
                 for (const TableMeasure& measure : tableMeasures) {
@@ -10902,6 +11292,8 @@ namespace ZufyUI {
             if (lx < scrollX_) scrollX_ = lx;
             else if (lx > scrollX_ + vw) scrollX_ = lx - vw;
             targetScrollX_ = scrollX_; targetScrollY_ = scrollY_;   // 直接吸附，避免与缓动互拉 → 连续键入时抖动
+            scrollAnimStartX_ = scrollX_; scrollAnimStartY_ = scrollY_;
+            scrollAnimElapsed_ = scrollAnimDuration_;
             ClampScroll(); RequestRepaint();
         }
         // ---- undo ----
@@ -10963,6 +11355,11 @@ namespace ZufyUI {
         std::vector<float> richLineMinHeights_;
         std::vector<RichTableGrid> grids_;
         std::vector<LineEntry> lineCache_;
+        /** @brief 上次富文本布局上下文快照：用于判断行布局缓存能否跨次复用。 */
+        FontSpec richBaseFont_;
+        WrapMode richWrapMode_ = WrapMode::NoWrap;
+        float richWrapWidth_ = 0.0f;
+        int richTabSize_ = 4;
         std::vector<float> lineY_, lineH_;
         float contentH_ = 0, contentW_ = 0, wrapWidth_ = 0, emptyH_ = 0, spaceW_ = 0;
         bool metricsDirty_ = true, linesDirty_ = false;
@@ -10981,7 +11378,14 @@ namespace ZufyUI {
         Color gutterTextColor_ = DefaultGutterTextColor, gutterBgColor_ = DefaultGutterBgColor;
         Color currentLineColor_ = DefaultCurrentLineColor, cursorColor_ = DefaultCursorColor, borderColor_ = DefaultBorderColor;
         float scrollX_ = 0, scrollY_ = 0, targetScrollX_ = 0, targetScrollY_ = 0, maxScrollX_ = 0, maxScrollY_ = 0;
+        float scrollAnimStartX_ = 0, scrollAnimStartY_ = 0;
+        float scrollAnimElapsed_ = 0, scrollAnimDuration_ = 0.16f;
+        struct FontLineHCacheEntry { FontSpec font; float height = 0.0f; };
+        std::vector<FontLineHCacheEntry> fontLineHCache_;
+        struct GridCellWidthCacheEntry { FontSpec font; float width = 0.0f; };
+        std::vector<GridCellWidthCacheEntry> gridCellWidthCache_;
         float lineSpacingH_ = 0;
+        float lineSpacingScale_ = 1.0f;
         float barW_ = 10.0f;
         bool vBarVisible_ = false, hBarVisible_ = false;
         /** @brief 结构化表格的悬停状态：-1 表示未悬停，axis 0=行 1=列。 */
