@@ -603,8 +603,18 @@ TEST_CASE("Markdown 预览：标题、任务、代码与内联样式", "[markdow
     const PreviewDocument document = buildMarkdownPreview(markdown);
     REQUIRE_FALSE(document.lines.empty());
     REQUIRE(hasLineWith(document, PreviewLineStyle::HEADING_1, L"标题"));
-    REQUIRE(hasLineWith(document, PreviewLineStyle::LIST_ITEM, L"\u2611"));
-    REQUIRE(hasLineWith(document, PreviewLineStyle::LIST_ITEM, L"\u2610"));
+    bool uncheckedItem = false;
+    bool checkedItem = false;
+    for (const PreviewLine& line : document.lines)
+    {
+        for (const PreviewRun& run : line.runs)
+        {
+            uncheckedItem = uncheckedItem || (run.style.taskCheckbox && !run.style.taskChecked);
+            checkedItem = checkedItem || (run.style.taskCheckbox && run.style.taskChecked);
+        }
+    }
+    REQUIRE(uncheckedItem);
+    REQUIRE(checkedItem);
     REQUIRE(hasLineWith(document, PreviewLineStyle::CODE, L"\"a\""));
 
     // 无序列表按嵌套层级循环使用实心圆 / 空心圆 / 实心方块作为标记。
@@ -712,7 +722,7 @@ TEST_CASE("Markdown 预览：details/summary 折叠块", "[markdown][html]")
         for (const PreviewRun& run : line.runs)
         {
             markerFound = markerFound
-                || (run.style.marker && run.text.find(L"\u25B8") != std::wstring::npos);
+                || (run.style.marker && run.text.find(L"\u25BE") != std::wstring::npos);
         }
     }
     CHECK(markerFound);
@@ -766,6 +776,136 @@ TEST_CASE("Markdown 预览：details/summary 折叠块", "[markdown][html]")
     const std::string code = "```html\n<details><summary>x</summary></details>\n```\n";
     const PreviewDocument coded = buildMarkdownPreview(code);
     REQUIRE(hasLineWith(coded, PreviewLineStyle::CODE, L"<details><summary>x</summary></details>"));
+
+    // 点击折叠：按 <details> 源码偏移折叠内容，标记变为 ▸，正文不出现在预览中
+    const std::size_t detailsOffset = markdown.find("<details>");
+    REQUIRE(detailsOffset != std::string::npos);
+    MarkdownRenderOptions collapsedOptions;
+    collapsedOptions.collapsedDetails.push_back(detailsOffset);
+    const PreviewDocument collapsedDoc = buildMarkdownPreview(markdown, collapsedOptions);
+    bool collapsedSummary = false;
+    for (const PreviewLine& line : collapsedDoc.lines)
+    {
+        std::wstring plain;
+        for (const PreviewRun& run : line.runs)
+        {
+            plain += run.text;
+        }
+        CHECK(plain.find(L"资料一") == std::wstring::npos);
+        if (line.style != PreviewLineStyle::DETAILS_SUMMARY)
+        {
+            continue;
+        }
+        CHECK(line.detailsOffset == detailsOffset);
+        for (const PreviewRun& run : line.runs)
+        {
+            if (run.style.marker && run.text.find(L"\u25B8") != std::wstring::npos)
+            {
+                collapsedSummary = true;
+            }
+        }
+    }
+    REQUIRE(collapsedSummary);
+    bool expandedSummary = false;
+    for (const PreviewLine& line : document.lines)
+    {
+        if (line.style != PreviewLineStyle::DETAILS_SUMMARY)
+        {
+            continue;
+        }
+        for (const PreviewRun& run : line.runs)
+        {
+            if (run.style.marker && run.text.find(L"\u25BE") != std::wstring::npos)
+            {
+                expandedSummary = true;
+            }
+        }
+    }
+    REQUIRE(expandedSummary);
+    REQUIRE(hasLineWith(collapsedDoc, PreviewLineStyle::DETAILS_SUMMARY, L"引用 11 篇资料作为参考"));
+    REQUIRE(hasLineWith(collapsedDoc, PreviewLineStyle::PARAGRAPH, L"（注：文档部分内容可能由 AI 生成）"));
+    // 折叠后空行不残留：标题与后续正文紧邻，不插入空行
+    int summaryIndex = -1;
+    int noteIndex = -1;
+    for (std::size_t i = 0; i < collapsedDoc.lines.size(); ++i)
+    {
+        if (collapsedDoc.lines[i].style == PreviewLineStyle::DETAILS_SUMMARY)
+        {
+            summaryIndex = static_cast<int>(i);
+        }
+        std::wstring plain;
+        for (const PreviewRun& run : collapsedDoc.lines[i].runs)
+        {
+            plain += run.text;
+        }
+        if (plain.find(L"（注：文档部分内容可能由 AI 生成）") != std::wstring::npos)
+        {
+            noteIndex = static_cast<int>(i);
+        }
+    }
+    REQUIRE(summaryIndex >= 0);
+    REQUIRE(noteIndex > summaryIndex);
+    CHECK(noteIndex - summaryIndex <= 1);
+}
+
+TEST_CASE("Markdown 预览：一级引用整块包裹与 details 偏移", "[markdown][quote]")
+{
+    using namespace easypad;
+
+    const std::string markdown =
+        "> 说明：第一行引用内容\n"
+        "> 第二行引用内容\n"
+        ">\n"
+        "> > 嵌套引用\n\n"
+        "正文段落。\n";
+    const PreviewDocument document = buildMarkdownPreview(markdown);
+    std::vector<int> outerQuoteIds;
+    bool nestedFound = false;
+    bool bareSlashPrefix = false;
+    for (const PreviewLine& line : document.lines)
+    {
+        if (line.quoteId >= 0)
+        {
+            outerQuoteIds.push_back(line.quoteId);
+            if (line.quoteDepth == 1 && !line.runs.empty()
+                && line.runs.front().style.marker
+                && line.runs.front().text.find(L"\u258E") != std::wstring::npos)
+            {
+                bareSlashPrefix = true;
+            }
+        }
+        if (line.style == PreviewLineStyle::QUOTE && line.quoteDepth == 2)
+        {
+            nestedFound = true;
+        }
+    }
+    REQUIRE(outerQuoteIds.size() >= 2);
+    CHECK_FALSE(bareSlashPrefix);
+    for (int id : outerQuoteIds)
+    {
+        CHECK(id == outerQuoteIds.front());
+    }
+    CHECK(nestedFound);
+    REQUIRE(hasLineWith(document, PreviewLineStyle::QUOTE, L"说明：第一行引用内容"));
+
+    const std::string detailsMd =
+        "<details><summary>折叠标题</summary>\n\n"
+        "1. [资料](https://example.com)\n\n"
+        "</details>\n";
+    const PreviewDocument detailsDoc = buildMarkdownPreview(detailsMd);
+    const std::size_t openOffset = detailsMd.find("<details>");
+    REQUIRE(openOffset != std::string::npos);
+    bool summaryOffsetFound = false;
+    for (const PreviewLine& line : detailsDoc.lines)
+    {
+        if (line.style == PreviewLineStyle::DETAILS_SUMMARY
+            && line.detailsOffset == openOffset)
+        {
+            summaryOffsetFound = true;
+        }
+    }
+    REQUIRE(summaryOffsetFound);
+    REQUIRE(hasLineWith(detailsDoc, PreviewLineStyle::LIST_ITEM, L"资料"));
 }
 
 TEST_CASE("Markdown 预览：标准语法与 Werfs 文档关键片段回归", "[markdown][regression]")
@@ -801,8 +941,18 @@ TEST_CASE("Markdown 预览：标准语法与 Werfs 文档关键片段回归", "[
     REQUIRE(hasLineWith(document, PreviewLineStyle::HEADING_6, L"六级"));
     REQUIRE(hasLineWith(document, PreviewLineStyle::HEADING_1, L"Setext 一级"));
     REQUIRE(hasLineWith(document, PreviewLineStyle::HEADING_2, L"Setext 二级"));
-    REQUIRE(hasLineWith(document, PreviewLineStyle::LIST_ITEM, L"\u2610"));
-    REQUIRE(hasLineWith(document, PreviewLineStyle::LIST_ITEM, L"\u2611"));
+    bool uncheckedBox = false;
+    bool checkedBox = false;
+    for (const PreviewLine& line : document.lines)
+    {
+        for (const PreviewRun& run : line.runs)
+        {
+            uncheckedBox = uncheckedBox || (run.style.taskCheckbox && !run.style.taskChecked);
+            checkedBox = checkedBox || (run.style.taskCheckbox && run.style.taskChecked);
+        }
+    }
+    REQUIRE(uncheckedBox);
+    REQUIRE(checkedBox);
     REQUIRE(hasLineWith(document, PreviewLineStyle::HORIZONTAL_RULE, L"\u2500"));
     REQUIRE(hasLineWith(document, PreviewLineStyle::PARAGRAPH, L"第二行。"));
     REQUIRE(hasLineWith(document, PreviewLineStyle::PARAGRAPH, L"第三行。"));
@@ -878,8 +1028,9 @@ TEST_CASE("Markdown 预览：标准语法与 Werfs 文档关键片段回归", "[
     REQUIRE(hasLineWith(werfsDoc, PreviewLineStyle::QUOTE, L"CODE_PLAN"));
     REQUIRE(hasLineWith(werfsDoc, PreviewLineStyle::DETAILS_SUMMARY, L"引用 11 篇资料作为参考"));
     REQUIRE(hasLineWith(werfsDoc, PreviewLineStyle::LIST_ITEM, L"GPU 渲染管线和硬件架构浅谈"));
-    // 粗体编号段与紧随的普通行按 CommonMark 软换行合并为同一段落
-    bool mergedParagraph = false;
+    // 独立成行的粗体编号标题单独成行，不与紧随的正文软换行合并
+    bool boldTitleOwnLine = false;
+    bool bodySeparateLine = false;
     for (const PreviewLine& line : werfsDoc.lines)
     {
         if (line.style != PreviewLineStyle::PARAGRAPH)
@@ -894,12 +1045,17 @@ TEST_CASE("Markdown 预览：标准语法与 Werfs 文档关键片段回归", "[
             strongTitle = strongTitle
                 || (run.style.strong && run.text.find(L"1. 没有场景图") != std::wstring::npos);
         }
-        if (strongTitle && text.find(L"D2D 是“你调 DrawXxx 它立刻画”。") != std::wstring::npos)
+        if (strongTitle && text.find(L"D2D 是") == std::wstring::npos)
         {
-            mergedParagraph = true;
+            boldTitleOwnLine = true;
+        }
+        if (!strongTitle && text.find(L"D2D 是“你调 DrawXxx 它立刻画”。") != std::wstring::npos)
+        {
+            bodySeparateLine = true;
         }
     }
-    REQUIRE(mergedParagraph);
+    REQUIRE(boldTitleOwnLine);
+    REQUIRE(bodySeparateLine);
     // 转义星号显示为字面量 **...**，不能产生粗体 run
     bool escapedStarsFound = false;
     for (const PreviewLine& line : werfsDoc.lines)
@@ -3904,13 +4060,11 @@ TEST_CASE("任务列表：复选框渲染与独立开关", "[markdown][tasklist]
     {
         for (const PreviewRun& run : line.runs)
         {
-            if (run.style.taskCheckbox && run.style.taskChecked
-                && run.text.find(L"\u2611") != std::wstring::npos)
+            if (run.style.taskCheckbox && run.style.taskChecked)
             {
                 checkedBox = true;
             }
-            if (run.style.taskCheckbox && !run.style.taskChecked
-                && run.text.find(L"\u2610") != std::wstring::npos)
+            if (run.style.taskCheckbox && !run.style.taskChecked)
             {
                 uncheckedBox = true;
             }

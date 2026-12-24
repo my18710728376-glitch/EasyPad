@@ -2782,6 +2782,15 @@ namespace easypad
             ZufyUI::Color color;
         };
 
+        /** @brief 任务列表复选框：按固定尺寸矢量叠绘，勾选前后不改变字体与行高。 */
+        struct PreviewEmbeddedCheckbox
+        {
+            int line = 0;
+            float x = 0.0f;
+            float size = 0.0f;
+            bool checked = false;
+        };
+
         /** @brief 代码块 / 表格的渐显区域：按行范围绘制与背景同色的淡出遮罩。 */
         struct PreviewRevealBlock
         {
@@ -2973,7 +2982,8 @@ namespace easypad
             std::vector<PreviewEmbeddedSequence> sequences,
             std::vector<PreviewEmbeddedMath> math,
             std::vector<PreviewEmbeddedBullet> bullets,
-            std::vector<PreviewEmbeddedCode> codeBlocks)
+            std::vector<PreviewEmbeddedCode> codeBlocks,
+            std::vector<PreviewEmbeddedCheckbox> checkboxes)
         {
             auto _rg = GuardRender();
             embeddedImages_ = std::move(images);
@@ -2982,6 +2992,7 @@ namespace easypad
             embeddedMath_ = std::move(math);
             embeddedBullets_ = std::move(bullets);
             embeddedCode_ = std::move(codeBlocks);
+            embeddedCheckboxes_ = std::move(checkboxes);
             hoveredCodeBlock_ = -1;
             copiedCodeBlock_ = -1;
             copyFeedbackTimer_ = 0.0f;
@@ -3588,7 +3599,7 @@ namespace easypad
                 || (embeddedImages_.empty() && embeddedDiagrams_.empty()
                     && embeddedSequences_.empty() && embeddedMath_.empty()
                     && embeddedBullets_.empty() && embeddedCode_.empty()
-                    && !inlineCardPresent_))
+                    && embeddedCheckboxes_.empty() && !inlineCardPresent_))
             {
                 return;
             }
@@ -3720,6 +3731,63 @@ namespace easypad
                 DrawPreviewTextInRect(renderTarget, item.glyph, item.font, item.color,
                     ZufyUI::Rect(contentLeft + item.x, bulletTop, glyphWidth, lineHeight));
             }
+            for (auto it = firstAtOrAfter(embeddedCheckboxes_, minLine);
+                it != embeddedCheckboxes_.end() && it->line <= maxLine; ++it)
+            {
+                const PreviewEmbeddedCheckbox& item = *it;
+                const float lineOffset = GetLineTopOffsetY(item.line);
+                const float nextOffset = GetLineTopOffsetY(item.line + 1);
+                const float lineHeight = nextOffset > lineOffset
+                    ? nextOffset - lineOffset : item.size * 1.5f;
+                const float textCenter = GetLineTextCenterOffsetY(item.line);
+                const float boxTop = contentTop + lineOffset + textCenter - item.size * 0.5f;
+                if (boxTop + lineHeight < area.y || boxTop > area.y + area.height)
+                {
+                    continue;
+                }
+                const float boxLeft = contentLeft + item.x;
+                const D2D1_ROUNDED_RECT box = D2D1::RoundedRect(
+                    D2D1::RectF(boxLeft, boxTop, boxLeft + item.size, boxTop + item.size),
+                    4.0f, 4.0f);
+                const ZufyUI::Theme& th = ZufyUI::ThemeManager::AppTheme();
+                Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
+                if (item.checked)
+                {
+                    if (FAILED(renderTarget->CreateSolidColorBrush(
+                            th.Get(ZufyUI::ThemeRole::Accent).ToD2D(), brush.GetAddressOf()))
+                        || !brush)
+                    {
+                        continue;
+                    }
+                    renderTarget->FillRoundedRectangle(box, brush.Get());
+                    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> checkBrush;
+                    if (SUCCEEDED(renderTarget->CreateSolidColorBrush(
+                            th.Get(ZufyUI::ThemeRole::TextOnAccent).ToD2D(),
+                            checkBrush.GetAddressOf())) && checkBrush)
+                    {
+                        const float x1 = boxLeft + item.size * 0.24f;
+                        const float y1 = boxTop + item.size * 0.52f;
+                        const float x2 = boxLeft + item.size * 0.42f;
+                        const float y2 = boxTop + item.size * 0.70f;
+                        const float x3 = boxLeft + item.size * 0.78f;
+                        const float y3 = boxTop + item.size * 0.30f;
+                        renderTarget->DrawLine(D2D1::Point2F(x1, y1),
+                            D2D1::Point2F(x2, y2), checkBrush.Get(), 2.0f);
+                        renderTarget->DrawLine(D2D1::Point2F(x2, y2),
+                            D2D1::Point2F(x3, y3), checkBrush.Get(), 2.0f);
+                    }
+                }
+                else
+                {
+                    if (FAILED(renderTarget->CreateSolidColorBrush(
+                            th.Get(ZufyUI::ThemeRole::Border).ToD2D(), brush.GetAddressOf()))
+                        || !brush)
+                    {
+                        continue;
+                    }
+                    renderTarget->DrawRoundedRectangle(box, brush.Get(), 1.5f);
+                }
+            }
             DrawCodeCopyButtons(renderTarget, area);
             DrawInlineCard(renderTarget, area);
             renderTarget->PopAxisAlignedClip();
@@ -3841,6 +3909,7 @@ namespace easypad
         std::vector<PreviewEmbeddedSequence> embeddedSequences_;
         std::vector<PreviewEmbeddedMath> embeddedMath_;
         std::vector<PreviewEmbeddedBullet> embeddedBullets_;
+        std::vector<PreviewEmbeddedCheckbox> embeddedCheckboxes_;
         std::vector<PreviewEmbeddedCode> embeddedCode_;
         std::vector<PreviewRevealBlock> revealBlocks_;
         std::unordered_map<int, float> revealElapsed_;
@@ -6892,7 +6961,7 @@ namespace easypad
             document.text = saved.text;
             document.caret = saved.caret;
             document.tabColor = saved.tabColor;
-            document.viewMode = document.language == TextLanguage::MARKDOWN ? 1 : 0;
+            document.viewMode = document.language == TextLanguage::MARKDOWN ? 2 : 0;
 
             if (!document.path.empty())
             {
@@ -7019,7 +7088,7 @@ namespace easypad
         document.language = language;
         document.encoding = TextEncoding::UTF8;
         document.eol = EolStyle::CRLF;
-        document.viewMode = language == TextLanguage::MARKDOWN ? 1 : 0;
+        document.viewMode = language == TextLanguage::MARKDOWN ? 2 : 0;
         document.savedText.clear();
         document.hasSavedText = true;
         document.dirty = false;
@@ -7076,7 +7145,7 @@ namespace easypad
         document.savedText = document.text;
         document.hasSavedText = true;
         document.dirty = false;
-        document.viewMode = document.language == TextLanguage::MARKDOWN ? 1 : 0;
+        document.viewMode = document.language == TextLanguage::MARKDOWN ? 2 : 0;
 
         documents_.push_back(std::move(document));
         const int index = static_cast<int>(documents_.size()) - 1;
@@ -7184,7 +7253,7 @@ namespace easypad
         {
             document.language = newLanguage;
             document.issues.clear();
-            document.viewMode = newLanguage == TextLanguage::MARKDOWN ? 1 : 0;
+            document.viewMode = newLanguage == TextLanguage::MARKDOWN ? 2 : 0;
             if (index == activeIndex_ && editor_)
             {
                 editor_->SetLanguage(newLanguage);
@@ -8872,6 +8941,23 @@ namespace easypad
                 }
             }
 
+            // 点击折叠块标题 / 三角箭头：切换该 <details> 内容展开与折叠（不修改源码）。
+            const auto detailsIt = previewDetailsMarkers_.find(previewLine);
+            if (detailsIt != previewDetailsMarkers_.end())
+            {
+                const std::size_t detailsOffset = detailsIt->second;
+                const float scrollBefore = previewEdit_->GetScrollOffsetY();
+                const bool collapsed = collapsedDetailsOffsets_.erase(detailsOffset) == 0;
+                if (collapsed)
+                {
+                    collapsedDetailsOffsets_.insert(detailsOffset);
+                }
+                BuildPreview(false);
+                previewEdit_->SnapScrollOffsetY(std::min(scrollBefore,
+                    previewEdit_->GetMaxScrollOffsetY()));
+                return;
+            }
+
             // 点击 Mermaid 图表 / 数学公式：打开实时编辑器修改对应源码。
             if (editor_)
             {
@@ -9779,6 +9865,10 @@ namespace easypad
             document->text = editor_->GetText();
         }
         const bool documentChanged = previewBuiltDocumentIndex_ != activeIndex_;
+        if (documentChanged)
+        {
+            collapsedDetailsOffsets_.clear();
+        }
         PreviewScrollAnchor scrollAnchor;
         if (!documentChanged && previewCard_ && previewCard_->IsVisible()
             && previewPlainLines_.size() > 0)
@@ -9823,6 +9913,9 @@ namespace easypad
         // 纯文本同样识别并渲染表格与代码块，无需预览/编辑切换即可直接查看结构化效果。
         // 预览中的表格表头与代码块使用中性浅灰（而非主题强调蓝灰），与常见 Markdown 预览保持一致。
         const ThemeConfig resolvedTheme = themeSystem_.Resolved();
+        // 已完成任务置灰：比次要文字色更实一些，避免淡到难以辨认。
+        const ZufyUI::Color checkedTaskColor = UiColor(MixThemeColor(
+            resolvedTheme.textSecondary, resolvedTheme.text, 0.35f));
         const ZufyUI::Color previewFill = UiColor(
             MixThemeColor(resolvedTheme.surface, resolvedTheme.text, theme.isDark ? 0.10f : 0.055f));
         const ZufyUI::Color previewLine = UiColor(
@@ -9831,9 +9924,16 @@ namespace easypad
         const uint32_t highlightRgb = MixThemeColor(resolvedTheme.surface, resolvedTheme.accent,
             theme.isDark ? 0.34f : 0.26f);
         const ZufyUI::Color highlightColor = UiColor(highlightRgb);
+        // 一级引用：柔和底色 + 左侧贯穿竖线，完整包裹引用块全部内容
+        const ZufyUI::Color quoteFill = UiColor(theme.isDark
+            ? MixThemeColor(resolvedTheme.surface, resolvedTheme.accent, 0.16f)
+            : MixThemeColor(resolvedTheme.surface, resolvedTheme.accent, 0.09f));
+        const ZufyUI::Color quoteBar = accentColor;
 
-        const PreviewDocument model = buildMarkdownPreview(document->text,
-            themeSystem_.MarkdownOptions());
+        MarkdownRenderOptions markdownOptions = themeSystem_.MarkdownOptions();
+        markdownOptions.collapsedDetails.assign(collapsedDetailsOffsets_.begin(),
+            collapsedDetailsOffsets_.end());
+        const PreviewDocument model = buildMarkdownPreview(document->text, markdownOptions);
         std::vector<std::vector<ZufyUI::TextRun>> lines;
         lines.reserve(model.lines.size());
         std::vector<PreviewEmbeddedImage> embeddedImages;
@@ -9906,6 +10006,7 @@ namespace easypad
         previewLinks_.clear();
         previewMathRanges_.clear();
         previewMermaidRanges_.clear();
+        previewDetailsMarkers_.clear();
 
         for (std::size_t lineIndex = 0; lineIndex < model.lines.size(); ++lineIndex)
         {
@@ -10224,8 +10325,12 @@ namespace easypad
                 lineColor = accentColor;
                 break;
             case PreviewLineStyle::QUOTE:
-                lineColor = accentColor;
-                lineItalic = true;
+                // 一级引用由背景带承载视觉层级，正文保持正常字色；嵌套引用仍保留强调斜体。
+                if (line.quoteDepth > 1)
+                {
+                    lineColor = accentColor;
+                    lineItalic = true;
+                }
                 break;
             case PreviewLineStyle::DETAILS_SUMMARY:
                 // <details><summary> 折叠块标题：小标题外观 + 折叠前缀标记
@@ -10268,6 +10373,16 @@ namespace easypad
             if (lineItalic)
             {
                 lineFont.style = DWRITE_FONT_STYLE_ITALIC;
+            }
+
+            bool checkedTaskLine = false;
+            for (const PreviewRun& run : line.runs)
+            {
+                if (run.style.taskCheckbox && run.style.taskChecked)
+                {
+                    checkedTaskLine = true;
+                    break;
+                }
             }
 
             std::vector<ZufyUI::TextRun> runs;
@@ -10366,6 +10481,11 @@ namespace easypad
                         : resolvedTheme.surface;
                     color = UiColor(EnsureReadableContrast(run.style.textColor, backdrop));
                 }
+                if (checkedTaskLine && !run.style.taskCheckbox)
+                {
+                    // 已完成任务整体置灰，字号与行高与未完成任务保持一致（不因勾选变大）。
+                    color = checkedTaskColor;
+                }
                 if (run.style.marker && line.style == PreviewLineStyle::LIST_ITEM)
                 {
                     const auto isBullet = [](wchar_t ch)
@@ -10400,34 +10520,15 @@ namespace easypad
                 }
                 if (run.style.taskCheckbox)
                 {
-                    // 任务列表复选框放大为正文字号的 4/3（原 2 倍基础上缩小三分之一）：
-                    // 已勾选使用强调色，未勾选使用次要文字色；
-                    // 尾随空格保持正文字号，避免勾选框与文字之间的间距被同时放大。
-                    std::wstring glyph = run.text;
-                    while (!glyph.empty() && glyph.back() == L' ')
-                    {
-                        glyph.pop_back();
-                    }
-                    const std::size_t trailingSpaces = run.text.size() - glyph.size();
+                    // 占位文本保持正文字号，复选框由预览控件按固定尺寸矢量叠绘，
+                    // 勾选前后排版度量完全一致，不会让整行字号或行高变大。
                     ZufyUI::TextRun checkRun;
-                    checkRun.text = std::move(glyph);
+                    checkRun.text = run.text;
                     checkRun.font = lineFont;
-                    checkRun.font.size = lineFont.size * 4.0f / 3.0f;
-                    checkRun.color = run.style.taskChecked ? accentColor : secondaryColor;
-                    if (run.style.taskChecked)
-                    {
-                        checkRun.font.weight = DWRITE_FONT_WEIGHT_BOLD;
-                    }
-                    checkRun.font.style = DWRITE_FONT_STYLE_NORMAL;
+                    checkRun.color = lineColor;
+                    checkRun.taskCheckbox = true;
+                    checkRun.taskChecked = run.style.taskChecked;
                     runs.push_back(std::move(checkRun));
-                    if (trailingSpaces > 0)
-                    {
-                        ZufyUI::TextRun spaceRun;
-                        spaceRun.text.assign(trailingSpaces, L' ');
-                        spaceRun.font = lineFont;
-                        spaceRun.color = lineColor;
-                        runs.push_back(std::move(spaceRun));
-                    }
                     continue;
                 }
                 if (run.style.math)
@@ -10509,8 +10610,12 @@ namespace easypad
 
             const int firstLineIndex = static_cast<int>(lines.size());
             firstOutputLine[lineIndex] = firstLineIndex;
-            // 连续待办的行高与中间空行一起压缩，使中心距约为原来的一半；保留空行避免索引错位。
-            const bool isTaskLine = line.taskMarkerOffset != std::string::npos;
+            if (line.style == PreviewLineStyle::DETAILS_SUMMARY
+                && line.detailsOffset != std::string::npos)
+            {
+                previewDetailsMarkers_[firstLineIndex] = line.detailsOffset;
+            }
+            // 连续待办之间的空行压缩，保留空行避免索引错位。
             std::size_t next = lineIndex + 1;
             while (next < model.lines.size()
                 && model.lines[next].style == PreviewLineStyle::BLANK)
@@ -10529,22 +10634,9 @@ namespace easypad
                 && model.lines[previous - 1].taskMarkerOffset != std::string::npos;
             const bool betweenTasks = line.style == PreviewLineStyle::BLANK
                 && precededByTask && followedByTask;
-            bool checkedTask = false;
-            if (isTaskLine)
-            {
-                for (const PreviewRun& run : line.runs)
-                {
-                    if (run.style.taskCheckbox)
-                    {
-                        checkedTask = run.style.taskChecked;
-                        break;
-                    }
-                }
-            }
-            // 未勾选符号的行高偏大，单独压缩；勾选行保持原高，避免整体间距过紧。
-            const float taskLineScale = checkedTask ? 1.0f : 0.80f;
-            const float taskGapScale = betweenTasks ? 0.01f
-                : ((isTaskLine && (precededByTask || followedByTask)) ? taskLineScale : 1.0f);
+            // 勾选与未勾选任务统一行高，避免勾选后行距和字号看起来变大；
+            // 连续任务间的空行仍压缩，保持列表紧凑。
+            const float taskGapScale = betweenTasks ? 0.01f : 1.0f;
             if (taskGapScale != 1.0f)
             {
                 for (ZufyUI::TextRun& piece : runs)
@@ -10643,6 +10735,40 @@ namespace easypad
                 {
                     bandRanges.push_back({ line.blockId, firstLineIndex, lastLineIndex });
                 }
+            }
+        }
+
+        // 引用块背景带：按 quoteId 合并连续输出行，使包裹线与底色覆盖引用全部内容。
+        std::vector<BlockBandRange> quoteRanges;
+        for (std::size_t i = 0; i < model.lines.size(); ++i)
+        {
+            const int quoteId = model.lines[i].quoteId;
+            if (quoteId < 0 || firstOutputLine[i] < 0)
+            {
+                continue;
+            }
+            const int first = firstOutputLine[i];
+            int last = static_cast<int>(lines.size()) - 1;
+            for (std::size_t j = i + 1; j < model.lines.size(); ++j)
+            {
+                if (firstOutputLine[j] >= 0)
+                {
+                    last = firstOutputLine[j] - 1;
+                    break;
+                }
+            }
+            if (last < first)
+            {
+                continue;
+            }
+            if (!quoteRanges.empty() && quoteRanges.back().blockId == quoteId
+                && quoteRanges.back().lastLine + 1 == first)
+            {
+                quoteRanges.back().lastLine = last;
+            }
+            else
+            {
+                quoteRanges.push_back({ quoteId, first, last });
             }
         }
 
@@ -10813,6 +10939,23 @@ namespace easypad
             }
         }
 
+        // 任务复选框占位：按最终输出行计算偏移，由预览控件矢量叠绘固定尺寸方框。
+        std::vector<PreviewEmbeddedCheckbox> embeddedCheckboxes;
+        for (int lineIndex = 0; lineIndex < static_cast<int>(lines.size()); ++lineIndex)
+        {
+            float x = 0.0f;
+            for (const ZufyUI::TextRun& textRun : lines[static_cast<std::size_t>(lineIndex)])
+            {
+                const float width = MeasurePreviewTextWidth(textRun.text, textRun.font);
+                if (textRun.taskCheckbox)
+                {
+                    embeddedCheckboxes.push_back({ lineIndex, x, 16.0f,
+                        textRun.taskChecked });
+                }
+                x += width;
+            }
+        }
+
         std::vector<float> lineMinHeights(lines.size(), 0.0f);
         for (const PreviewEmbeddedImage& item : embeddedImages)
         {
@@ -10875,7 +11018,7 @@ namespace easypad
         }
 
         std::vector<ZufyUI::RichLineBand> bands;
-        bands.reserve(bandRanges.size());
+        bands.reserve(bandRanges.size() + quoteRanges.size());
         for (const BlockBandRange& range : bandRanges)
         {
             ZufyUI::RichLineBand band;
@@ -10889,6 +11032,21 @@ namespace easypad
             band.padBottom = 6.0f;
             band.insetLeft = 0.0f;
             band.insetRight = 0.0f;
+            bands.push_back(std::move(band));
+        }
+        for (const BlockBandRange& range : quoteRanges)
+        {
+            ZufyUI::RichLineBand band;
+            band.firstLine = range.firstLine;
+            band.lastLine = range.lastLine;
+            band.fill = quoteFill;
+            band.leftBar = quoteBar;
+            band.leftBarWidth = 3.0f;
+            band.radius = 4.0f;
+            band.padTop = 6.0f;
+            band.padBottom = 6.0f;
+            band.insetLeft = 0.0f;
+            band.insetRight = 12.0f;
             bands.push_back(std::move(band));
         }
         previewEdit_->SetRichLineBands(std::move(bands));
@@ -11079,7 +11237,8 @@ namespace easypad
         {
             preview->SetEmbeddedBlocks(std::move(embeddedImages), std::move(embeddedDiagrams),
                 std::move(embeddedSequences), std::move(embeddedMath),
-                std::move(embeddedBullets), std::move(embeddedCodes));
+                std::move(embeddedBullets), std::move(embeddedCodes),
+                std::move(embeddedCheckboxes));
             if (hasActiveInlineCard && inlineCardLine >= 0)
             {
                 inlineEdit_.cardLine = inlineCardLine;

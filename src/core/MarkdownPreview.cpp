@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <deque>
 #include <string_view>
 #include <unordered_set>
 #include <utility>
@@ -128,6 +129,125 @@ namespace easypad
                 }
             }
             return value;
+        }
+
+        char asciiLowerChar(char ch)
+        {
+            return ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch - 'A' + 'a') : ch;
+        }
+
+        /** @brief 大小写不敏感地查找 ASCII 标签名，并要求其后不是字母，避免误命中 <detailsX>。 */
+        std::size_t findAsciiTag(const std::string& text, std::string_view tag, std::size_t from)
+        {
+            for (std::size_t pos = from; pos + tag.size() <= text.size(); ++pos)
+            {
+                if (asciiLowerChar(text[pos]) != tag[0])
+                {
+                    continue;
+                }
+                bool match = true;
+                for (std::size_t i = 1; i < tag.size(); ++i)
+                {
+                    if (asciiLowerChar(text[pos + i]) != tag[i])
+                    {
+                        match = false;
+                        break;
+                    }
+                }
+                if (!match)
+                {
+                    continue;
+                }
+                const char after = pos + tag.size() < text.size() ? text[pos + tag.size()] : '\0';
+                const bool boundary = after == '\0' || after == '>' || after == ' '
+                    || after == '\t' || after == '\r' || after == '\n';
+                if (boundary)
+                {
+                    return pos;
+                }
+            }
+            return std::string::npos;
+        }
+
+        /** @brief 查找当前标签的 '>'；找不到返回输入末尾。 */
+        std::size_t tagEndAfter(const std::string& text, std::size_t tagBegin)
+        {
+            const std::size_t gt = text.find('>', tagBegin);
+            return gt == std::string::npos ? text.size() : gt + 1;
+        }
+
+        struct DetailsBlock
+        {
+            std::size_t openOffset = std::string::npos;
+            std::size_t summaryEnd = std::string::npos;
+            std::size_t closeTagStart = std::string::npos;
+        };
+
+        struct DetailsScan
+        {
+            std::vector<DetailsBlock> blocks;
+            /** @brief 每个 <summary> 标签所属的 <details> 标签字节偏移（按出现顺序）。 */
+            std::vector<std::size_t> summaryToDetails;
+        };
+
+        DetailsScan scanDetailsTags(const std::string& markdown)
+        {
+            DetailsScan scan;
+            std::vector<DetailsBlock> stack;
+            std::size_t pos = 0;
+            while (pos < markdown.size())
+            {
+                const std::size_t open = findAsciiTag(markdown, "<details", pos);
+                const std::size_t close = findAsciiTag(markdown, "</details", pos);
+                const std::size_t summary = findAsciiTag(markdown, "<summary", pos);
+                const std::size_t summaryClose = findAsciiTag(markdown, "</summary", pos);
+                const std::size_t at = std::min({ open, close, summary, summaryClose });
+                if (at == std::string::npos)
+                {
+                    break;
+                }
+                if (at == open)
+                {
+                    DetailsBlock block;
+                    block.openOffset = open;
+                    block.summaryEnd = tagEndAfter(markdown, open);
+                    stack.push_back(block);
+                    pos = block.summaryEnd;
+                }
+                else if (at == summary)
+                {
+                    scan.summaryToDetails.push_back(
+                        stack.empty() ? std::string::npos : stack.back().openOffset);
+                    pos = tagEndAfter(markdown, at);
+                }
+                else if (at == summaryClose)
+                {
+                    if (!stack.empty())
+                    {
+                        stack.back().summaryEnd = tagEndAfter(markdown, at);
+                    }
+                    pos = tagEndAfter(markdown, at);
+                }
+                else
+                {
+                    if (!stack.empty())
+                    {
+                        DetailsBlock block = stack.back();
+                        block.closeTagStart = at;
+                        scan.blocks.push_back(block);
+                        stack.pop_back();
+                    }
+                    pos = tagEndAfter(markdown, at);
+                }
+            }
+            while (!stack.empty())
+            {
+                DetailsBlock block = stack.back();
+                block.closeTagStart = markdown.size();
+                scan.blocks.push_back(block);
+                stack.pop_back();
+            }
+            return scan;
         }
 
         CodeFamily familyFromLanguage(const std::string& language)
@@ -1389,8 +1509,9 @@ namespace easypad
          * @brief 解析 <details>/<summary>/</details>：剥离标签，summary 行转为折叠块标题行。
          * @details md4c 启用 NOHTML 后这些标签会作为普通文本输出，导致预览里出现裸标签；
          *          这里把纯标签行转为空行丢弃，summary 行标记为 DETAILS_SUMMARY 并加折叠前缀。
+         * @return 是否生成了 DETAILS_SUMMARY 行。
          */
-        void ApplyDetailsTags(PreviewLine& line)
+        bool ApplyDetailsTags(PreviewLine& line, bool collapsed)
         {
             bool hasCandidate = false;
             for (const PreviewRun& run : line.runs)
@@ -1403,7 +1524,7 @@ namespace easypad
             }
             if (!hasCandidate)
             {
-                return;
+                return false;
             }
             bool hasDetailsTag = false;
             bool hasSummaryTag = false;
@@ -1482,7 +1603,7 @@ namespace easypad
             {
                 // 没有命中 details/summary 标签：原样写回（上面已把 run 移入 output）。
                 line.runs = std::move(output);
-                return;
+                return false;
             }
             if (hasSummaryTag)
             {
@@ -1501,23 +1622,25 @@ namespace easypad
                 {
                     line.runs.clear();
                     line.style = PreviewLineStyle::BLANK;
-                    return;
+                    return false;
                 }
                 PreviewRun marker;
-                marker.text = L"\u25B8 ";
+                // 与 HTML <details> 一致：折叠时右向箭头 ▸，展开时下向箭头 ▾
+                marker.text = collapsed ? L"\u25B8 " : L"\u25BE ";
                 marker.style.marker = true;
                 output.insert(output.begin(), std::move(marker));
                 line.style = PreviewLineStyle::DETAILS_SUMMARY;
                 line.runs = std::move(output);
-                return;
+                return true;
             }
             if (output.empty())
             {
                 line.runs.clear();
                 line.style = PreviewLineStyle::BLANK;
-                return;
+                return false;
             }
             line.runs = std::move(output);
+            return false;
         }
 
         class PreviewBuilder
@@ -1527,8 +1650,28 @@ namespace easypad
 
             PreviewDocument build(const std::string& markdown)
             {
+                markdown_ = &markdown;
                 mathRanges_ = scanMathRanges(markdown);
                 mermaidRanges_ = scanMermaidBlocks(markdown);
+                const DetailsScan detailsScan = scanDetailsTags(markdown);
+                summaryDetailsOffsets_ = detailsScan.summaryToDetails;
+                collapsedSet_ = std::unordered_set<std::size_t>(
+                    options_.collapsedDetails.begin(), options_.collapsedDetails.end());
+                collapsedRanges_.clear();
+                collapsedCloseOffsets_.clear();
+                for (const DetailsBlock& block : detailsScan.blocks)
+                {
+                    if (collapsedSet_.count(block.openOffset) > 0
+                        && block.summaryEnd < block.closeTagStart)
+                    {
+                        collapsedRanges_.push_back({ block.summaryEnd, block.closeTagStart });
+                        collapsedCloseOffsets_.insert(block.closeTagStart);
+                    }
+                }
+                inCollapsedContent_ = false;
+                justClosedCollapsed_ = false;
+                nextSummaryOffset_ = 0;
+                pendingDetailsOffsets_.clear();
                 nextMathRange_ = 0;
                 nextMermaidRange_ = 0;
                 MD_PARSER parser{};
@@ -1608,6 +1751,10 @@ namespace easypad
                 {
                 case MD_BLOCK_QUOTE:
                     flushLine();
+                    if (quoteDepth_ == 0)
+                    {
+                        currentQuoteId_ = nextQuoteId_++;
+                    }
                     ++quoteDepth_;
                     break;
                 case MD_BLOCK_UL:
@@ -1808,6 +1955,7 @@ namespace easypad
                     }
                     if (quoteDepth_ == 0)
                     {
+                        currentQuoteId_ = -1;
                         addBlankLine();
                     }
                     break;
@@ -1849,6 +1997,8 @@ namespace easypad
                         const int lineIndex = static_cast<int>(document_.lines.size());
                         PreviewLine placeholder;
                         placeholder.style = PreviewLineStyle::MERMAID;
+                        placeholder.quoteId = currentQuoteId_;
+                        placeholder.quoteDepth = quoteDepth_;
                         placeholder.runs.push_back({ L" ", PreviewInlineStyle{} });
                         document_.lines.push_back(std::move(placeholder));
                         PreviewMermaidBlock block;
@@ -2041,6 +2191,8 @@ namespace easypad
                         const int lineIndex = static_cast<int>(document_.lines.size());
                         PreviewLine placeholder;
                         placeholder.style = PreviewLineStyle::IMAGE;
+                        placeholder.quoteId = currentQuoteId_;
+                        placeholder.quoteDepth = quoteDepth_;
                         placeholder.runs.push_back({ L" ", PreviewInlineStyle{} });
                         document_.lines.push_back(std::move(placeholder));
                         document_.images.push_back({ lineIndex, pendingImageSrc_,
@@ -2158,6 +2310,53 @@ namespace easypad
                         return 0;
                     }
                 }
+                // md4c 的回调指针直接指向输入缓冲区，据此判断文本是否位于折叠块内部；
+                // 折叠内容连同其中的空行一并跳过，避免折叠后与下一段之间留下大片空白。
+                if (markdown_ != nullptr && text >= markdown_->data()
+                    && text <= markdown_->data() + markdown_->size())
+                {
+                    const std::size_t offset = static_cast<std::size_t>(text - markdown_->data());
+                    inCollapsedContent_ = false;
+                    for (const auto& range : collapsedRanges_)
+                    {
+                        if (offset >= range.first && offset < range.second)
+                        {
+                            inCollapsedContent_ = true;
+                            break;
+                        }
+                    }
+                    if (inCollapsedContent_)
+                    {
+                        return 0;
+                    }
+                    justClosedCollapsed_ = false;
+                    for (std::size_t closeOffset : collapsedCloseOffsets_)
+                    {
+                        if (closeOffset >= offset && closeOffset < offset + raw.size())
+                        {
+                            justClosedCollapsed_ = true;
+                            break;
+                        }
+                    }
+                }
+                // md4c 的 NOHTML 模式可能把纯 HTML 片段按 MD_TEXT_HTML 或 MD_TEXT_NORMAL 送出；
+                // 按出现顺序把 <summary> 与源码中的 <details> 偏移配对，供点击折叠使用。
+                if (type == MD_TEXT_HTML || type == MD_TEXT_NORMAL)
+                {
+                    std::size_t search = 0;
+                    while (true)
+                    {
+                        const std::size_t at = findAsciiTag(raw, "<summary", search);
+                        if (at == std::string::npos)
+                        {
+                            break;
+                        }
+                        const std::size_t offset = nextSummaryOffset_ < summaryDetailsOffsets_.size()
+                            ? summaryDetailsOffsets_[nextSummaryOffset_++] : std::string::npos;
+                        pendingDetailsOffsets_.push_back(offset);
+                        search = at + 8;
+                    }
+                }
                 switch (type)
                 {
                 case MD_TEXT_NULLCHAR:
@@ -2183,7 +2382,17 @@ namespace easypad
                     }
                     else if (!inCode_)
                     {
-                        appendText(L" ", inlineStyle());
+                        if (isBoldOnlyCurrentLine())
+                        {
+                            // 单独成行的 **粗体标题** 后接正文：按标题断行，不与下一段合并。
+                            const PreviewLineStyle style = currentStyle_;
+                            flushLine();
+                            startLine(style, continuationPrefix_);
+                        }
+                        else
+                        {
+                            appendText(L" ", inlineStyle());
+                        }
                     }
                     return 0;
                 case MD_TEXT_CODE:
@@ -2264,8 +2473,10 @@ namespace easypad
 
             std::wstring quotePrefix() const
             {
-                std::wstring result;
-                for (int i = 0; i < quoteDepth_; ++i)
+                // 一级引用由界面绘制贯穿整块的左侧引用线与柔和底色，只在行首留出内边距；
+                // 嵌套引用再叠加窄竖条标记。
+                std::wstring result = L"    ";
+                for (int i = 1; i < quoteDepth_; ++i)
                 {
                     result += L"\u258E ";
                 }
@@ -2362,6 +2573,8 @@ namespace easypad
                 current_ = PreviewLine{};
                 current_.style = style;
                 current_.blockId = currentBlockId_;
+                current_.quoteId = currentQuoteId_;
+                current_.quoteDepth = quoteDepth_;
                 currentStyle_ = style;
                 hasCurrent_ = true;
 
@@ -2369,16 +2582,20 @@ namespace easypad
                 {
                     appendRun(quotePrefix(), markerStyle());
                 }
-                if (!prefix.empty())
+                // 任务项以复选框代替列表圆点/编号，仅保留层级缩进。
+                const std::wstring linePrefix = pendingTaskCheckbox_ ? listTextIndent() : prefix;
+                if (!linePrefix.empty())
                 {
-                    appendRun(prefix, markerStyle());
+                    appendRun(linePrefix, markerStyle());
                 }
                 if (pendingTaskCheckbox_)
                 {
                     PreviewInlineStyle checkStyle;
                     checkStyle.taskCheckbox = true;
                     checkStyle.taskChecked = pendingTaskChecked_;
-                    appendRun(pendingTaskChecked_ ? L"\u2611 " : L"\u2610 ", checkStyle);
+                    // 复选框由界面按固定尺寸矢量叠绘，占位符统一为五个空格（含方框右侧留白），
+                    // 避免勾选前后因 ☑/☐ 字体回退度量不同导致整行字号或行高变大。
+                    appendRun(L"     ", checkStyle);
                     current_.taskMarkerOffset = pendingTaskOffset_;
                     pendingTaskCheckbox_ = false;
                     pendingTaskChecked_ = false;
@@ -2396,10 +2613,41 @@ namespace easypad
                 if (current_.style != PreviewLineStyle::CODE)
                 {
                     ApplyInlineExtensions(current_.runs);
-                    ApplyDetailsTags(current_);
+                    const std::size_t detailsOffset = pendingDetailsOffsets_.empty()
+                        ? std::string::npos : pendingDetailsOffsets_.front();
+                    const bool collapsed = detailsOffset != std::string::npos
+                        && collapsedSet_.count(detailsOffset) > 0;
+                    const bool summaryFound = ApplyDetailsTags(current_, collapsed);
+                    if (summaryFound)
+                    {
+                        current_.detailsOffset = detailsOffset;
+                        if (collapsed)
+                        {
+                            // 折叠标题后紧随的空行一并抑制，避免标题与下一段之间出现多余空行。
+                            justClosedCollapsed_ = true;
+                        }
+                        if (!pendingDetailsOffsets_.empty())
+                        {
+                            pendingDetailsOffsets_.pop_front();
+                        }
+                    }
                 }
                 trimCurrentLine();
-                if (!current_.runs.empty() || current_.style == PreviewLineStyle::CODE)
+                bool collapsedMarkerOnly = inCollapsedContent_;
+                if (collapsedMarkerOnly)
+                {
+                    for (const PreviewRun& run : current_.runs)
+                    {
+                        if (!run.style.marker
+                            && run.text.find_first_not_of(L" \t\u3000") != std::wstring::npos)
+                        {
+                            collapsedMarkerOnly = false;
+                            break;
+                        }
+                    }
+                }
+                if (!collapsedMarkerOnly
+                    && (!current_.runs.empty() || current_.style == PreviewLineStyle::CODE))
                 {
                     document_.lines.push_back(std::move(current_));
                 }
@@ -2435,6 +2683,16 @@ namespace easypad
             void addBlankLine()
             {
                 flushLine();
+                if (inCollapsedContent_)
+                {
+                    return;
+                }
+                if (justClosedCollapsed_)
+                {
+                    // 折叠块结束后不再补空行，标题与下一段仅隔一行行距；
+                    // 标志在下次文本回调时自动清除。
+                    return;
+                }
                 if (document_.lines.empty())
                 {
                     return;
@@ -2443,6 +2701,8 @@ namespace easypad
                 {
                     PreviewLine blank;
                     blank.style = PreviewLineStyle::BLANK;
+                    blank.quoteId = currentQuoteId_;
+                    blank.quoteDepth = quoteDepth_;
                     document_.lines.push_back(std::move(blank));
                 }
             }
@@ -2467,6 +2727,30 @@ namespace easypad
                 {
                     current_.runs.push_back(std::move(candidate));
                 }
+            }
+
+            /** @brief 当前行除前缀与空白外是否只含粗体文本（用作独立标题行）。 */
+            bool isBoldOnlyCurrentLine() const
+            {
+                if (!hasCurrent_ || current_.runs.empty())
+                {
+                    return false;
+                }
+                bool hasContent = false;
+                for (const PreviewRun& run : current_.runs)
+                {
+                    if (run.style.marker
+                        || run.text.find_first_not_of(L" \t\u3000") == std::wstring::npos)
+                    {
+                        continue;
+                    }
+                    if (!run.style.strong)
+                    {
+                        return false;
+                    }
+                    hasContent = true;
+                }
+                return hasContent;
             }
 
             void ensureLine()
@@ -2854,6 +3138,8 @@ namespace easypad
                     const TableRow& row = tableRows_[static_cast<std::size_t>(r)];
                     PreviewLine line;
                     line.style = row.header ? PreviewLineStyle::TABLE_HEADER : PreviewLineStyle::TABLE;
+                    line.quoteId = currentQuoteId_;
+                    line.quoteDepth = quoteDepth_;
                     if (quoteDepth_ > 0)
                     {
                         line.runs.push_back({ quotePrefix(), markerStyle() });
@@ -3026,7 +3312,18 @@ namespace easypad
             bool codeInBlockComment_ = false;
             int nextBlockId_ = 1;
             int currentBlockId_ = -1;
+            int nextQuoteId_ = 1;
+            int currentQuoteId_ = -1;
             int quoteDepth_ = 0;
+            std::vector<std::size_t> summaryDetailsOffsets_;
+            std::size_t nextSummaryOffset_ = 0;
+            std::unordered_set<std::size_t> collapsedSet_;
+            std::vector<std::pair<std::size_t, std::size_t>> collapsedRanges_;
+            std::unordered_set<std::size_t> collapsedCloseOffsets_;
+            std::deque<std::size_t> pendingDetailsOffsets_;
+            const std::string* markdown_ = nullptr;
+            bool inCollapsedContent_ = false;
+            bool justClosedCollapsed_ = false;
             int mathDepth_ = 0;
             bool displayMath_ = false;
             std::string mathSource_;

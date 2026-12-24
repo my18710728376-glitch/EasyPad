@@ -8950,6 +8950,8 @@ namespace ZufyUI {
         bool strikethrough = false;
         int mathId = -1;                                   // 行内公式占位标记（预览控件叠绘用）
         bool bulletOverlay = false;                        // 列表符号占位：保留排版宽度，由控件垂直居中叠绘
+        bool taskCheckbox = false;                         // 任务复选框占位：由控件按固定尺寸矢量叠绘
+        bool taskChecked = false;
         float lineHeightScale = 1.0f;                      // 单行高度倍率（仅影响该视觉行，不改字号）
         std::wstring linkUrl;                              // 非空时表示该 Run 为链接目标（预览点击打开）
         std::size_t mathSourceStart = static_cast<std::size_t>(-1);   // 数学公式完整源码范围
@@ -8960,13 +8962,16 @@ namespace ZufyUI {
         bool mathMultiline = false;
     };
 
-    /** @brief 富文本行级背景带（用于代码块等整块底色）。行号区间为闭区间。 */
+    /** @brief 富文本行级背景带（用于代码块、引用块等整块底色）。行号区间为闭区间。 */
     struct RichLineBand {
         int firstLine = 0;
         int lastLine = 0;
         Color fill = Color::FromArgb(0, 0, 0, 0);
         Color border = Color::FromArgb(0, 0, 0, 0);
         float borderWidth = 1.0f;
+        /** @brief 左侧贯穿竖线（如 Markdown 一级引用）；非透明时沿带左缘绘制。 */
+        Color leftBar = Color::FromArgb(0, 0, 0, 0);
+        float leftBarWidth = 3.0f;
         float radius = 6.0f;
         float padTop = 0.0f;
         float padBottom = 0.0f;
@@ -9027,6 +9032,23 @@ namespace ZufyUI {
         float appendButtonInset = 8.0f;
         float appendActivationBand = 18.0f;
     };
+
+    /** @brief 行内代码 / 高亮底色：按字号与文字基线贴合文字，比原文略大一点而非撑满行高。 */
+    inline void FillSnugRunBackground(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* bg,
+        const DWRITE_HIT_TEST_METRICS& m, float fontSizePx) {
+        if (!rt || !bg || m.width <= 0.0f || m.height <= 0.0f) return;
+        const float fontPx = max(8.0f, fontSizePx);
+        const float height = min(m.height, fontPx * 1.30f + 2.0f);
+        // Run 的命中矩形按行高给出，而 uniform 行距的基线位于行高约 0.8 处；
+        // 以基线为准向下定位字形中心，避免背景框相对文字整体上偏。
+        const float baseline = m.top + m.height * 0.80f;
+        const float glyphCenter = baseline - fontPx * 0.30f;
+        const float top = glyphCenter - height * 0.5f;
+        const float left = m.left - 4.5f;
+        const float width = m.width + 9.0f;
+        rt->FillRoundedRectangle(D2D1::RoundedRect(
+            D2D1::RectF(left, top, left + width, top + height), 4.0f, 4.0f), bg);
+    }
 
     class TextEdit : public UIElement {
     public:
@@ -9643,6 +9665,17 @@ namespace ZufyUI {
                         ID2D1SolidColorBrush* br = BrushFor(rt, Argba(band.border));
                         if (br) rt->DrawRoundedRectangle(rr, br, band.borderWidth);
                     }
+                    if (band.leftBar.a > 0) {
+                        ID2D1SolidColorBrush* br = BrushFor(rt, Argba(band.leftBar));
+                        if (br) {
+                            // 只保留圆角矩形的左缘描边，让引用线随圆角自然收口，而非一条直角直线。
+                            const D2D1_RECT_F barClip = D2D1::RectF(r.left - 1.0f, top - 1.0f,
+                                r.left + band.radius + band.leftBarWidth, bottom + 1.0f);
+                            rt->PushAxisAlignedClip(barClip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                            rt->DrawRoundedRectangle(rr, br, band.leftBarWidth);
+                            rt->PopAxisAlignedClip();
+                        }
+                    }
                 }
             }
 
@@ -9836,8 +9869,9 @@ namespace ZufyUI {
                             if (bg && SUCCEEDED(lay->HitTestTextRange(range.startPosition, range.length,
                                 originX, ly, bgm.data(), (UINT32)bgm.size(), &cnt))) {
                                 for (UINT32 i = 0; i < cnt && i < bgm.size(); ++i) {
-                                    rt->FillRectangle(D2D1::RectF(bgm[i].left, bgm[i].top,
-                                        bgm[i].left + bgm[i].width, bgm[i].top + bgm[i].height), bg);
+                                    const float fontPx = runs[k].font.size > 0.0f
+                                        ? runs[k].font.size : baseFont_.size;
+                                    FillSnugRunBackground(rt, bg, bgm[i], fontPx);
                                 }
                             }
                         }
@@ -10871,9 +10905,7 @@ namespace ZufyUI {
                             x0 + g.cellPaddingX, y0 + g.cellPaddingY, metrics.data(),
                             (UINT32)metrics.size(), &metricCount))) {
                             for (UINT32 i = 0; i < metricCount && i < metrics.size(); ++i) {
-                                const DWRITE_HIT_TEST_METRICS& m = metrics[i];
-                                rt->FillRectangle(D2D1::RectF(m.left, m.top,
-                                    m.left + m.width, m.top + m.height), bg);
+                                FillSnugRunBackground(rt, bg, metrics[i], run.font.size);
                             }
                         }
                     }

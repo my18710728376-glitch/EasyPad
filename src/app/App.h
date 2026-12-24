@@ -540,6 +540,10 @@ namespace easypad
             std::string source;
         };
         std::map<int, PreviewMermaidRange> previewMermaidRanges_;
+        /** @brief 预览折叠块标题行对应的 `<details>` 源码偏移（键为预览输出行索引）。 */
+        std::map<int, std::size_t> previewDetailsMarkers_;
+        /** @brief 当前预览中被用户折叠的 `<details>` 标签字节偏移（不改源码）。 */
+        std::set<std::size_t> collapsedDetailsOffsets_;
         /** @brief 首次预览渐显待触发；仅文档切换/首次加载重置代码块与表格渐显，主题与排版切换不重播。 */
         bool previewRevealPending_ = true;
         /** @brief 上次构建预览的文档索引：切换文档时重置滚动位置与区块渐显。 */

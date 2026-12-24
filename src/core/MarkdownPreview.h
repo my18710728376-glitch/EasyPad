@@ -95,6 +95,12 @@ namespace easypad
         int blockId = -1;
         /** @brief 任务列表项源码中 `[ ]` 标记内字符（'x' / ' '）的字节偏移；非任务项为 npos。 */
         std::size_t taskMarkerOffset = std::string::npos;
+        /** @brief 所属顶层引用块标识（同一引用块内所有行共用，供界面绘制连续包裹带）。 */
+        int quoteId = -1;
+        /** @brief 引用嵌套层级；0 表示不在引用内。 */
+        int quoteDepth = 0;
+        /** @brief DETAILS_SUMMARY 行对应 `<details>` 标签在源码中的字节偏移；其他行为 npos。 */
+        std::size_t detailsOffset = std::string::npos;
         std::vector<PreviewRun> runs;
     };
 
@@ -187,6 +193,8 @@ namespace easypad
         bool math = true;        /**< 数学公式（$...$ / $$...$$）。 */
         bool images = true;      /**< 图片展示。 */
         bool mermaid = true;     /**< Mermaid 流程图渲染。 */
+        /** @brief 需要折叠的 `<details>` 标签字节偏移；不修改源码，仅影响预览内容。 */
+        std::vector<std::size_t> collapsedDetails;
     };
 
     /** @brief 文档大纲中的一条标题。 */
