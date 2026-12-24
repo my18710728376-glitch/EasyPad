@@ -2554,6 +2554,7 @@ namespace easypad
             int totalLineCount = 0;
             int hiddenLineCount = 0;
             int footerLine = -1;   // 折叠状态下底部「展开全部」提示占据的预览行，-1 表示无
+            std::wstring headerLabel;   // 右上角代码类型标识（位于复制按钮左侧）
         };
 
         /** @brief 远程图片后台下载结果；析构函数省略：detached 线程可能在退出时仍写入。 */
@@ -3469,6 +3470,7 @@ namespace easypad
             const ZufyUI::Color accent = theme.Get(ZufyUI::ThemeRole::Accent);
             const ZufyUI::Color border = theme.Get(ZufyUI::ThemeRole::Border);
             const ZufyUI::FontSpec buttonFont = MakeFont(11.0f, false, false, fonts::Role::UI);
+            const ZufyUI::FontSpec codeLabelFont = MakeFont(11.0f, false, false, fonts::Role::CODE);
             Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> fillBrush;
             Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> borderBrush;
             int firstVisibleLine = 0, lastVisibleLine = -1;
@@ -3535,6 +3537,21 @@ namespace easypad
                     continue;
                 }
                 const int index = static_cast<int>(it - embeddedCode_.begin());
+                if (!block.headerLabel.empty())
+                {
+                    // 代码类型标识与复制 / 折叠按钮同排右对齐：标签位于复制按钮左侧。
+                    const float labelWidth = MeasurePreviewTextWidth(block.headerLabel, codeLabelFont);
+                    const float labelRight = rect.x - 10.0f;
+                    const float minX = area.x + 16.0f;
+                    const float labelX = std::max(minX, labelRight - labelWidth);
+                    if (labelX < labelRight)
+                    {
+                        const ZufyUI::Rect labelRect(labelX, rect.y,
+                            std::min(labelWidth, labelRight - labelX), rect.height);
+                        DrawPreviewTextInRect(renderTarget, block.headerLabel,
+                            codeLabelFont, accent, labelRect);
+                    }
+                }
                 const bool copied = copiedCodeBlock_ == index && copyFeedbackTimer_ > 0.0f;
                 const bool hovered = hoveredCodeBlock_ == index;
                 const ZufyUI::Color copyFill = copied
@@ -10288,6 +10305,7 @@ namespace easypad
         std::vector<int> firstOutputLine(model.lines.size(), -1);
         std::unordered_map<int, std::wstring> codeTextByBlock;
         std::unordered_map<int, int> codeLineCountByBlock;
+        std::unordered_map<int, std::wstring> codeHeaderLabelByBlock;
         std::set<int> codeBlocksWithLabel;
         for (const PreviewLine& modelLine : model.lines)
         {
@@ -10359,13 +10377,18 @@ namespace easypad
             bool codeLabelLine = false;
             if (codeBlockLine)
             {
+                std::wstring labelText;
                 for (const PreviewRun& run : line.runs)
                 {
                     if (run.style.codeLabel)
                     {
                         codeLabelLine = true;
-                        break;
+                        labelText += run.text;
                     }
+                }
+                if (codeLabelLine && !labelText.empty())
+                {
+                    codeHeaderLabelByBlock[line.blockId] = std::move(labelText);
                 }
             }
             const int codeTotalLines = codeBlockLine ? codeLineCountByBlock[line.blockId] : 0;
@@ -10384,11 +10407,14 @@ namespace easypad
             if (codeFolded && !codeLabelLine && codeContentOrdinal == 0
                 && codeBlocksWithLabel.count(line.blockId) == 0)
             {
+                // 无语言标签的折叠代码块：类型标识同样移到右上角按钮组中绘制，
+                // 头部行仅保留透明占位以维持原有行高。
+                codeHeaderLabelByBlock[line.blockId] = L"\u4EE3\u7801";
                 ZufyUI::TextRun labelRun;
-                labelRun.text = L"\u4EE3\u7801";
+                labelRun.text = L" ";
                 labelRun.font = monoFont;
                 labelRun.font.size = 11.0f;
-                labelRun.color = accentColor;
+                labelRun.color = ZufyUI::Color(0.0f, 0.0f, 0.0f, 0.0f);
                 const int headerLine = static_cast<int>(lines.size());
                 lines.push_back({ labelRun });
                 if (!bandRanges.empty() && bandRanges.back().blockId == line.blockId
@@ -10950,6 +10976,18 @@ namespace easypad
                 runs.push_back(std::move(textRun));
             }
 
+            if (codeLabelLine)
+            {
+                // 语言标识改由右上角按钮组绘制，头部行仅保留等度量透明占位，避免左侧重复显示。
+                runs.clear();
+                ZufyUI::TextRun headerSpacer;
+                headerSpacer.text = L" ";
+                headerSpacer.font = monoFont;
+                headerSpacer.font.size = 11.0f;
+                headerSpacer.color = ZufyUI::Color(0.0f, 0.0f, 0.0f, 0.0f);
+                runs.push_back(std::move(headerSpacer));
+            }
+
             if (!runs.empty()
                 && (line.style == PreviewLineStyle::HEADING_2
                     || line.style == PreviewLineStyle::HEADING_3))
@@ -10996,9 +11034,35 @@ namespace easypad
                 && model.lines[previous - 1].taskMarkerOffset != std::string::npos;
             const bool betweenTasks = line.style == PreviewLineStyle::BLANK
                 && precededByTask && followedByTask;
+            // 独立成段的整行加粗文本（如 **切换标签**）视为小节标签：
+            // 其后的空行压缩为接近零高，使标签与下方内容的行距与常规行距一致。
+            const auto isBoldOnlyParagraph = [](const PreviewLine& candidate)
+            {
+                if (candidate.style != PreviewLineStyle::PARAGRAPH)
+                {
+                    return false;
+                }
+                bool hasContent = false;
+                for (const PreviewRun& run : candidate.runs)
+                {
+                    if (run.style.marker
+                        || run.text.find_first_not_of(L" \t\u3000") == std::wstring::npos)
+                    {
+                        continue;
+                    }
+                    if (!run.style.strong)
+                    {
+                        return false;
+                    }
+                    hasContent = true;
+                }
+                return hasContent;
+            };
+            const bool afterBoldParagraph = line.style == PreviewLineStyle::BLANK
+                && previous > 0 && isBoldOnlyParagraph(model.lines[previous - 1]);
             // 勾选与未勾选任务统一行高，避免勾选后行距和字号看起来变大；
-            // 连续任务间的空行仍压缩，保持列表紧凑。
-            const float taskGapScale = betweenTasks ? 0.01f : 1.0f;
+            // 连续任务间与加粗小节标签后的空行均压缩，保持紧凑统一的行距。
+            const float taskGapScale = (betweenTasks || afterBoldParagraph) ? 0.01f : 1.0f;
             if (taskGapScale != 1.0f)
             {
                 for (ZufyUI::TextRun& piece : runs)
@@ -11628,9 +11692,12 @@ namespace easypad
                 const auto footerIt = codeFooterLineByBlock.find(range.blockId);
                 const int footerLine = (folded && footerIt != codeFooterLineByBlock.end())
                     ? footerIt->second : -1;
+                const auto labelIt = codeHeaderLabelByBlock.find(range.blockId);
+                const std::wstring headerLabel = labelIt != codeHeaderLabelByBlock.end()
+                    ? labelIt->second : std::wstring{};
                 embeddedCodes.push_back({ range.firstLine, range.lastLine, found->second,
                     range.blockId, folded, foldable, totalLines,
-                    folded ? totalLines - kFoldedCodePreviewLines : 0, footerLine });
+                    folded ? totalLines - kFoldedCodePreviewLines : 0, footerLine, headerLabel });
                 revealBlocks.push_back({ 100000 + range.blockId, range.firstLine, range.lastLine,
                     6.0f, 6.0f, 4.0f });
             }
