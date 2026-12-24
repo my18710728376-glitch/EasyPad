@@ -1982,6 +1982,10 @@ namespace easypad
                     }
                     break;
                 case MD_BLOCK_H:
+                    // 标题后不再追加空行：标题自身行盒已含上下留白，紧邻正文可避免间距过大，
+                    // 与主流 Markdown 渲染工具标题后的默认间距保持一致。
+                    flushLine();
+                    break;
                 case MD_BLOCK_P:
                     flushLine();
                     if (lists_.empty() && quoteDepth_ == 0)

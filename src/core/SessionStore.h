@@ -22,6 +22,9 @@ namespace easypad
         TextEncoding encoding = TextEncoding::UTF8;
         EolStyle eol = EolStyle::CRLF;
         std::string text;                          // 完整 UTF-8 文本（包含未保存修改）
+        /** @brief 未命名文档的内容基线：重启后仍可按真实内容判断是否存在未保存修改。 */
+        std::string savedText;
+        bool hasSavedText = false;
         std::size_t caret = 0;                     // 关闭前的字节偏移
         bool dirty = false;
         uint32_t tabColor = 0;                     // 0xRRGGBB 标签颜色，0 = 跟随主题默认

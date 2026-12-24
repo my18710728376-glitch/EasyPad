@@ -188,6 +188,8 @@ namespace easypad
         void OnPreviewTableAppend(int tableId, int axis);
         /** @brief 删除预览表格中选中的行/列：二次确认后写回源码并重渲染。 */
         void OnPreviewTableDelete();
+        /** @brief 切换预览中指定代码块的折叠 / 展开状态（仅影响预览，不改源码）。 */
+        void TogglePreviewCodeFold(int blockId);
         /** @brief 预览表格右键菜单：有选中行列时提供删除入口。 */
         std::shared_ptr<ZufyUI::Menu> BuildPreviewTableMenu();
 
@@ -544,6 +546,8 @@ namespace easypad
         std::map<int, std::size_t> previewDetailsMarkers_;
         /** @brief 当前预览中被用户折叠的 `<details>` 标签字节偏移（不改源码）。 */
         std::set<std::size_t> collapsedDetailsOffsets_;
+        /** @brief 当前预览中被用户折叠的代码块 blockId（仅影响预览，不改源码）。 */
+        std::set<int> foldedCodeBlocks_;
         /** @brief 首次预览渐显待触发；仅文档切换/首次加载重置代码块与表格渐显，主题与排版切换不重播。 */
         bool previewRevealPending_ = true;
         /** @brief 上次构建预览的文档索引：切换文档时重置滚动位置与区块渐显。 */

@@ -684,6 +684,64 @@ TEST_CASE("Markdown 预览：标题、任务、代码与内联样式", "[markdow
     REQUIRE(codeFound);
 }
 
+TEST_CASE("Markdown 预览：标题后不追加空行以保持标准间距", "[markdown]")
+{
+    using namespace easypad;
+
+    const PreviewDocument document = buildMarkdownPreview(
+        "# 一级标题\n\n正文段落\n\n## 二级标题\n\n后续内容\n");
+
+    int headingIndex = -1;
+    int paragraphIndex = -1;
+    for (int i = 0; i < static_cast<int>(document.lines.size()); ++i)
+    {
+        if (headingIndex < 0 && document.lines[static_cast<std::size_t>(i)].style
+            == PreviewLineStyle::HEADING_1)
+        {
+            headingIndex = i;
+        }
+        if (headingIndex >= 0 && paragraphIndex < 0 && document.lines[static_cast<std::size_t>(i)].style
+            == PreviewLineStyle::PARAGRAPH)
+        {
+            paragraphIndex = i;
+        }
+    }
+    REQUIRE(headingIndex >= 0);
+    REQUIRE(paragraphIndex == headingIndex + 1);
+
+    int secondHeadingIndex = -1;
+    int secondContentIndex = -1;
+    for (int i = 0; i < static_cast<int>(document.lines.size()); ++i)
+    {
+        if (secondHeadingIndex < 0 && document.lines[static_cast<std::size_t>(i)].style
+            == PreviewLineStyle::HEADING_2)
+        {
+            secondHeadingIndex = i;
+        }
+        if (secondHeadingIndex >= 0 && secondContentIndex < 0
+            && i > secondHeadingIndex
+            && document.lines[static_cast<std::size_t>(i)].style == PreviewLineStyle::PARAGRAPH)
+        {
+            secondContentIndex = i;
+        }
+    }
+    REQUIRE(secondHeadingIndex >= 0);
+    REQUIRE(secondContentIndex == secondHeadingIndex + 1);
+
+    // 正文段落之间仍保留空行分隔，避免段落粘连。
+    bool paragraphGapKept = false;
+    for (std::size_t i = 0; i + 2 < document.lines.size(); ++i)
+    {
+        if (document.lines[i].style == PreviewLineStyle::PARAGRAPH
+            && document.lines[i + 1].style == PreviewLineStyle::BLANK)
+        {
+            paragraphGapKept = true;
+            break;
+        }
+    }
+    CHECK(paragraphGapKept);
+}
+
 TEST_CASE("Markdown 预览：details/summary 折叠块", "[markdown][html]")
 {
     using namespace easypad;
@@ -2182,6 +2240,8 @@ TEST_CASE("会话：多文档与未保存内容可完整还原", "[session]")
         document.name = L"未命名-1.txt";
         document.language = TextLanguage::PLAIN_TEXT;
         document.text = "草稿内容";
+        document.savedText = "初始内容";
+        document.hasSavedText = true;
         document.caret = 6;
         document.dirty = true;
         document.tabColor = 0xFF000000u;  // 黑色须与"默认 0"区分
@@ -2205,6 +2265,8 @@ TEST_CASE("会话：多文档与未保存内容可完整还原", "[session]")
     REQUIRE(loaded.documents[0].tabColor == 0xFF18BDB3u);
     REQUIRE(loaded.documents[1].path.empty());
     REQUIRE(loaded.documents[1].text == "草稿内容");
+    REQUIRE(loaded.documents[1].hasSavedText);
+    REQUIRE(loaded.documents[1].savedText == "初始内容");
     REQUIRE(loaded.documents[1].dirty);
     REQUIRE(loaded.documents[1].tabColor == 0xFF000000u);
 
