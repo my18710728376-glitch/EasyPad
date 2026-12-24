@@ -3000,7 +3000,8 @@ namespace easypad
             std::vector<PreviewEmbeddedMath> math,
             std::vector<PreviewEmbeddedBullet> bullets,
             std::vector<PreviewEmbeddedCode> codeBlocks,
-            std::vector<PreviewEmbeddedCheckbox> checkboxes)
+            std::vector<PreviewEmbeddedCheckbox> checkboxes,
+            std::vector<int> ruleLines)
         {
             auto _rg = GuardRender();
             embeddedImages_ = std::move(images);
@@ -3010,6 +3011,7 @@ namespace easypad
             embeddedBullets_ = std::move(bullets);
             embeddedCode_ = std::move(codeBlocks);
             embeddedCheckboxes_ = std::move(checkboxes);
+            ruleLines_ = std::move(ruleLines);
             hoveredCodeBlock_ = -1;
             hoveredCodeFoldBlock_ = -1;
             hoveredCodeFooterBlock_ = -1;
@@ -3454,6 +3456,72 @@ namespace easypad
                 return index;
             }
             return -1;
+        }
+
+        /** @brief 绘制分割线：细灰横线 + 居中珊瑚红菱形，线条在菱形两侧留白。 */
+        void DrawHorizontalRules(ID2D1RenderTarget* renderTarget, const ZufyUI::Rect& area)
+        {
+            if (ruleLines_.empty() || renderTarget == nullptr)
+            {
+                return;
+            }
+            const ZufyUI::Color lineColor = ZufyUI::Color::FromArgb(255, 0xCF, 0xD3, 0xCE);
+            const ZufyUI::Color diamondColor = ZufyUI::Color::FromArgb(255, 0xCB, 0x5D, 0x4B);
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> lineBrush;
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> diamondBrush;
+            if (FAILED(renderTarget->CreateSolidColorBrush(lineColor.ToD2D(), lineBrush.GetAddressOf()))
+                || FAILED(renderTarget->CreateSolidColorBrush(diamondColor.ToD2D(), diamondBrush.GetAddressOf()))
+                || !lineBrush || !diamondBrush)
+            {
+                return;
+            }
+            const float contentLeft = area.x + 4.0f;
+            const float contentRight = area.x + area.width - 12.0f;
+            if (contentRight <= contentLeft + 48.0f)
+            {
+                return;
+            }
+            Microsoft::WRL::ComPtr<ID2D1Factory> factory;
+            renderTarget->GetFactory(factory.GetAddressOf());
+            const float centerX = (contentLeft + contentRight) * 0.5f;
+            const float contentTop = area.y + 2.0f - GetScrollOffsetY();
+            constexpr float kLineGap = 16.0f;
+            constexpr float kDiamondRadius = 4.0f;
+            constexpr float kLineThickness = 1.0f;
+            for (int ruleLine : ruleLines_)
+            {
+                if (ruleLine < 0)
+                {
+                    continue;
+                }
+                const float top = contentTop + GetLineTopOffsetY(ruleLine);
+                const float bottom = contentTop + GetLineTopOffsetY(ruleLine + 1);
+                if (bottom < area.y || top > area.y + area.height)
+                {
+                    continue;
+                }
+                const float centerY = top + (bottom - top) * 0.5f;
+                renderTarget->DrawLine(D2D1::Point2F(contentLeft, centerY),
+                    D2D1::Point2F(centerX - kLineGap, centerY), lineBrush.Get(), kLineThickness);
+                renderTarget->DrawLine(D2D1::Point2F(centerX + kLineGap, centerY),
+                    D2D1::Point2F(contentRight, centerY), lineBrush.Get(), kLineThickness);
+                Microsoft::WRL::ComPtr<ID2D1PathGeometry> diamond;
+                Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+                if (factory && SUCCEEDED(factory->CreatePathGeometry(diamond.GetAddressOf()))
+                    && diamond && SUCCEEDED(diamond->Open(sink.GetAddressOf())) && sink)
+                {
+                    sink->BeginFigure(D2D1::Point2F(centerX, centerY - kDiamondRadius),
+                        D2D1_FIGURE_BEGIN_FILLED);
+                    sink->AddLine(D2D1::Point2F(centerX + kDiamondRadius, centerY));
+                    sink->AddLine(D2D1::Point2F(centerX, centerY + kDiamondRadius));
+                    sink->AddLine(D2D1::Point2F(centerX - kDiamondRadius, centerY));
+                    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                    if (SUCCEEDED(sink->Close()))
+                    {
+                        renderTarget->FillGeometry(diamond.Get(), diamondBrush.Get());
+                    }
+                }
+            }
         }
 
         /** @brief 在每个代码块右上角绘制复制按钮（悬停高亮，复制后短暂显示「已复制」）。 */
@@ -4046,6 +4114,7 @@ namespace easypad
                     renderTarget->DrawRoundedRectangle(box, brush.Get(), 1.5f);
                 }
             }
+            DrawHorizontalRules(renderTarget, area);
             DrawCodeCopyButtons(renderTarget, area);
             DrawInlineCard(renderTarget, area);
             renderTarget->PopAxisAlignedClip();
@@ -4170,6 +4239,7 @@ namespace easypad
         std::vector<PreviewEmbeddedBullet> embeddedBullets_;
         std::vector<PreviewEmbeddedCheckbox> embeddedCheckboxes_;
         std::vector<PreviewEmbeddedCode> embeddedCode_;
+        std::vector<int> ruleLines_;
         std::vector<PreviewRevealBlock> revealBlocks_;
         std::unordered_map<int, float> revealElapsed_;
         int hoveredCodeBlock_ = -1;
@@ -10334,6 +10404,7 @@ namespace easypad
         std::unordered_map<int, int> codeLineOrdinalByBlock;
         std::unordered_map<int, int> codeFooterLineByBlock;
         std::vector<int> codeFooterOutputLines;
+        std::vector<int> horizontalRuleLines;
         previewTaskMarkers_.clear();
         previewLinks_.clear();
         previewMathRanges_.clear();
@@ -10987,6 +11058,16 @@ namespace easypad
                 headerSpacer.color = ZufyUI::Color(0.0f, 0.0f, 0.0f, 0.0f);
                 runs.push_back(std::move(headerSpacer));
             }
+            if (line.style == PreviewLineStyle::HORIZONTAL_RULE)
+            {
+                // 分割线改由控件按设计稿矢量绘制（横线 + 居中菱形），文本仅留透明占位。
+                runs.clear();
+                ZufyUI::TextRun ruleSpacer;
+                ruleSpacer.text = L" ";
+                ruleSpacer.font = bodyFont;
+                ruleSpacer.color = ZufyUI::Color(0.0f, 0.0f, 0.0f, 0.0f);
+                runs.push_back(std::move(ruleSpacer));
+            }
 
             if (!runs.empty()
                 && (line.style == PreviewLineStyle::HEADING_2
@@ -11015,59 +11096,14 @@ namespace easypad
             {
                 previewDetailsMarkers_[firstLineIndex] = line.detailsOffset;
             }
-            // 连续待办之间的空行压缩，保留空行避免索引错位。
-            std::size_t next = lineIndex + 1;
-            while (next < model.lines.size()
-                && model.lines[next].style == PreviewLineStyle::BLANK)
-            {
-                ++next;
-            }
-            const bool followedByTask = next < model.lines.size()
-                && model.lines[next].taskMarkerOffset != std::string::npos;
-            std::size_t previous = lineIndex;
-            while (previous > 0
-                && model.lines[previous - 1].style == PreviewLineStyle::BLANK)
-            {
-                --previous;
-            }
-            const bool precededByTask = previous > 0
-                && model.lines[previous - 1].taskMarkerOffset != std::string::npos;
-            const bool betweenTasks = line.style == PreviewLineStyle::BLANK
-                && precededByTask && followedByTask;
-            // 独立成段的整行加粗文本（如 **切换标签**）视为小节标签：
-            // 其后的空行压缩为接近零高，使标签与下方内容的行距与常规行距一致。
-            const auto isBoldOnlyParagraph = [](const PreviewLine& candidate)
-            {
-                if (candidate.style != PreviewLineStyle::PARAGRAPH)
-                {
-                    return false;
-                }
-                bool hasContent = false;
-                for (const PreviewRun& run : candidate.runs)
-                {
-                    if (run.style.marker
-                        || run.text.find_first_not_of(L" \t\u3000") == std::wstring::npos)
-                    {
-                        continue;
-                    }
-                    if (!run.style.strong)
-                    {
-                        return false;
-                    }
-                    hasContent = true;
-                }
-                return hasContent;
-            };
-            const bool afterBoldParagraph = line.style == PreviewLineStyle::BLANK
-                && previous > 0 && isBoldOnlyParagraph(model.lines[previous - 1]);
-            // 勾选与未勾选任务统一行高，避免勾选后行距和字号看起来变大；
-            // 连续任务间与加粗小节标签后的空行均压缩，保持紧凑统一的行距。
-            const float taskGapScale = (betweenTasks || afterBoldParagraph) ? 0.01f : 1.0f;
-            if (taskGapScale != 1.0f)
+            // 所有空行（正文 / 列表 / 代码块 / 表格等块之间的间隔）统一压缩为接近零高，
+            // 保留空行占位避免索引错位，使整篇文档行距风格一致，不再出现双倍行距。
+            const float blankGapScale = line.style == PreviewLineStyle::BLANK ? 0.01f : 1.0f;
+            if (blankGapScale != 1.0f)
             {
                 for (ZufyUI::TextRun& piece : runs)
                 {
-                    piece.lineHeightScale = taskGapScale;
+                    piece.lineHeightScale = blankGapScale;
                 }
             }
             if (taskRunStart >= 0 && line.taskMarkerOffset != std::string::npos)
@@ -11126,6 +11162,10 @@ namespace easypad
                         }
                     }
                     lines.push_back(std::move(wrappedLine));
+                    if (line.style == PreviewLineStyle::HORIZONTAL_RULE)
+                    {
+                        horizontalRuleLines.push_back(static_cast<int>(lines.size()) - 1);
+                    }
                 }
             }
 
@@ -11408,6 +11448,15 @@ namespace easypad
         }
 
         std::vector<float> lineMinHeights(lines.size(), 0.0f);
+        for (int ruleLine : horizontalRuleLines)
+        {
+            if (ruleLine >= 0 && ruleLine < static_cast<int>(lineMinHeights.size()))
+            {
+                // 分割线行盒留出上下留白（参考设计稿：约半行高的上间距与下间距）。
+                lineMinHeights[static_cast<std::size_t>(ruleLine)] = std::max(
+                    lineMinHeights[static_cast<std::size_t>(ruleLine)], 56.0f);
+            }
+        }
         for (int footerLine : codeFooterOutputLines)
         {
             if (footerLine >= 0 && footerLine < static_cast<int>(lineMinHeights.size()))
@@ -11708,7 +11757,7 @@ namespace easypad
             preview->SetEmbeddedBlocks(std::move(embeddedImages), std::move(embeddedDiagrams),
                 std::move(embeddedSequences), std::move(embeddedMath),
                 std::move(embeddedBullets), std::move(embeddedCodes),
-                std::move(embeddedCheckboxes));
+                std::move(embeddedCheckboxes), std::move(horizontalRuleLines));
             if (hasActiveInlineCard && inlineCardLine >= 0)
             {
                 inlineEdit_.cardLine = inlineCardLine;
