@@ -11096,9 +11096,45 @@ namespace easypad
             {
                 previewDetailsMarkers_[firstLineIndex] = line.detailsOffset;
             }
-            // 所有空行（正文 / 列表 / 代码块 / 表格等块之间的间隔）统一压缩为接近零高，
-            // 保留空行占位避免索引错位，使整篇文档行距风格一致，不再出现双倍行距。
-            const float blankGapScale = line.style == PreviewLineStyle::BLANK ? 0.01f : 1.0f;
+            // 空行压缩规则：正文段落 / 列表 / 标题之间的空行保持紧凑（接近零高）；
+            // 表格、引用块、代码块属于结构化块，其前后必须保留完整的一行空行间隔，
+            // 禁止与相邻正文直接紧贴。
+            bool preserveBlank = false;
+            if (line.style == PreviewLineStyle::BLANK)
+            {
+                const auto isSeparatedBlock = [](PreviewLineStyle style)
+                {
+                    return style == PreviewLineStyle::TABLE
+                        || style == PreviewLineStyle::TABLE_HEADER
+                        || style == PreviewLineStyle::QUOTE
+                        || style == PreviewLineStyle::CODE;
+                };
+                std::size_t previous = lineIndex;
+                while (previous > 0
+                    && model.lines[previous - 1].style == PreviewLineStyle::BLANK)
+                {
+                    --previous;
+                }
+                std::size_t next = lineIndex + 1;
+                while (next < model.lines.size()
+                    && model.lines[next].style == PreviewLineStyle::BLANK)
+                {
+                    ++next;
+                }
+                const bool adjacentRule = (previous > 0
+                        && model.lines[previous - 1].style == PreviewLineStyle::HORIZONTAL_RULE)
+                    || (next < model.lines.size()
+                        && model.lines[next].style == PreviewLineStyle::HORIZONTAL_RULE);
+                if (!adjacentRule)
+                {
+                    preserveBlank = (previous > 0
+                            && isSeparatedBlock(model.lines[previous - 1].style))
+                        || (next < model.lines.size()
+                            && isSeparatedBlock(model.lines[next].style));
+                }
+            }
+            const float blankGapScale = line.style == PreviewLineStyle::BLANK
+                ? (preserveBlank ? 1.0f : 0.01f) : 1.0f;
             if (blankGapScale != 1.0f)
             {
                 for (ZufyUI::TextRun& piece : runs)

@@ -1753,6 +1753,8 @@ namespace easypad
                     flushLine();
                     if (quoteDepth_ == 0)
                     {
+                        // 顶层引用块与前方相邻内容之间始终保留空行间隔，避免紧贴正文或标题。
+                        addBlankLine();
                         currentQuoteId_ = nextQuoteId_++;
                     }
                     ++quoteDepth_;
