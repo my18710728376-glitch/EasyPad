@@ -32,6 +32,8 @@ namespace easypad
     {
         int activeIndex = -1;
         std::vector<SessionDocumentState> documents;
+        /** @brief 最近打开过的磁盘文件路径（最新在前）；旧会话文件缺少该字段时为空。 */
+        std::vector<std::wstring> recentFiles;
     };
 
     /** @brief 单线程串行保存独立会话快照，仅保留最新待写快照；析构时排空。 */

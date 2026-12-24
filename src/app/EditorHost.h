@@ -40,6 +40,8 @@ namespace easypad
             std::function<void()> onScroll;
             /** @brief 滚轮消息（delta 为带符号的滚轮增量，point 为屏幕坐标）；返回 true 表示已处理。 */
             std::function<bool(int delta, POINT screenPoint)> onWheel;
+            /** @brief 编辑区鼠标按下（用于退出预览内联编辑等外围状态）。 */
+            std::function<void()> onEditorMouseDown;
         };
 
         EditorHost(ZufyUI::Window& window, Callbacks callbacks);

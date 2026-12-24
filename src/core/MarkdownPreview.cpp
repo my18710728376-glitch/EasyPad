@@ -1385,6 +1385,141 @@ namespace easypad
             ApplyHighlightMarks(runs);
         }
 
+        /**
+         * @brief 解析 <details>/<summary>/</details>：剥离标签，summary 行转为折叠块标题行。
+         * @details md4c 启用 NOHTML 后这些标签会作为普通文本输出，导致预览里出现裸标签；
+         *          这里把纯标签行转为空行丢弃，summary 行标记为 DETAILS_SUMMARY 并加折叠前缀。
+         */
+        void ApplyDetailsTags(PreviewLine& line)
+        {
+            bool hasCandidate = false;
+            for (const PreviewRun& run : line.runs)
+            {
+                if (IsInlineTextRun(run) && run.text.find(L'<') != std::wstring::npos)
+                {
+                    hasCandidate = true;
+                    break;
+                }
+            }
+            if (!hasCandidate)
+            {
+                return;
+            }
+            bool hasDetailsTag = false;
+            bool hasSummaryTag = false;
+            std::vector<PreviewRun> output;
+            output.reserve(line.runs.size());
+            for (PreviewRun& run : line.runs)
+            {
+                if (!IsInlineTextRun(run))
+                {
+                    output.push_back(std::move(run));
+                    continue;
+                }
+                const std::wstring& text = run.text;
+                std::wstring remaining;
+                remaining.reserve(text.size());
+                std::size_t i = 0;
+                while (i < text.size())
+                {
+                    if (text[i] != L'<')
+                    {
+                        remaining += text[i++];
+                        continue;
+                    }
+                    std::size_t j = i + 1;
+                    const bool closing = j < text.size() && text[j] == L'/';
+                    if (closing)
+                    {
+                        ++j;
+                    }
+                    std::wstring name;
+                    while (j < text.size() && ((text[j] >= L'a' && text[j] <= L'z')
+                        || (text[j] >= L'A' && text[j] <= L'Z')))
+                    {
+                        name += text[j++];
+                    }
+                    const std::wstring lower = AsciiLowerWide(name);
+                    if (lower != L"details" && lower != L"summary")
+                    {
+                        remaining += text[i++];
+                        continue;
+                    }
+                    std::size_t close = j;
+                    if (!closing && close < text.size() && text[close] != L'>'
+                        && !IsInlineSpace(text[close]))
+                    {
+                        remaining += text[i++];
+                        continue;
+                    }
+                    while (close < text.size() && text[close] != L'>')
+                    {
+                        ++close;
+                    }
+                    if (close >= text.size())
+                    {
+                        remaining += text[i++];
+                        continue;
+                    }
+                    hasDetailsTag = hasDetailsTag || lower == L"details";
+                    hasSummaryTag = hasSummaryTag || lower == L"summary";
+                    i = close + 1;
+                    // 标签位于行首或空白之后时吞掉紧随的一个空白，避免残留行首空格。
+                    if (i < text.size() && IsInlineSpace(text[i])
+                        && ((output.empty() && remaining.empty())
+                            || (!remaining.empty() && IsInlineSpace(remaining.back()))))
+                    {
+                        ++i;
+                    }
+                }
+                if (!remaining.empty())
+                {
+                    run.text = std::move(remaining);
+                    output.push_back(std::move(run));
+                }
+            }
+            if (!hasDetailsTag && !hasSummaryTag)
+            {
+                // 没有命中 details/summary 标签：原样写回（上面已把 run 移入 output）。
+                line.runs = std::move(output);
+                return;
+            }
+            if (hasSummaryTag)
+            {
+                while (!output.empty() && IsInlineTextRun(output.front()))
+                {
+                    const std::size_t begin = output.front().text.find_first_not_of(L" \t");
+                    if (begin == std::wstring::npos)
+                    {
+                        output.erase(output.begin());
+                        continue;
+                    }
+                    output.front().text.erase(0, begin);
+                    break;
+                }
+                if (output.empty())
+                {
+                    line.runs.clear();
+                    line.style = PreviewLineStyle::BLANK;
+                    return;
+                }
+                PreviewRun marker;
+                marker.text = L"\u25B8 ";
+                marker.style.marker = true;
+                output.insert(output.begin(), std::move(marker));
+                line.style = PreviewLineStyle::DETAILS_SUMMARY;
+                line.runs = std::move(output);
+                return;
+            }
+            if (output.empty())
+            {
+                line.runs.clear();
+                line.style = PreviewLineStyle::BLANK;
+                return;
+            }
+            line.runs = std::move(output);
+        }
+
         class PreviewBuilder
         {
         public:
@@ -2261,6 +2396,7 @@ namespace easypad
                 if (current_.style != PreviewLineStyle::CODE)
                 {
                     ApplyInlineExtensions(current_.runs);
+                    ApplyDetailsTags(current_);
                 }
                 trimCurrentLine();
                 if (!current_.runs.empty() || current_.style == PreviewLineStyle::CODE)

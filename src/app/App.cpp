@@ -32,6 +32,7 @@
 #include "core/MathFormula.h"
 #include "core/MermaidFlowchart.h"
 #include "core/MermaidSequence.h"
+#include "core/MermaidValidation.h"
 #include "core/ScrollSync.h"
 #include "core/SessionStore.h"
 #include "core/SyntaxHighlight.h"
@@ -54,6 +55,10 @@
 
 namespace easypad
 {
+    /** @brief 左侧历史文件侧边栏展开宽度（收起时完全隐藏）与历史记录上限。 */
+    constexpr float kRecentSidebarExpandedWidth = 200.0f;
+    constexpr std::size_t kRecentFilesMax = 30;
+
     /**
      * @brief 大纲展开/折叠按钮：自绘圆角底、箭头/文字，悬浮采用 VS Code 风格中性浅底。
      * @details 悬浮意图延迟 40ms（低于 100ms 上限）后以 120ms 缓出进入悬浮态；
@@ -480,7 +485,7 @@ namespace easypad
     class SidebarToggleIcon final : public ZufyUI::UIElement
     {
     public:
-        SidebarToggleIcon()
+        explicit SidebarToggleIcon(bool left = false) : left_(left)
         {
             SetWidth(16.0f);
             SetHeight(16.0f);
@@ -545,12 +550,12 @@ namespace easypad
             rt->DrawRoundedRectangle(
                 D2D1::RoundedRect(D2D1::RectF(left, top, right, bottom), 2.2f, 2.2f),
                 brush.Get(), 1.2f);
-            // 右侧面板分隔线与列表短横线。
-            const float splitX = right - 4.6f;
+            // 面板分隔线与列表短横线：右侧栏在右边，左侧栏镜像到左边。
+            const float splitX = left_ ? left + 4.6f : right - 4.6f;
             rt->DrawLine(D2D1::Point2F(splitX, top + 0.9f),
                 D2D1::Point2F(splitX, bottom - 0.9f), brush.Get(), 1.2f);
-            const float lineLeft = splitX + 1.4f;
-            const float lineRight = right - 1.4f;
+            const float lineLeft = left_ ? left + 1.4f : splitX + 1.4f;
+            const float lineRight = left_ ? splitX - 1.4f : right - 1.4f;
             rt->DrawLine(D2D1::Point2F(lineLeft, top + 4.4f),
                 D2D1::Point2F(lineRight, top + 4.4f), brush.Get(), 1.0f);
             rt->DrawLine(D2D1::Point2F(lineLeft, top + 7.2f),
@@ -559,6 +564,7 @@ namespace easypad
 
     private:
         bool active_ = false;
+        bool left_ = false;
     };
 
     /**
@@ -1040,6 +1046,8 @@ namespace easypad
         constexpr UINT kOpenFilesMessage = WM_APP + 103;
         /** @brief 远程图片后台下载完成：重建预览显示图片。 */
         constexpr UINT kRemoteImageMessage = WM_APP + 104;
+        /** @brief 点击预览对象后延迟聚焦内联源码编辑框，避免被 ZufyUI 鼠标按下的默认聚焦覆盖。 */
+        constexpr UINT kFocusInlineEditorMessage = WM_APP + 105;
 
         /** @brief 下载远程图片的文件大小上限（字节），防止异常响应占满内存。 */
         constexpr std::size_t kRemoteImageMaxBytes = 32u * 1024u * 1024u;
@@ -1499,13 +1507,6 @@ namespace easypad
             SetWindowPos(hwnd, nullptr, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
         }
 
-        /** @brief 去掉回车符，便于比较不同换行风格下的文本内容。 */
-        std::string StripCarriageReturns(std::string value)
-        {
-            value.erase(std::remove(value.begin(), value.end(), '\r'), value.end());
-            return value;
-        }
-
         /** @brief 换行匹配：把查询中的字面量 \n 转为实际换行符。 */
         std::string ExpandSearchQuery(const std::string& query, bool newlineMode)
         {
@@ -1907,7 +1908,8 @@ namespace easypad
             }
             const wchar_t first = text[index];
             if (first == L'\u258E' || first == L'\u2022' || first == L'\u25E6'
-                || first == L'\u25AA' || first == L'\u2610' || first == L'\u2611')
+                || first == L'\u25AA' || first == L'\u2610' || first == L'\u2611'
+                || first == L'\u25B8')
             {
                 return true;
             }
@@ -2343,8 +2345,193 @@ namespace easypad
         bool dragging_ = false;
     };
 
+    /** @brief 预览内联源码编辑框：Esc 退出编辑，内容无滚动时把滚轮交给预览滚动。 */
+    class InlineSourceTextEdit final : public ZufyUI::TextEdit
+    {
+    public:
+        std::function<void()> onEscape;
+
+        void OnKeyDown(WPARAM key, LPARAM lParam) override
+        {
+            if (key == VK_ESCAPE && onEscape)
+            {
+                onEscape();
+                return;
+            }
+            ZufyUI::TextEdit::OnKeyDown(key, lParam);
+        }
+
+        bool OnMouseWheel(float deltaX, float deltaY) override
+        {
+            if (GetMaxScrollOffsetY() <= 0.0f && !(GetKeyState(VK_SHIFT) & 0x8000))
+            {
+                return false;   // 让父级预览继续滚动
+            }
+            return ZufyUI::TextEdit::OnMouseWheel(deltaX, deltaY);
+        }
+    };
+
     namespace
     {
+        /** @brief 预览内联编辑卡片：源码编辑框在上方，实时渲染结果在下方。 */
+        struct PreviewInlineCard
+        {
+            int line = -1;              /**< 卡片占用的预览输出行。 */
+            bool math = false;          /**< true = 数学公式，false = Mermaid 图表。 */
+            bool valid = false;         /**< 源码是否通过语法校验。 */
+            bool hasRenderable = false; /**< 是否具备可绘制的排版 / 图表数据。 */
+            bool isFlowchart = false;
+            std::wstring label;
+            std::wstring statusText;
+            float editorHeight = 0.0f;
+            float previewHeight = 0.0f;
+            float height = 0.0f;
+            MathTypeset formula;
+            MermaidFlowchart chart;
+            MermaidLayout flowLayout;
+            MermaidSequence sequence;
+            MermaidSequenceLayout sequenceLayout;
+        };
+
+        constexpr float kInlineCardPadX = 14.0f;
+        constexpr float kInlineCardPadTop = 12.0f;
+        constexpr float kInlineCardPadBottom = 14.0f;
+        constexpr float kInlineHeaderHeight = 24.0f;
+        constexpr float kInlineDividerGap = 8.0f;
+        constexpr float kInlinePreviewGap = 10.0f;
+        constexpr float kInlineCardLinePad = 4.0f;
+        constexpr float kInlineEditorLineHeight = 24.0f;
+        constexpr float kInlineCopyButtonWidth = 46.0f;
+        constexpr float kInlineCopyButtonHeight = 20.0f;
+
+        struct InlineCardGeometry
+        {
+            float editorY = 0.0f;
+            float dividerY = 0.0f;
+            float previewY = 0.0f;
+            float height = 0.0f;
+        };
+
+        InlineCardGeometry ComputeInlineCardGeometry(float editorHeight, float previewHeight)
+        {
+            InlineCardGeometry geometry;
+            geometry.editorY = kInlineCardPadTop + kInlineHeaderHeight;
+            geometry.dividerY = geometry.editorY + editorHeight + kInlineDividerGap;
+            geometry.previewY = geometry.dividerY + 1.0f + kInlinePreviewGap;
+            geometry.height = geometry.previewY + previewHeight + kInlineCardPadBottom;
+            return geometry;
+        }
+
+        /** @brief 由内联源码草稿计算校验结果、实时预览内容与卡片尺寸。 */
+        PreviewInlineCard BuildInlineCardForSource(const std::wstring& source, MarkdownObjectKind kind,
+            float innerWidth, int line)
+        {
+            PreviewInlineCard card;
+            card.line = line;
+            card.math = kind != MarkdownObjectKind::MERMAID;
+            card.label = card.math ? L"数学公式" : L"mermaid";
+            const std::string sourceUtf8 = text::wideToUtf8(source);
+            const std::string trimmed = trimMarkdownObjectSource(sourceUtf8);
+
+            int lineCount = 1;
+            for (const wchar_t ch : source)
+            {
+                if (ch == L'\n')
+                {
+                    ++lineCount;
+                }
+            }
+            card.editorHeight = std::clamp(12.0f + static_cast<float>(lineCount)
+                * kInlineEditorLineHeight, 48.0f, 220.0f);
+
+            if (card.math)
+            {
+                const LatexMathValidation validation = validateLatexMath(sourceUtf8);
+                card.valid = validation.valid;
+                card.statusText = validation.message;
+                if (card.valid && !trimmed.empty())
+                {
+                    const float fontSize = kind == MarkdownObjectKind::MATH_DISPLAY ? 19.0f : 18.0f;
+                    MathTypeset formula = typesetLatexMath(text::utf8ToWide(trimmed), fontSize);
+                    if (formula.valid() && formula.width > 0.0f)
+                    {
+                        card.formula = std::move(formula);
+                        card.hasRenderable = true;
+                        card.previewHeight = std::max(28.0f, card.formula.ascent
+                            + card.formula.descent + 6.0f);
+                    }
+                    else
+                    {
+                        card.valid = false;
+                        card.statusText = L"公式暂时无法排版，请检查 LaTeX 写法。";
+                        card.previewHeight = 40.0f;
+                    }
+                }
+                else
+                {
+                    card.previewHeight = card.valid ? 40.0f : 44.0f;
+                }
+            }
+            else
+            {
+                const MermaidValidationResult validation = validateMermaidSource(sourceUtf8);
+                card.valid = validation.valid;
+                card.statusText = validation.message;
+                if (validation.valid)
+                {
+                    const float maxWidth = std::max(80.0f, innerWidth);
+                    bool rendered = false;
+                    if (validation.flowchart)
+                    {
+                        MermaidFlowchart chart;
+                        if (parseMermaidFlowchart(sourceUtf8, chart))
+                        {
+                            MermaidLayout layout = layoutMermaidFlowchart(chart, maxWidth);
+                            if (layout.width > 0.0f && !layout.nodes.empty())
+                            {
+                                card.chart = std::move(chart);
+                                card.flowLayout = std::move(layout);
+                                card.isFlowchart = true;
+                                card.hasRenderable = true;
+                                card.previewHeight = std::max(40.0f, card.flowLayout.height + 4.0f);
+                                rendered = true;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        MermaidSequence sequence;
+                        if (parseMermaidSequence(sourceUtf8, sequence))
+                        {
+                            MermaidSequenceLayout layout = layoutMermaidSequence(sequence, maxWidth);
+                            if (layout.width > 0.0f && !layout.centerX.empty())
+                            {
+                                card.sequence = std::move(sequence);
+                                card.sequenceLayout = std::move(layout);
+                                card.isFlowchart = false;
+                                card.hasRenderable = true;
+                                card.previewHeight = std::max(40.0f,
+                                    card.sequenceLayout.height + 4.0f);
+                                rendered = true;
+                            }
+                        }
+                    }
+                    if (!rendered)
+                    {
+                        card.valid = false;
+                        card.statusText = L"图表解析失败，请检查节点与连线语法。";
+                        card.previewHeight = 44.0f;
+                    }
+                }
+                else
+                {
+                    card.previewHeight = 44.0f;
+                }
+            }
+            card.height = ComputeInlineCardGeometry(card.editorHeight, card.previewHeight).height;
+            return card;
+        }
+
         /** @brief 预览中的嵌入图片（按占位行定位绘制）。 */
         struct PreviewEmbeddedImage
         {
@@ -2457,11 +2644,11 @@ namespace easypad
             {
                 return result;
             }
-            HINTERNET session = WinHttpOpen(L"EasyPad/2.3.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            HINTERNET session = WinHttpOpen(L"EasyPad/2.4.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                 WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
             if (session == nullptr)
             {
-                session = WinHttpOpen(L"EasyPad/2.3.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                session = WinHttpOpen(L"EasyPad/2.4.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
             }
             if (session == nullptr)
@@ -2647,6 +2834,139 @@ namespace easypad
         /** @param right 滚动条右边缘在窗口客户区中的 x 坐标。 */
         void SetScrollBarRight(float right) { scrollBarRight_ = right; }
 
+        /** @brief 内联卡片被按下（保持编辑态并把焦点还给源码编辑框）。 */
+        std::function<void()> onInlineCardPressed;
+
+        /** @brief 挂载内联源码编辑框子控件。 */
+        void SetInlineEditor(std::shared_ptr<ZufyUI::TextEdit> editor)
+        {
+            auto _rg = GuardRender();
+            inlineEditor_ = std::move(editor);
+            if (inlineEditor_)
+            {
+                inlineEditor_->SetParent(this);
+                inlineEditor_->SetVisible(false);
+                if (GetWindow() != nullptr)
+                {
+                    inlineEditor_->AttachWindowRecursive(GetWindow());
+                }
+            }
+            MarkChildrenDirty();
+            RefreshChildren();
+        }
+
+        /** @brief 设置当前活动的内联编辑卡片；不重置已经就位的源码编辑框内容。 */
+        void SetInlineCard(PreviewInlineCard card, std::wstring source)
+        {
+            auto _rg = GuardRender();
+            inlineCard_ = std::move(card);
+            inlineCardPresent_ = inlineCard_.line >= 0;
+            inlineSourceText_ = std::move(source);
+            hoveredInlineCopy_ = false;
+            inlineCopyFeedbackTimer_ = 0.0f;
+            if (inlineEditor_)
+            {
+                inlineEditor_->SetVisible(inlineCard_.line >= 0);
+            }
+            ArrangeInlineEditor();
+            RequestRepaint();
+        }
+
+        /** @brief 清除内联卡片并隐藏源码编辑框。 */
+        void ClearInlineCard()
+        {
+            auto _rg = GuardRender();
+            inlineCard_ = PreviewInlineCard{};
+            inlineCardPresent_ = false;
+            inlineSourceText_.clear();
+            hoveredInlineCopy_ = false;
+            inlineCopyFeedbackTimer_ = 0.0f;
+            lastInlineEditorRect_ = {};
+            if (inlineEditor_)
+            {
+                inlineEditor_->SetVisible(false);
+            }
+            RequestRepaint();
+        }
+
+        /** @brief 源码草稿变化：更新实时预览内容与卡片高度，保持编辑框内容与焦点。 */
+        void UpdateInlineCard(const PreviewInlineCard& card, const std::wstring& source)
+        {
+            auto _rg = GuardRender();
+            inlineCard_ = card;
+            inlineCardPresent_ = card.line >= 0;
+            inlineSourceText_ = source;
+            if (card.line >= 0 && card.line < static_cast<int>(richMinHeights_.size()))
+            {
+                const float target = card.height + kInlineCardLinePad * 2.0f;
+                if (std::fabs(richMinHeights_[static_cast<std::size_t>(card.line)] - target) > 0.05f)
+                {
+                    richMinHeights_[static_cast<std::size_t>(card.line)] = target;
+                    ZufyUI::TextEdit::SetRichLineMinHeights(richMinHeights_);
+                }
+            }
+            ArrangeInlineEditor();
+            RequestRepaint();
+        }
+
+        /** @brief 保存并下发预览富文本最小行高，同时保留副本供卡片高度动态更新。 */
+        void SetLineMinHeights(std::vector<float> heights)
+        {
+            richMinHeights_ = heights;
+            ZufyUI::TextEdit::SetRichLineMinHeights(std::move(heights));
+        }
+
+        /** @brief 滚动预览使当前内联卡片完整可见，避免展开的实时预览落在窗口下方。 */
+        void EnsureInlineCardVisible()
+        {
+            if (!inlineCardPresent_ || inlineCard_.line < 0 || inlineCard_.height <= 0.0f)
+            {
+                return;
+            }
+            const ZufyUI::Rect area = GetArrangedRect();
+            if (area.height <= 1.0f)
+            {
+                return;
+            }
+            const ZufyUI::Rect card = InlineCardClientRect();
+            constexpr float margin = 12.0f;
+            float delta = 0.0f;
+            if (card.height >= area.height - margin * 2.0f)
+            {
+                // 卡片本身高于视口：优先让源码编辑区停在视口顶部。
+                delta = card.y - (area.y + margin);
+            }
+            else if (card.y < area.y + margin)
+            {
+                delta = card.y - (area.y + margin);
+            }
+            else if (card.y + card.height > area.y + area.height - margin)
+            {
+                delta = card.y + card.height - (area.y + area.height - margin);
+            }
+            if (std::fabs(delta) > 0.5f)
+            {
+                SnapScrollOffsetY(std::max(0.0f, GetScrollOffsetY() + delta));
+            }
+        }
+
+        /** @brief 点击是否落在当前内联卡片（含源码编辑区与渲染预览区）范围内。 */
+        bool IsPointInInlineCard(float x, float y)
+        {
+            if (!inlineCardPresent_ || inlineCard_.line < 0)
+            {
+                return false;
+            }
+            const ZufyUI::Rect area = GetArrangedRect();
+            if (x < area.x || x > area.x + area.width || y < area.y || y > area.y + area.height)
+            {
+                return false;
+            }
+            const ZufyUI::Rect card = InlineCardClientRect();
+            return x >= card.x && x <= card.x + card.width
+                && y >= card.y && y <= card.y + card.height;
+        }
+
         /** @brief 设置需要叠加绘制的嵌入图片、流程图、时序图、公式、列表符号与代码块复制按钮。 */
         void SetEmbeddedBlocks(std::vector<PreviewEmbeddedImage> images,
             std::vector<PreviewEmbeddedDiagram> diagrams,
@@ -2697,10 +3017,39 @@ namespace easypad
             return GuardRender();
         }
 
+        std::optional<D2D1_RECT_F> GetClipRect() const override
+        {
+            const ZufyUI::Rect area = GetArrangedRect();
+            return D2D1::RectF(area.x, area.y, area.x + area.width, area.y + area.height);
+        }
+
+        void RefreshChildren() override
+        {
+            ZufyUI::TextEdit::RefreshChildren();
+            if (inlineEditor_)
+            {
+                auto& children = childrenView_;
+                if (std::find(children.begin(), children.end(), inlineEditor_.get()) == children.end())
+                {
+                    children.push_back(inlineEditor_.get());
+                }
+            }
+        }
+
+        void AttachWindowRecursive(ZufyUI::Window* window) override
+        {
+            ZufyUI::TextEdit::AttachWindowRecursive(window);
+            if (inlineEditor_)
+            {
+                inlineEditor_->AttachWindowRecursive(window);
+            }
+        }
+
         void ArrangeOverride(const ZufyUI::Rect& finalRect) override
         {
             ZufyUI::TextEdit::ArrangeOverride(finalRect);
             PlaceScrollBar();
+            ArrangeInlineEditor();
         }
 
         void Draw(ID2D1RenderTarget* renderTarget) override
@@ -2708,6 +3057,7 @@ namespace easypad
             ZufyUI::TextEdit::Draw(renderTarget);
             // 基类 Draw 会 SyncBars 把滚动条摆回正文右侧，这里再移到卡片最右侧
             PlaceScrollBar();
+            ArrangeInlineEditor();
             DrawEmbedded(renderTarget);
             DrawRevealVeil(renderTarget);
         }
@@ -2716,14 +3066,22 @@ namespace easypad
         {
             // 基类先检查正文矩形，滚动条移出正文后会被漏掉：先让子滚动条命中
             RefreshChildren();
+            const ZufyUI::Rect area = GetArrangedRect();
+            const bool insidePane = x >= area.x && x <= area.x + area.width
+                && y >= area.y && y <= area.y + area.height;
             for (ZufyUI::UIElement* child : GetChildren())
             {
-                if (child && child->IsVisible())
+                if (!child || !child->IsVisible())
                 {
-                    if (ZufyUI::UIElement* hit = child->HitTest(x, y))
-                    {
-                        return hit;
-                    }
+                    continue;
+                }
+                if (child == inlineEditor_.get() && !insidePane)
+                {
+                    continue;   // 编辑框随滚动可能越出预览区域，命中范围限制在预览内
+                }
+                if (ZufyUI::UIElement* hit = child->HitTest(x, y))
+                {
+                    return hit;
                 }
             }
             return ZufyUI::TextEdit::HitTest(x, y);
@@ -2731,6 +3089,30 @@ namespace easypad
 
         void OnMouseDown(float x, float y) override
         {
+            if (inlineCardPresent_ && inlineCard_.line >= 0 && inlineCard_.height > 0.0f)
+            {
+                const ZufyUI::Rect card = InlineCardClientRect();
+                const ZufyUI::Rect copyRect = InlineCopyButtonRect();
+                const bool insideCard = x >= card.x && x <= card.x + card.width
+                    && y >= card.y && y <= card.y + card.height;
+                if (insideCard)
+                {
+                    if (x >= copyRect.x && x <= copyRect.x + copyRect.width
+                        && y >= copyRect.y && y <= copyRect.y + copyRect.height)
+                    {
+                        if (CopyTextToClipboard(inlineSourceText_))
+                        {
+                            inlineCopyFeedbackTimer_ = 1.6f;
+                            RequestRepaint();
+                        }
+                    }
+                    if (onInlineCardPressed)
+                    {
+                        onInlineCardPressed();   // 保持编辑态并把焦点还给源码编辑框
+                    }
+                    return;
+                }
+            }
             const int index = CodeBlockButtonAt(x, y);
             if (index >= 0)
             {
@@ -2749,13 +3131,25 @@ namespace easypad
         void OnMouseMove(float x, float y) override
         {
             ZufyUI::TextEdit::OnMouseMove(x, y);
+            bool overInlineCopy = false;
+            if (inlineCardPresent_ && inlineCard_.line >= 0 && inlineCard_.height > 0.0f)
+            {
+                const ZufyUI::Rect copyRect = InlineCopyButtonRect();
+                overInlineCopy = x >= copyRect.x && x <= copyRect.x + copyRect.width
+                    && y >= copyRect.y && y <= copyRect.y + copyRect.height;
+            }
+            if (overInlineCopy != hoveredInlineCopy_)
+            {
+                hoveredInlineCopy_ = overInlineCopy;
+                RequestRepaint();
+            }
             const int hovered = CodeBlockButtonAt(x, y);
             if (hovered != hoveredCodeBlock_)
             {
                 hoveredCodeBlock_ = hovered;
                 RequestRepaint();
             }
-            if (hovered >= 0 && GetWindow() != nullptr)
+            if ((overInlineCopy || hovered >= 0) && GetWindow() != nullptr)
             {
                 SetCursor(LoadCursor(nullptr, IDC_HAND));
             }
@@ -2764,9 +3158,10 @@ namespace easypad
         void OnMouseLeave() override
         {
             ZufyUI::TextEdit::OnMouseLeave();
-            if (hoveredCodeBlock_ != -1)
+            if (hoveredCodeBlock_ != -1 || hoveredInlineCopy_)
             {
                 hoveredCodeBlock_ = -1;
+                hoveredInlineCopy_ = false;
                 RequestRepaint();
             }
         }
@@ -2774,6 +3169,10 @@ namespace easypad
         void UpdateAnimation(float deltaTime) override
         {
             ZufyUI::TextEdit::UpdateAnimation(deltaTime);
+            if (inlineEditor_)
+            {
+                inlineEditor_->UpdateAnimation(deltaTime);
+            }
             auto _rg = GuardRender();
             if (copyFeedbackTimer_ > 0.0f)
             {
@@ -2781,6 +3180,14 @@ namespace easypad
                 if (copyFeedbackTimer_ <= 0.0f)
                 {
                     copiedCodeBlock_ = -1;
+                    RequestRepaint();
+                }
+            }
+            if (inlineCopyFeedbackTimer_ > 0.0f)
+            {
+                inlineCopyFeedbackTimer_ = std::max(0.0f, inlineCopyFeedbackTimer_ - deltaTime);
+                if (inlineCopyFeedbackTimer_ <= 0.0f)
+                {
                     RequestRepaint();
                 }
             }
@@ -2802,7 +3209,9 @@ namespace easypad
 
         bool HasActiveAnimation() const override
         {
-            if (ZufyUI::TextEdit::HasActiveAnimation() || copyFeedbackTimer_ > 0.0f)
+            if (ZufyUI::TextEdit::HasActiveAnimation() || copyFeedbackTimer_ > 0.0f
+                || inlineCopyFeedbackTimer_ > 0.0f
+                || (inlineEditor_ && inlineEditor_->HasActiveAnimation()))
             {
                 return true;
             }
@@ -2953,12 +3362,233 @@ namespace easypad
             }
         }
 
+        /** @brief 当前内联编辑卡片在窗口客户区中的矩形。 */
+        ZufyUI::Rect InlineCardClientRect()
+        {
+            const ZufyUI::Rect area = GetArrangedRect();
+            const float contentLeft = area.x + 4.0f;
+            const float contentWidth = std::max(0.0f, area.width - 16.0f);
+            const float contentTop = area.y + 2.0f - GetScrollOffsetY();
+            const float top = contentTop + GetLineTopOffsetY(inlineCard_.line) + kInlineCardLinePad;
+            return ZufyUI::Rect(contentLeft, top, contentWidth, inlineCard_.height);
+        }
+
+        /** @brief 内联卡片右上角「复制」按钮矩形。 */
+        ZufyUI::Rect InlineCopyButtonRect()
+        {
+            const ZufyUI::Rect card = InlineCardClientRect();
+            return ZufyUI::Rect(
+                card.x + card.width - kInlineCardPadX - kInlineCopyButtonWidth,
+                card.y + kInlineCardPadTop + (kInlineHeaderHeight - kInlineCopyButtonHeight) * 0.5f,
+                kInlineCopyButtonWidth, kInlineCopyButtonHeight);
+        }
+
+        /** @brief 让内联源码编辑框跟随卡片位置与滚动偏移。 */
+        void ArrangeInlineEditor()
+        {
+            if (!inlineEditor_ || !inlineCardPresent_ || inlineCard_.line < 0
+                || inlineCard_.height <= 0.0f)
+            {
+                return;
+            }
+            const ZufyUI::Rect card = InlineCardClientRect();
+            const InlineCardGeometry geometry = ComputeInlineCardGeometry(
+                inlineCard_.editorHeight, inlineCard_.previewHeight);
+            const ZufyUI::Rect target(
+                card.x + kInlineCardPadX,
+                card.y + geometry.editorY,
+                std::max(20.0f, card.width - kInlineCardPadX * 2.0f),
+                inlineCard_.editorHeight);
+            if (std::fabs(target.x - lastInlineEditorRect_.x) < 0.25f
+                && std::fabs(target.y - lastInlineEditorRect_.y) < 0.25f
+                && std::fabs(target.width - lastInlineEditorRect_.width) < 0.25f
+                && std::fabs(target.height - lastInlineEditorRect_.height) < 0.25f)
+            {
+                return;
+            }
+            lastInlineEditorRect_ = target;
+            inlineEditor_->Arrange(target);
+        }
+
+        /** @brief 绘制内联编辑卡片：标题栏、复制按钮、分隔线与下方实时渲染预览。 */
+        void DrawInlineCard(ID2D1RenderTarget* renderTarget, const ZufyUI::Rect& area)
+        {
+            if (renderTarget == nullptr || !inlineCardPresent_ || inlineCard_.line < 0
+                || inlineCard_.height <= 0.0f)
+            {
+                return;
+            }
+            const ZufyUI::Rect card = InlineCardClientRect();
+            if (card.y + card.height < area.y || card.y > area.y + area.height)
+            {
+                return;   // 卡片在可见区外
+            }
+            const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
+            const ZufyUI::Color surface = theme.Get(ZufyUI::ThemeRole::Surface);
+            const ZufyUI::Color textColor = theme.Get(ZufyUI::ThemeRole::Text);
+            const ZufyUI::Color secondary = theme.Get(ZufyUI::ThemeRole::TextSecondary);
+            const ZufyUI::Color accent = theme.Get(ZufyUI::ThemeRole::Accent);
+            const ZufyUI::Color border = theme.Get(ZufyUI::ThemeRole::Border);
+            const ZufyUI::Color danger = theme.Get(ZufyUI::ThemeRole::Danger);
+            const ZufyUI::Color cardFill = ZufyUI::Color::Lerp(surface, textColor,
+                theme.isDark ? 0.10f : 0.055f);
+            const ZufyUI::Color cardBorder = ZufyUI::Color::Lerp(border, accent, 0.35f);
+            const ZufyUI::Color dividerColor = ZufyUI::Color::Lerp(border, textColor, 0.10f);
+            const InlineCardGeometry geometry = ComputeInlineCardGeometry(
+                inlineCard_.editorHeight, inlineCard_.previewHeight);
+
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> fillBrush;
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> borderBrush;
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> textBrush;
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> accentBrush;
+            if (FAILED(renderTarget->CreateSolidColorBrush(cardFill.ToD2D(),
+                    fillBrush.GetAddressOf())) || !fillBrush
+                || FAILED(renderTarget->CreateSolidColorBrush(cardBorder.ToD2D(),
+                    borderBrush.GetAddressOf())) || !borderBrush
+                || FAILED(renderTarget->CreateSolidColorBrush(textColor.ToD2D(),
+                    textBrush.GetAddressOf())) || !textBrush
+                || FAILED(renderTarget->CreateSolidColorBrush(accent.ToD2D(),
+                    accentBrush.GetAddressOf())) || !accentBrush)
+            {
+                return;
+            }
+            const D2D1_ROUNDED_RECT cardRect = D2D1::RoundedRect(
+                D2D1::RectF(card.x, card.y, card.x + card.width, card.y + card.height),
+                10.0f, 10.0f);
+            renderTarget->FillRoundedRectangle(cardRect, fillBrush.Get());
+            renderTarget->DrawRoundedRectangle(cardRect, borderBrush.Get(), 1.0f);
+
+            const ZufyUI::FontSpec labelFont = MakeFont(11.5f, true, false, fonts::Role::UI);
+            const float labelWidth = MeasurePreviewTextWidth(inlineCard_.label, labelFont);
+            DrawPreviewTextInRect(renderTarget, inlineCard_.label, labelFont, accent,
+                ZufyUI::Rect(card.x + kInlineCardPadX, card.y + kInlineCardPadTop,
+                    std::max(12.0f, labelWidth + 6.0f), kInlineHeaderHeight));
+
+            const ZufyUI::Rect copyRect = InlineCopyButtonRect();
+            const bool copied = inlineCopyFeedbackTimer_ > 0.0f;
+            const bool hovered = hoveredInlineCopy_;
+            const ZufyUI::Color copyFill = copied
+                ? ZufyUI::Color::Lerp(cardFill, accent, 0.22f)
+                : (hovered ? ZufyUI::Color::Lerp(cardFill, accent, 0.16f)
+                    : ZufyUI::Color::Lerp(cardFill, textColor, 0.07f));
+            const ZufyUI::Color copyOutline = ZufyUI::Color::Lerp(border, accent,
+                (hovered || copied) ? 0.55f : 0.25f);
+            const ZufyUI::Color copyLabel = (hovered || copied) ? accent : secondary;
+            fillBrush->SetColor(copyFill.ToD2D());
+            borderBrush->SetColor(copyOutline.ToD2D());
+            const D2D1_ROUNDED_RECT copyButton = D2D1::RoundedRect(
+                D2D1::RectF(copyRect.x, copyRect.y, copyRect.x + copyRect.width,
+                    copyRect.y + copyRect.height),
+                5.0f, 5.0f);
+            renderTarget->FillRoundedRectangle(copyButton, fillBrush.Get());
+            renderTarget->DrawRoundedRectangle(copyButton, borderBrush.Get(), 1.0f);
+            DrawPreviewTextInRect(renderTarget, copied ? L"\u5DF2\u590D\u5236" : L"\u590D\u5236",
+                MakeFont(11.0f, false, false, fonts::Role::UI), copyLabel, copyRect);
+
+            borderBrush->SetColor(dividerColor.ToD2D());
+            const float dividerY = card.y + geometry.dividerY + 0.5f;
+            renderTarget->DrawLine(
+                D2D1::Point2F(card.x + kInlineCardPadX, dividerY),
+                D2D1::Point2F(card.x + card.width - kInlineCardPadX, dividerY),
+                borderBrush.Get(), 1.0f);
+
+            const ZufyUI::Rect inner(
+                card.x + kInlineCardPadX,
+                card.y + geometry.previewY,
+                std::max(1.0f, card.width - kInlineCardPadX * 2.0f),
+                std::max(1.0f, inlineCard_.previewHeight));
+            if (!inlineCard_.valid || !inlineCard_.hasRenderable)
+            {
+                const std::wstring message = inlineCard_.statusText.empty()
+                    ? L"\u8BED\u6CD5\u9519\u8BEF\uFF0C\u8BF7\u68C0\u67E5\u6E90\u7801\u3002"
+                    : inlineCard_.statusText;
+                DrawPreviewTextInRect(renderTarget, message,
+                    MakeFont(11.5f, false, false, fonts::Role::UI), danger, inner);
+                return;
+            }
+            if (inlineCard_.math)
+            {
+                const MathTypeset& formula = inlineCard_.formula;
+                if (!formula.valid() || formula.width <= 0.0f)
+                {
+                    return;
+                }
+                const float formulaHeight = std::max(1.0f, formula.ascent + formula.descent);
+                const float scale = std::min(1.0f, std::min(inner.width / formula.width,
+                    inner.height / formulaHeight));
+                const float originX = inner.x + (inner.width - formula.width * scale) * 0.5f;
+                const float originY = inner.y + (inner.height - formulaHeight * scale) * 0.5f;
+                if (scale >= 0.999f)
+                {
+                    DrawMathTypeset(renderTarget, formula, originX, originY + formula.ascent,
+                        textColor);
+                }
+                else
+                {
+                    D2D1_MATRIX_3X2_F oldTransform{};
+                    renderTarget->GetTransform(&oldTransform);
+                    const D2D1_MATRIX_3X2_F transform = D2D1::Matrix3x2F::Scale(scale, scale)
+                        * D2D1::Matrix3x2F::Translation(originX, originY);
+                    renderTarget->SetTransform(transform);
+                    DrawMathTypeset(renderTarget, formula, 0.0f, formula.ascent, textColor);
+                    renderTarget->SetTransform(oldTransform);
+                }
+                return;
+            }
+            const float layoutWidth = inlineCard_.isFlowchart
+                ? inlineCard_.flowLayout.width : inlineCard_.sequenceLayout.width;
+            const float layoutHeight = inlineCard_.isFlowchart
+                ? inlineCard_.flowLayout.height : inlineCard_.sequenceLayout.height;
+            if (layoutWidth <= 0.0f || layoutHeight <= 0.0f)
+            {
+                return;
+            }
+            const float scale = std::min(1.0f, std::min(inner.width / layoutWidth,
+                inner.height / layoutHeight));
+            const float originX = inner.x + (inner.width - layoutWidth * scale) * 0.5f;
+            const float originY = inner.y + (inner.height - layoutHeight * scale) * 0.5f;
+            const MermaidDiagramPalette palette = AppThemeMermaidPalette();
+            if (scale >= 0.999f)
+            {
+                if (inlineCard_.isFlowchart)
+                {
+                    DrawMermaidFlowchartDiagram(renderTarget, inlineCard_.chart,
+                        inlineCard_.flowLayout, originX, originY, palette);
+                }
+                else
+                {
+                    DrawMermaidSequenceDiagram(renderTarget, inlineCard_.sequence,
+                        inlineCard_.sequenceLayout, originX, originY, palette);
+                }
+            }
+            else
+            {
+                D2D1_MATRIX_3X2_F oldTransform{};
+                renderTarget->GetTransform(&oldTransform);
+                const D2D1_MATRIX_3X2_F transform = D2D1::Matrix3x2F::Scale(scale, scale)
+                    * D2D1::Matrix3x2F::Translation(originX, originY);
+                renderTarget->SetTransform(transform);
+                if (inlineCard_.isFlowchart)
+                {
+                    DrawMermaidFlowchartDiagram(renderTarget, inlineCard_.chart,
+                        inlineCard_.flowLayout, 0.0f, 0.0f, palette);
+                }
+                else
+                {
+                    DrawMermaidSequenceDiagram(renderTarget, inlineCard_.sequence,
+                        inlineCard_.sequenceLayout, 0.0f, 0.0f, palette);
+                }
+                renderTarget->SetTransform(oldTransform);
+            }
+        }
+
         void DrawEmbedded(ID2D1RenderTarget* renderTarget)
         {
             if (renderTarget == nullptr
                 || (embeddedImages_.empty() && embeddedDiagrams_.empty()
                     && embeddedSequences_.empty() && embeddedMath_.empty()
-                    && embeddedBullets_.empty() && embeddedCode_.empty()))
+                    && embeddedBullets_.empty() && embeddedCode_.empty()
+                    && !inlineCardPresent_))
             {
                 return;
             }
@@ -3091,6 +3721,7 @@ namespace easypad
                     ZufyUI::Rect(contentLeft + item.x, bulletTop, glyphWidth, lineHeight));
             }
             DrawCodeCopyButtons(renderTarget, area);
+            DrawInlineCard(renderTarget, area);
             renderTarget->PopAxisAlignedClip();
         }
 
@@ -3216,6 +3847,14 @@ namespace easypad
         int hoveredCodeBlock_ = -1;
         int copiedCodeBlock_ = -1;
         float copyFeedbackTimer_ = 0.0f;
+        std::shared_ptr<ZufyUI::TextEdit> inlineEditor_;
+        PreviewInlineCard inlineCard_;
+        bool inlineCardPresent_ = false;
+        std::wstring inlineSourceText_;
+        std::vector<float> richMinHeights_;
+        ZufyUI::Rect lastInlineEditorRect_;
+        bool hoveredInlineCopy_ = false;
+        float inlineCopyFeedbackTimer_ = 0.0f;
     };
 
     /** @brief 编辑器纵向滚动条：每帧从 Scintilla 拉取行范围，交互与预览滚动条一致。 */
@@ -3254,6 +3893,8 @@ namespace easypad
     public:
         std::function<void()> onFrame;
         std::function<void()> onWidthChanged;
+        /** @brief 宽度动画结束回调：用于在展开动画完成后显示内容，避免动画期间内容溢出卡片。 */
+        std::function<void()> onAnimationFinished;
 
         void AnimateWidthTo(float target, bool hideWhenDone)
         {
@@ -3287,6 +3928,10 @@ namespace easypad
                     if (onWidthChanged)
                     {
                         onWidthChanged();
+                    }
+                    if (onAnimationFinished)
+                    {
+                        onAnimationFinished();
                     }
                 }
                 else
@@ -3926,6 +4571,14 @@ namespace easypad
                 }
                 return true;
             }
+            if (message == kFocusInlineEditorMessage)
+            {
+                if (inlineEdit_.active && inlineSourceEdit_ && inlineSourceEdit_->IsVisible())
+                {
+                    window_.FocusElement(inlineSourceEdit_.get());
+                }
+                return true;
+            }
             if (message == kActivateTabMessage)
             {
                 // 关键：标签切换延迟到输入事件派发结束后执行。
@@ -4015,7 +4668,8 @@ namespace easypad
                 return false;
             }
             if (message == WM_SIZE && ((previewCard_ && previewCard_->IsVisible())
-                || (outlineSidebar_ && sidebarState_.IsVisible())))
+                || (outlineSidebar_ && sidebarState_.IsVisible())
+                || recentSidebar_))
             {
                 // 预览折行、分屏比例与两侧留白都依赖实际宽度：窗口缩放后按新布局重新计算，
                 // 再在下一轮按最终宽度重建预览。
@@ -4042,12 +4696,36 @@ namespace easypad
         // 全局快捷键：无论焦点在编辑器、预览还是面板，均响应保存 / 全选 / 查找
         window_.AddKeyHandler([this](int vk) -> bool
         {
+            // 修饰键自身的按下事件也会进入快捷键处理：不得当作普通快捷键提交/退出内联编辑。
+            if (vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL
+                || vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU
+                || vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT
+                || vk == VK_LWIN || vk == VK_RWIN)
+            {
+                return false;
+            }
             const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
             const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
             if (!ctrl || alt)
             {
                 return false;
+            }
+            const bool inlineFocused = inlineEdit_.active && inlineSourceEdit_
+                && window_.GetFocusedElement() == inlineSourceEdit_.get();
+            if (inlineFocused)
+            {
+                if (vk == 'S')
+                {
+                    FinishInlineObjectEdit();
+                    SaveActiveDocument(shift);
+                    return true;
+                }
+                if (vk == 'Z' || vk == 'Y' || vk == 'A' || vk == 'C' || vk == 'X' || vk == 'V')
+                {
+                    return false;   // 交给内联源码编辑框自身的撤销 / 选择 / 剪贴板处理
+                }
+                FinishInlineObjectEdit();   // 其他全局快捷键先提交并退出内联编辑
             }
             if (vk == 'Z')
             {
@@ -4080,6 +4758,11 @@ namespace easypad
             if (vk == 'B' && shift)
             {
                 ToggleSidebar();
+                return true;
+            }
+            if (vk == 'L' && shift)
+            {
+                ToggleRecentSidebar();
                 return true;
             }
             if (vk == 'A')
@@ -4138,6 +4821,10 @@ namespace easypad
         });
         window_.Connect(window_.Closing, [this](bool* cancel)
         {
+            if (inlineEdit_.active)
+            {
+                FinishInlineObjectEdit();   // 关闭前写回内联编辑草稿
+            }
             // 关闭前先落盘会话（含未保存内容），与关闭确认结果无关，避免异常退出丢失
             SaveSession();
             std::string error;
@@ -4173,6 +4860,13 @@ namespace easypad
         callbacks.onWheel = [this](int delta, POINT screenPoint)
         {
             return HandleSplitWheel(delta, screenPoint);
+        };
+        callbacks.onEditorMouseDown = [this]()
+        {
+            if (inlineEdit_.active)
+            {
+                FinishInlineObjectEdit();
+            }
         };
 
         editor_ = std::make_unique<EditorHost>(window_, std::move(callbacks));
@@ -4258,6 +4952,29 @@ namespace easypad
                 {
                     DrawDropOverlay(renderTarget);
                 }
+            });
+        window_.Connect(ZufyUI::UIZSignals::GlobalMouseDown,
+            [this](ZufyUI::Window* window, float x, float y)
+            {
+                if (window != &window_ || !inlineEdit_.active || !previewEdit_)
+                {
+                    return;
+                }
+                if (previewCard_ && previewCard_->IsVisible())
+                {
+                    auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_);
+                    if (preview && preview->IsPointInInlineCard(x, y))
+                    {
+                        return;   // 卡片内点击由预览控件自行处理并保持编辑态
+                    }
+                    const ZufyUI::Rect pane = previewEdit_->GetArrangedRect();
+                    if (x >= pane.x && x <= pane.x + pane.width
+                        && y >= pane.y && y <= pane.y + pane.height)
+                    {
+                        return;   // 预览内其他位置：交给 OnPreviewClicked 判断切换或退出
+                    }
+                }
+                FinishInlineObjectEdit();
             });
     }
 
@@ -4482,6 +5199,16 @@ namespace easypad
         menuBar_->AddMenu(L"格式(O)", formatMenu);
 
         auto viewMenu = std::make_shared<ZufyUI::Menu>();
+        recentSidebarMenuItem_ = std::make_shared<ZufyUI::MenuItem>();
+        recentSidebarMenuItem_->type = ZufyUI::MenuItem::Type::Normal;
+        recentSidebarMenuItem_->text = L"显示最近文件侧边栏        Ctrl+Shift+L";
+        recentSidebarMenuItem_->checkable = true;
+        recentSidebarMenuItem_->checked = recentSidebarExpanded_;
+        window_.Connect(recentSidebarMenuItem_->Clicked, [this]()
+        {
+            SetRecentSidebarExpanded(recentSidebarMenuItem_ && recentSidebarMenuItem_->checked);
+        });
+        viewMenu->items.push_back(recentSidebarMenuItem_);
         outlineSidebarMenuItem_ = std::make_shared<ZufyUI::MenuItem>();
         outlineSidebarMenuItem_->type = ZufyUI::MenuItem::Type::Normal;
         outlineSidebarMenuItem_->text = L"显示侧边栏        Ctrl+Shift+B";
@@ -4498,6 +5225,10 @@ namespace easypad
             if (outlineSidebarMenuItem_)
             {
                 outlineSidebarMenuItem_->checked = sidebarState_.IsVisible();
+            }
+            if (recentSidebarMenuItem_)
+            {
+                recentSidebarMenuItem_->checked = recentSidebarExpanded_;
             }
         };
         viewMenu->AddSeparator();
@@ -4752,7 +5483,12 @@ namespace easypad
         stretch->SetHorizontalStretchWeight(1.0f);
         toolbar_->AddChild(stretch);
 
-        // 主视图侧边栏显隐入口：右侧停靠面板图标，侧边栏可见时图标高亮强调色。
+        // 主视图侧边栏显隐入口：左侧最近文件栏与右侧大纲栏各自独立开关。
+        recentSidebarToggleButton_ = makeIconButton(ZufyUI::Icon::None, L"切换最近文件侧边栏",
+            L"展开/收起最近文件侧边栏（Ctrl+Shift+L）", [this]() { ToggleRecentSidebar(); });
+        recentSidebarToggleIcon_ = std::make_shared<SidebarToggleIcon>(true);
+        recentSidebarToggleButton_->SetContent(recentSidebarToggleIcon_);
+
         sidebarToggleButton_ = makeIconButton(ZufyUI::Icon::None, L"切换侧边栏",
             L"显示/隐藏侧边栏（Ctrl+Shift+B）", [this]() { ToggleSidebar(); });
         sidebarToggleIcon_ = std::make_shared<SidebarToggleIcon>();
@@ -4884,6 +5620,29 @@ namespace easypad
         previewEdit_->Connect(previewEdit_->TableDeleteRequested,
             [this]() { OnPreviewTableDelete(); });
         previewEdit_->SetContextMenuFactory([this]() { return BuildPreviewTableMenu(); });
+
+        inlineSourceEdit_ = std::make_shared<InlineSourceTextEdit>();
+        inlineSourceEdit_->SetBaseFont(MakeFont(13.5f, false, false, fonts::Role::CODE));
+        inlineSourceEdit_->SetShowLineNumbers(true);
+        inlineSourceEdit_->SetWrapMode(ZufyUI::TextEdit::WrapMode::WidgetWidth);
+        inlineSourceEdit_->SetLineSpacingScale(1.3f);
+        inlineSourceEdit_->SetTabSize(4);
+        inlineSourceEdit_->SetInsertSpaces(true);
+        inlineSourceEdit_->SetShowNewlines(false);
+        inlineSourceEdit_->SetShowCurrentLine(false);
+        inlineSourceEdit_->SetVisible(false);
+        inlineSourceEdit_->Connect(inlineSourceEdit_->TextChanged,
+            [this](const std::wstring&) { OnInlineSourceChanged(); });
+        inlineSourceEdit_->onEscape = [this]() { FinishInlineObjectEdit(); };
+        if (auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_))
+        {
+            preview->SetInlineEditor(inlineSourceEdit_);
+            preview->onInlineCardPressed = [this]()
+            {
+                PostMessageW(window_.GetHwnd(), kFocusInlineEditorMessage, 0, 0);
+            };
+        }
+        StyleInlineSourceEditor();
         previewCard_->SetContent(previewEdit_);
         workspace_->AddChild(previewCard_);
 
@@ -5064,6 +5823,77 @@ namespace easypad
         sidebarColumn->AddChild(outlineScroll_);
         sidebar->SetContent(sidebarColumn);
 
+        // 左侧历史文件侧边栏：默认完全隐藏，通过顶部开关 / 状态栏按钮 / 快捷键展开。
+        auto recentSidebar = std::make_shared<OutlineSidebar>();
+        recentSidebar_ = recentSidebar;
+        recentSidebar->SetWidth(0.0f);
+        recentSidebar->SetVisible(false);
+        recentSidebar->SetFillHeight(true);
+        recentSidebar->SetCornerRadius(12.0f);
+        recentSidebar->SetShadow(true);
+        recentSidebar->SetPadding(10.0f);
+        recentSidebar->SetBackgroundColor(theme.Get(ZufyUI::ThemeRole::Surface));
+        recentSidebar->SetBorderColor(theme.Get(ZufyUI::ThemeRole::Border));
+        recentSidebar->onWidthChanged = [this]() { ApplySplitRatio(); };
+        recentSidebar->onAnimationFinished = [this]()
+        {
+            // 展开动画结束再显示内容，避免卡片很窄时标题与列表溢出边界。
+            if (recentExpandedColumn_)
+            {
+                recentExpandedColumn_->SetVisible(recentSidebarExpanded_);
+            }
+        };
+
+        recentTitleLabel_ = std::make_shared<ZufyUI::Label>(L"最近文件");
+        recentTitleLabel_->SetFont(MakeFont(12.5f, true, false, fonts::Role::UI));
+        recentTitleLabel_->SetTextColor(theme.Get(ZufyUI::ThemeRole::Text));
+        recentTitleLabel_->SetFillWidth(true);
+        recentTitleLabel_->SetHorizontalStretchWeight(1.0f);
+        recentTitleLabel_->SetHeight(24.0f);
+        recentTitleLabel_->SetAlignment(ZufyUI::Label::HAlign::Left, ZufyUI::Label::VAlign::Center);
+
+        recentCollapseButton_ = std::make_shared<ZufyUI::Button>(L"\u00AB");
+        recentCollapseButton_->SetAutoSizeToText(false);
+        recentCollapseButton_->SetWidth(24.0f);
+        recentCollapseButton_->SetHeight(22.0f);
+        recentCollapseButton_->SetCornerRadius(6.0f);
+        recentCollapseButton_->SetPadding(0.0f);
+        recentCollapseButton_->SetFont(MakeFont(14.0f, false, false, fonts::Role::UI));
+        recentCollapseButton_->SetToolTip(L"收起最近文件");
+        ApplyHoverTiming(recentCollapseButton_);
+        recentCollapseButton_->Connect(recentCollapseButton_->Clicked, [this]()
+        {
+            SetRecentSidebarExpanded(false);
+        });
+
+        auto recentHeader = std::make_shared<ZufyUI::RowBox>();
+        recentHeader->SetSpacing(4.0f);
+        recentHeader->SetHeight(24.0f);
+        recentHeader->AddChild(recentTitleLabel_);
+        recentHeader->AddChild(recentCollapseButton_);
+
+        recentList_ = std::make_shared<ZufyUI::ColumnBox>();
+        recentList_->SetSpacing(2.0f);
+
+        recentScroll_ = std::make_shared<ZufyUI::ScrollViewer>();
+        recentScroll_->SetContent(recentList_);
+        recentScroll_->SetVerticalScrollEnabled(true);
+        recentScroll_->SetHorizontalScrollEnabled(false);
+        recentScroll_->SetHorizontalScrollBarVisibility(
+            ZufyUI::ScrollViewer::ScrollBarVisibility::Hidden);
+        recentScroll_->SetScrollBarWidth(6.0f);
+        recentScroll_->SetFillHeight(true);
+        recentScroll_->SetVerticalStretchWeight(1.0f);
+
+        recentExpandedColumn_ = std::make_shared<ZufyUI::ColumnBox>();
+        recentExpandedColumn_->SetSpacing(6.0f);
+        recentExpandedColumn_->SetFillHeight(true);
+        recentExpandedColumn_->AddChild(recentHeader);
+        recentExpandedColumn_->AddChild(recentScroll_);
+        recentExpandedColumn_->SetVisible(false);
+        recentSidebar->SetContent(recentExpandedColumn_);
+
+        workspaceRow_->AddChild(recentSidebar_);
         workspaceRow_->AddChild(workspace_);
         workspaceRow_->AddChild(outlineSidebar_);
         root_->AddChild(workspaceRow_);
@@ -5074,6 +5904,8 @@ namespace easypad
             sidebarPanelHost_->SwitchTo(static_cast<int>(sidebarState_.ActivePanel()), false);
         }
         SetSidebarVisible(sidebarState_.IsVisible(), false);
+        RebuildRecentFileRows();
+        SetRecentSidebarExpanded(false, false);
         StyleSidebarButtons();
         ApplyScrollBarPalette();
         ApplySplitRatio();
@@ -5085,17 +5917,11 @@ namespace easypad
         {
             return;
         }
-        const bool sideVisible = outlineSidebar_ && sidebarState_.IsVisible()
+        const bool rightVisible = outlineSidebar_ && sidebarState_.IsVisible()
             && outlineSidebar_->IsVisible();
-        if (!sideVisible)
-        {
-            // 侧边栏隐藏后交还权重布局，工作区占满整行。
-            if (workspace_->GetWidth() > 0.0f)
-            {
-                workspace_->SetWidth(0.0f);
-            }
-            return;
-        }
+        const bool leftVisible = recentSidebar_ && recentSidebar_->IsVisible()
+            && recentSidebar_->GetWidth() > 0.5f;
+        const float leftWidth = leftVisible ? recentSidebar_->GetWidth() : 0.0f;
         float rowWidth = workspaceRow_ ? workspaceRow_->GetArrangedRect().width : 0.0f;
         if (rowWidth <= 1.0f && root_)
         {
@@ -5108,7 +5934,7 @@ namespace easypad
         {
             return;
         }
-        if (outlineSidebar_ && !static_cast<OutlineSidebar*>(outlineSidebar_.get())->IsAnimating())
+        if (rightVisible && !static_cast<OutlineSidebar*>(outlineSidebar_.get())->IsAnimating())
         {
             const float target = OutlineSidebarTargetWidth();
             if (std::abs(outlineSidebar_->GetWidth() - target) > 0.5f)
@@ -5117,8 +5943,11 @@ namespace easypad
             }
         }
         const float spacing = workspaceRow_ ? workspaceRow_->GetSpacing() : 8.0f;
+        const float rightWidth = rightVisible ? outlineSidebar_->GetWidth() : 0.0f;
+        // 按可见子元素数量计算间距：左侧边栏默认隐藏，展开/收起动画期间按实际宽度参与布局。
+        const float spacingTotal = spacing * ((leftVisible ? 1.0f : 0.0f) + (rightVisible ? 1.0f : 0.0f));
         const float wsWidth = std::max(280.0f,
-            rowWidth - spacing * 2.0f - outlineSidebar_->GetWidth());
+            rowWidth - spacingTotal - leftWidth - rightWidth);
         if (std::abs(workspace_->GetWidth() - wsWidth) > 0.5f)
         {
             workspace_->SetWidth(wsWidth);
@@ -5866,6 +6695,9 @@ namespace easypad
         const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
         const ZufyUI::Color secondary = theme.Get(ZufyUI::ThemeRole::TextSecondary);
         const ZufyUI::Color divider = theme.Get(ZufyUI::ThemeRole::Divider);
+        const ZufyUI::Color transparent = Transparent();
+        const ZufyUI::Color hover = theme.Get(ZufyUI::ThemeRole::ControlHover);
+        const ZufyUI::Color pressed = theme.Get(ZufyUI::ThemeRole::ControlPressed);
 
         statusCard_ = std::make_shared<ZufyUI::Card>();
         statusCard_->SetHeight(32.0f);
@@ -5907,6 +6739,26 @@ namespace easypad
             separator->SetBackgroundCornerRadius(0.5f);
             row->AddChild(separator);
         };
+
+        // 左下角固定快捷操作：展开最近文件侧边栏（与顶部开关、Ctrl+Shift+L 等效）。
+        statusRecentButton_ = std::make_shared<ZufyUI::Button>(L"\u2261");
+        statusRecentButton_->SetAutoSizeToText(false);
+        statusRecentButton_->SetWidth(26.0f);
+        statusRecentButton_->SetHeight(22.0f);
+        statusRecentButton_->SetPadding(0.0f);
+        statusRecentButton_->SetCornerRadius(6.0f);
+        statusRecentButton_->SetFont(MakeFont(13.0f, true));
+        statusRecentButton_->SetTextColor(secondary);
+        statusRecentButton_->SetColors(transparent, hover, pressed);
+        statusRecentButton_->SetAccessibleName(L"最近文件");
+        statusRecentButton_->SetToolTip(L"展开最近文件侧边栏（Ctrl+Shift+L）");
+        statusRecentButton_->SetMargin(ZufyUI::Thickness(0, 0, 8, 0));
+        ApplyHoverTiming(statusRecentButton_);
+        statusRecentButton_->Connect(statusRecentButton_->Clicked, [this]()
+        {
+            SetRecentSidebarExpanded(true);
+        });
+        row->AddChild(statusRecentButton_);
 
         // 前部弹性占位：把格式 / 行列 / 字数等信息统一推到状态栏右侧
         auto stretch = std::make_shared<ZufyUI::Label>(L"");
@@ -5976,6 +6828,8 @@ namespace easypad
             "  \"features\": [\"Markdown\", \"JSON\", \"YAML\"]\n"
             "}\n"
             "```\n";
+        welcome.savedText = welcome.text;
+        welcome.hasSavedText = true;
         welcome.dirty = false;
 
         documents_.push_back(std::move(welcome));
@@ -5994,6 +6848,7 @@ namespace easypad
 
         SessionState state;
         state.activeIndex = documents_.empty() ? -1 : activeIndex_;
+        state.recentFiles = recentFiles_;
         state.documents.reserve(documents_.size());
         for (const TextDocument& document : documents_)
         {
@@ -6036,7 +6891,6 @@ namespace easypad
             document.eol = saved.eol;
             document.text = saved.text;
             document.caret = saved.caret;
-            document.dirty = saved.dirty;
             document.tabColor = saved.tabColor;
             document.viewMode = document.language == TextLanguage::MARKDOWN ? 1 : 0;
 
@@ -6050,24 +6904,33 @@ namespace easypad
                 std::string loadError;
                 if (loadTextFile(std::filesystem::path(document.path), decoded, loadError))
                 {
-                    // 磁盘内容与退出时不一致 → 说明存在尚未保存的修改，保持脏标记
-                    if (StripCarriageReturns(document.text)
-                        != StripCarriageReturns(decoded.text))
-                    {
-                        document.dirty = true;
-                    }
+                    // 以磁盘真实内容为准：一致即无未保存修改，忽略会话中可能过期的脏标记。
+                    document.savedText = decoded.text;
+                    document.hasSavedText = true;
+                    document.dirty = !text::sameTextIgnoringEol(document.text, decoded.text);
                 }
                 else
                 {
                     // 文件已被删除或不可读：保留完整内容并转为未命名文档，避免丢失编辑
                     document.path.clear();
+                    document.hasSavedText = false;
                     document.dirty = true;
                 }
             }
             else
             {
-                // 未命名文档：内容只存在于会话中，恢复后视为未保存
-                document.dirty = true;
+                // 未命名文档：上次退出时未修改则保持干净，已修改过则保留脏标记。
+                if (saved.dirty)
+                {
+                    document.hasSavedText = false;
+                    document.dirty = true;
+                }
+                else
+                {
+                    document.savedText = document.text;
+                    document.hasSavedText = true;
+                    document.dirty = false;
+                }
             }
 
             if (document.name.empty())
@@ -6085,6 +6948,35 @@ namespace easypad
         }
 
         documents_ = std::move(restored);
+        recentFiles_.clear();
+        auto addRecent = [this](const std::wstring& path)
+        {
+            if (path.empty() || recentFiles_.size() >= kRecentFilesMax)
+            {
+                return;
+            }
+            for (const std::wstring& item : recentFiles_)
+            {
+                if (_wcsicmp(item.c_str(), path.c_str()) == 0)
+                {
+                    return;
+                }
+            }
+            recentFiles_.push_back(path);
+        };
+        for (const std::wstring& path : state.recentFiles)
+        {
+            addRecent(path);
+        }
+        if (recentFiles_.empty())
+        {
+            // 旧会话没有最近文件字段：用恢复会话中有磁盘路径的文档按标签顺序初始化。
+            for (const TextDocument& document : documents_)
+            {
+                addRecent(document.path);
+            }
+        }
+        RebuildRecentFileRows();
         activeIndex_ = -1;
         int active = state.activeIndex;
         if (active < 0 || active >= static_cast<int>(documents_.size()))
@@ -6128,6 +7020,8 @@ namespace easypad
         document.encoding = TextEncoding::UTF8;
         document.eol = EolStyle::CRLF;
         document.viewMode = language == TextLanguage::MARKDOWN ? 1 : 0;
+        document.savedText.clear();
+        document.hasSavedText = true;
         document.dirty = false;
 
         documents_.push_back(std::move(document));
@@ -6159,6 +7053,7 @@ namespace easypad
         if (existing >= 0)
         {
             ActivateDocument(existing);
+            RecordRecentFile(path);
             return true;
         }
 
@@ -6178,12 +7073,15 @@ namespace easypad
         document.encoding = decoded.encoding;
         document.eol = decoded.eol;
         document.text = std::move(decoded.text);
+        document.savedText = document.text;
+        document.hasSavedText = true;
         document.dirty = false;
         document.viewMode = document.language == TextLanguage::MARKDOWN ? 1 : 0;
 
         documents_.push_back(std::move(document));
         const int index = static_cast<int>(documents_.size()) - 1;
         ActivateDocument(index, true);
+        RecordRecentFile(path);
 
         const TextDocument* active = ActiveDocument();
         if (active != nullptr && (active->language == TextLanguage::JSON
@@ -6221,6 +7119,10 @@ namespace easypad
 
     bool App::SaveActiveDocument(bool saveAs)
     {
+        if (inlineEdit_.active)
+        {
+            FinishInlineObjectEdit();
+        }
         return SaveDocument(activeIndex_, saveAs);
     }
 
@@ -6292,7 +7194,10 @@ namespace easypad
 
         document.path = newPath;
         document.name = FileNameOf(newPath);
+        document.savedText = document.text;
+        document.hasSavedText = true;
         document.dirty = false;
+        RecordRecentFile(newPath);
 
         RefreshTabStrip();
         UpdateWindowTitle();
@@ -6564,15 +7469,39 @@ namespace easypad
         ShowMessage(L"导出文档包", summary, ZufyUI::MessageBox::Icon::Info);
     }
 
+    bool App::RefreshDocumentDirty(int index)
+    {
+        if (index < 0 || index >= static_cast<int>(documents_.size()))
+        {
+            return false;
+        }
+        TextDocument& document = documents_[index];
+        if (index == activeIndex_ && editor_)
+        {
+            document.text = editor_->GetText();
+        }
+        if (document.hasSavedText)
+        {
+            document.dirty = !text::sameTextIgnoringEol(document.text, document.savedText);
+        }
+        return document.dirty;
+    }
+
     bool App::RequestCloseDocument(int index)
     {
         if (index < 0 || index >= static_cast<int>(documents_.size()))
         {
             return false;
         }
+        if (inlineEdit_.active && index == activeIndex_)
+        {
+            FinishInlineObjectEdit();
+        }
 
+        // 以真实内容差异判定是否需要保存确认，避免撤销回原样 / 会话恢复误判为已修改。
+        const bool dirty = RefreshDocumentDirty(index);
         const TextDocument& document = documents_[index];
-        if (document.dirty)
+        if (dirty)
         {
             const std::wstring content = L"是否保存对「" + document.name + L"」的修改？";
             const ZufyUI::FastButton result = ShowMessage(L"关闭文档", content,
@@ -6719,9 +7648,9 @@ namespace easypad
         }
 
         bool hasDirty = false;
-        for (const TextDocument& document : documents_)
+        for (int i = 0; i < static_cast<int>(documents_.size()); ++i)
         {
-            if (document.dirty)
+            if (RefreshDocumentDirty(i))
             {
                 hasDirty = true;
                 break;
@@ -6746,7 +7675,7 @@ namespace easypad
 
         for (int i = 0; i < static_cast<int>(documents_.size()); ++i)
         {
-            if (documents_[i].dirty && !SaveDocument(i, false))
+            if (RefreshDocumentDirty(i) && !SaveDocument(i, false))
             {
                 return false;
             }
@@ -6785,6 +7714,10 @@ namespace easypad
         if (index < 0 || index >= static_cast<int>(documents_.size()))
         {
             return;
+        }
+        if (inlineEdit_.active)
+        {
+            FinishInlineObjectEdit();
         }
 
         if (!force && index == activeIndex_)
@@ -7476,6 +8409,17 @@ namespace easypad
 
         document->text = editor_->GetText();
         document->caret = editor_->GetCursorPosition();
+        // 内容稳定后按保存基线校正脏状态：撤销回原样 / 写回相同文本时不再误标为已修改。
+        const bool wasDirty = document->dirty;
+        if (document->hasSavedText)
+        {
+            document->dirty = !text::sameTextIgnoringEol(document->text, document->savedText);
+        }
+        if (wasDirty != document->dirty)
+        {
+            RefreshTabStrip();
+            UpdateWindowTitle();
+        }
         UpdateStatus();
 
         if (searchResultsRefreshPending_ && showSearchResults_)
@@ -7664,6 +8608,10 @@ namespace easypad
         {
             return;
         }
+        if (inlineEdit_.active)
+        {
+            FinishInlineObjectEdit();
+        }
         document->viewMode = std::max(0, std::min(mode, 2));
         ApplyViewMode();
         UpdateToolbarVisibility();
@@ -7798,6 +8746,95 @@ namespace easypad
 
         if (document->language == TextLanguage::MARKDOWN)
         {
+            if (inlineEdit_.active && editor_)
+            {
+                // 内联编辑期间点击卡片外：点中另一个公式 / 图表则切换对象，否则提交并退出。
+                bool targetIsMermaid = false;
+                bool hasTarget = false;
+                MarkdownMermaidRange targetMermaid;
+                MarkdownMathRange targetMath;
+                const auto mermaidIt = previewMermaidRanges_.find(previewLine);
+                if (mermaidIt != previewMermaidRanges_.end())
+                {
+                    if (findMermaidBlockAt(editor_->GetText(), mermaidIt->second.sourceStart,
+                            targetMermaid))
+                    {
+                        targetIsMermaid = true;
+                        hasTarget = true;
+                    }
+                }
+                else
+                {
+                    const auto mathIt = previewMathRanges_.find(previewLine);
+                    if (mathIt != previewMathRanges_.end())
+                    {
+                        for (const PreviewMathRange& span : mathIt->second)
+                        {
+                            if (!span.display && (column < span.runStart
+                                || column >= span.runStart + span.runLength))
+                            {
+                                continue;
+                            }
+                            targetMath.start = span.sourceStart;
+                            targetMath.end = span.sourceEnd;
+                            targetMath.contentStart = span.contentStart;
+                            targetMath.contentEnd = span.contentEnd;
+                            targetMath.display = span.display;
+                            targetMath.multiline = span.multiline;
+                            hasTarget = true;
+                            break;
+                        }
+                    }
+                }
+                if (!hasTarget)
+                {
+                    FinishInlineObjectEdit();
+                    return;   // 点击超出对象范围：退出编辑，仅展示渲染结果
+                }
+                const bool sameTarget = targetIsMermaid
+                    ? (inlineEdit_.kind == MarkdownObjectKind::MERMAID
+                        && inlineEdit_.sourceStart == targetMermaid.start
+                        && inlineEdit_.sourceEnd == targetMermaid.end)
+                    : (inlineEdit_.kind != MarkdownObjectKind::MERMAID
+                        && inlineEdit_.sourceStart == targetMath.start
+                        && inlineEdit_.sourceEnd == targetMath.end);
+                if (sameTarget)
+                {
+                    // 点击当前对象自身：保持编辑，稍后把焦点交还源码框。
+                    PostMessageW(window_.GetHwnd(), kFocusInlineEditorMessage, 0, 0);
+                    return;
+                }
+                const std::size_t oldStart = inlineEdit_.sourceStart;
+                const std::size_t oldEnd = inlineEdit_.sourceEnd;
+                const std::ptrdiff_t delta = FinishInlineObjectEdit();
+                auto adjustOffset = [&](std::size_t& value)
+                {
+                    if (value != std::string::npos && oldStart != std::string::npos
+                        && oldEnd != std::string::npos && value >= oldEnd)
+                    {
+                        value = static_cast<std::size_t>(
+                            static_cast<std::ptrdiff_t>(value) + delta);
+                    }
+                };
+                if (targetIsMermaid)
+                {
+                    adjustOffset(targetMermaid.start);
+                    adjustOffset(targetMermaid.end);
+                    adjustOffset(targetMermaid.contentStart);
+                    adjustOffset(targetMermaid.contentEnd);
+                    StartInlineMermaidEdit(targetMermaid);
+                }
+                else
+                {
+                    adjustOffset(targetMath.start);
+                    adjustOffset(targetMath.end);
+                    adjustOffset(targetMath.contentStart);
+                    adjustOffset(targetMath.contentEnd);
+                    StartInlineMathEdit(targetMath);
+                }
+                return;
+            }
+
             // 点击链接：仅对 http / https / mailto 调用系统默认程序，其余协议保持安全不打开。
             const auto linkIt = previewLinks_.find(previewLine);
             if (linkIt != previewLinks_.end())
@@ -7853,7 +8890,8 @@ namespace easypad
                 {
                     for (const PreviewMathRange& span : mathIt->second)
                     {
-                        if (column < span.runStart || column >= span.runStart + span.runLength)
+                        if (!span.display && (column < span.runStart
+                            || column >= span.runStart + span.runLength))
                         {
                             continue;
                         }
@@ -8422,7 +9460,8 @@ namespace easypad
             newTextButton_, openButton_, saveButton_, diffButton_, undoButton_, redoButton_,
             headingButton_, boldButton_, italicButton_, strikethroughButton_, linkButton_,
             textColorButton_, orderedButton_, bulletButton_, taskButton_, quoteButton_,
-            codeButton_, footnoteButton_, formatButton_, validateButton_, settingsButton_
+            codeButton_, footnoteButton_, formatButton_, validateButton_,
+            recentSidebarToggleButton_, sidebarToggleButton_, settingsButton_
         };
         for (const std::shared_ptr<ZufyUI::Button>& button : iconButtons)
         {
@@ -8462,8 +9501,14 @@ namespace easypad
             outlineSidebar_->SetBackgroundColor(surface);
             outlineSidebar_->SetBorderColor(border);
         }
+        if (recentSidebar_)
+        {
+            recentSidebar_->SetBackgroundColor(surface);
+            recentSidebar_->SetBorderColor(border);
+        }
         // 主题变化后同步侧边栏标签按钮、大纲/函数行与显隐入口的配色。
         StyleSidebarButtons();
+        StyleRecentSidebarButtons();
         RefreshSidebar();
         if (problemsCard_)
         {
@@ -8508,6 +9553,11 @@ namespace easypad
             {
                 label->SetTextColor(secondary);
             }
+        }
+        if (statusRecentButton_)
+        {
+            statusRecentButton_->SetTextColor(secondary);
+            statusRecentButton_->SetColors(transparent, hover, pressed);
         }
     }
 
@@ -8820,6 +9870,28 @@ namespace easypad
         };
         const float previewContentWidth = std::max(40.0f, arrangedWidth - 16.0f);
 
+        PreviewInlineCard activeInlineCard;
+        bool hasActiveInlineCard = false;
+        int inlineCardLine = -1;
+        if (inlineEdit_.active && inlineSourceEdit_)
+        {
+            const float innerWidth = std::max(80.0f,
+                previewContentWidth - 2.0f * kInlineCardPadX);
+            activeInlineCard = BuildInlineCardForSource(inlineSourceEdit_->GetText(),
+                inlineEdit_.kind, innerWidth, -1);
+            hasActiveInlineCard = true;
+        }
+        const auto pushInlineCardPlaceholder = [&]()
+        {
+            ZufyUI::TextRun placeholder;
+            placeholder.text = L" ";
+            placeholder.font = bodyFont;
+            placeholder.color = theme.Get(ZufyUI::ThemeRole::Surface);
+            lines.push_back({ placeholder });
+            inlineCardLine = static_cast<int>(lines.size()) - 1;
+            return inlineCardLine;
+        };
+
         struct BlockBandRange
         {
             int blockId = -1;
@@ -8888,6 +9960,25 @@ namespace easypad
             bool lineBold = false;
             bool lineItalic = false;
 
+            // 活动内联编辑的行内公式：在正文行上方插入一张源码 + 实时预览卡片。
+            if (hasActiveInlineCard && inlineEdit_.kind == MarkdownObjectKind::MATH_INLINE)
+            {
+                bool ownsLine = false;
+                for (const PreviewRun& run : line.runs)
+                {
+                    if (run.mathSourceStart == inlineEdit_.sourceStart
+                        && run.mathSourceEnd == inlineEdit_.sourceEnd)
+                    {
+                        ownsLine = true;
+                        break;
+                    }
+                }
+                if (ownsLine && inlineCardLine < 0)
+                {
+                    pushInlineCardPlaceholder();
+                }
+            }
+
             // 图片 / Mermaid 占位行：不生成普通文本，交给预览控件按嵌入块绘制。
             if (line.style == PreviewLineStyle::IMAGE || line.style == PreviewLineStyle::MERMAID)
             {
@@ -8948,6 +10039,16 @@ namespace easypad
 
                 const PreviewMermaidBlock* block = findMermaidBlock(static_cast<int>(lineIndex));
                 bool placed = false;
+                if (block != nullptr && hasActiveInlineCard
+                    && inlineEdit_.kind == MarkdownObjectKind::MERMAID
+                    && inlineEdit_.sourceStart == block->sourceStart
+                    && inlineEdit_.sourceEnd == block->sourceEnd)
+                {
+                    // 活动 Mermaid 对象：以卡片占位行替换正常图表绘制，卡片内展示源码与实时预览。
+                    pushInlineCardPlaceholder();
+                    firstOutputLine[lineIndex] = inlineCardLine;
+                    continue;
+                }
                 if (block != nullptr && !block->source.empty())
                 {
                     MermaidFlowchart chart;
@@ -9032,6 +10133,25 @@ namespace easypad
             // 块级数学公式：优先使用排版引擎绘制，失败时回退为 Unicode 文本行。
             if (line.style == PreviewLineStyle::MATH_DISPLAY)
             {
+                if (hasActiveInlineCard && inlineEdit_.kind == MarkdownObjectKind::MATH_DISPLAY)
+                {
+                    bool ownsLine = false;
+                    for (const PreviewRun& run : line.runs)
+                    {
+                        if (run.mathSourceStart == inlineEdit_.sourceStart
+                            && run.mathSourceEnd == inlineEdit_.sourceEnd)
+                        {
+                            ownsLine = true;
+                            break;
+                        }
+                    }
+                    if (ownsLine)
+                    {
+                        pushInlineCardPlaceholder();
+                        firstOutputLine[lineIndex] = inlineCardLine;
+                        continue;
+                    }
+                }
                 firstOutputLine[lineIndex] = static_cast<int>(lines.size());
                 std::wstring latex;
                 for (const PreviewRun& run : line.runs)
@@ -9051,8 +10171,19 @@ namespace easypad
                     placeholder.font = bodyFont;
                     placeholder.color = theme.Get(ZufyUI::ThemeRole::Surface);
                     lines.push_back({ placeholder });
-                    embeddedMath.push_back({ static_cast<int>(lines.size()) - 1, 0.0f, true,
-                        formula });
+                    const int mathLine = static_cast<int>(lines.size()) - 1;
+                    embeddedMath.push_back({ mathLine, 0.0f, true, formula });
+                    // 记录块级公式源码范围，供点击命中进入内联编辑。
+                    for (const PreviewRun& run : line.runs)
+                    {
+                        if (run.mathSourceStart != std::string::npos)
+                        {
+                            previewMathRanges_[mathLine] = { { 0, 1, run.mathSourceStart,
+                                run.mathSourceEnd, run.mathContentStart, run.mathContentEnd,
+                                true, run.mathMultiline } };
+                            break;
+                        }
+                    }
                     continue;
                 }
             }
@@ -9095,6 +10226,12 @@ namespace easypad
             case PreviewLineStyle::QUOTE:
                 lineColor = accentColor;
                 lineItalic = true;
+                break;
+            case PreviewLineStyle::DETAILS_SUMMARY:
+                // <details><summary> 折叠块标题：小标题外观 + 折叠前缀标记
+                lineFont.size = 18.5f;
+                lineBold = true;
+                lineColor = accentColor;
                 break;
             case PreviewLineStyle::CODE:
                 lineFont = monoFont;
@@ -9215,7 +10352,8 @@ namespace easypad
                     }
                     else
                     {
-                        color = line.style == PreviewLineStyle::LIST_ITEM
+                        color = (line.style == PreviewLineStyle::LIST_ITEM
+                            || line.style == PreviewLineStyle::DETAILS_SUMMARY)
                             ? accentColor
                             : secondaryColor;
                     }
@@ -9713,6 +10851,13 @@ namespace easypad
                     lineMinHeights[static_cast<std::size_t>(item.line)], required);
             }
         }
+        if (hasActiveInlineCard && inlineCardLine >= 0
+            && inlineCardLine < static_cast<int>(lineMinHeights.size()))
+        {
+            lineMinHeights[static_cast<std::size_t>(inlineCardLine)] = std::max(
+                lineMinHeights[static_cast<std::size_t>(inlineCardLine)],
+                activeInlineCard.height + kInlineCardLinePad * 2.0f);
+        }
         auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_);
         std::unique_lock<std::recursive_mutex> previewUpdateLock;
         if (preview)
@@ -9720,7 +10865,14 @@ namespace easypad
             previewUpdateLock = preview->LockForPreviewUpdate();
         }
         previewEdit_->SetRichText(lines);
-        previewEdit_->SetRichLineMinHeights(std::move(lineMinHeights));
+        if (preview)
+        {
+            preview->SetLineMinHeights(std::move(lineMinHeights));
+        }
+        else
+        {
+            previewEdit_->SetRichLineMinHeights(std::move(lineMinHeights));
+        }
 
         std::vector<ZufyUI::RichLineBand> bands;
         bands.reserve(bandRanges.size());
@@ -9922,11 +11074,24 @@ namespace easypad
                     6.0f, 6.0f, 4.0f });
             }
         }
+        bool inlineCardLost = false;
         if (preview)
         {
             preview->SetEmbeddedBlocks(std::move(embeddedImages), std::move(embeddedDiagrams),
                 std::move(embeddedSequences), std::move(embeddedMath),
                 std::move(embeddedBullets), std::move(embeddedCodes));
+            if (hasActiveInlineCard && inlineCardLine >= 0)
+            {
+                inlineEdit_.cardLine = inlineCardLine;
+                activeInlineCard.line = inlineCardLine;
+                StyleInlineSourceEditor();
+                preview->SetInlineCard(std::move(activeInlineCard), inlineSourceEdit_->GetText());
+            }
+            else
+            {
+                preview->ClearInlineCard();
+                inlineCardLost = hasActiveInlineCard && inlineCardLine < 0;
+            }
             // 仅文档切换/首次加载时重置全部区块渐显；主题、排版、尺寸切换保持完成态，避免整页闪烁。
             const bool resetReveal = previewRevealPending_ || documentChanged;
             preview->SetRevealBlocks(std::move(revealBlocks), resetReveal);
@@ -9959,6 +11124,10 @@ namespace easypad
         if (previewUpdateLock.owns_lock())
         {
             previewUpdateLock.unlock();
+        }
+        if (inlineCardLost)
+        {
+            AbandonInlineObjectEdit();
         }
 
         // 右侧悬浮大纲：层级与标题文本来自预览模型，渲染行用于跳转，
@@ -10852,6 +12021,189 @@ namespace easypad
         {
             sidebarToggleIcon_->SetActive(sidebarState_.IsVisible());
         }
+        if (recentSidebarToggleIcon_)
+        {
+            recentSidebarToggleIcon_->SetActive(recentSidebarExpanded_);
+        }
+    }
+
+    float App::RecentSidebarTargetWidth() const
+    {
+        return recentSidebarExpanded_ ? kRecentSidebarExpandedWidth : 0.0f;
+    }
+
+    void App::SetRecentSidebarExpanded(bool expanded, bool animate)
+    {
+        recentSidebarExpanded_ = expanded;
+        if (recentSidebarMenuItem_)
+        {
+            recentSidebarMenuItem_->checked = expanded;
+        }
+        UpdateSidebarToggleVisual();
+        if (!recentSidebar_)
+        {
+            return;
+        }
+        auto* sidebar = static_cast<OutlineSidebar*>(recentSidebar_.get());
+        const float target = RecentSidebarTargetWidth();
+        if (expanded)
+        {
+            RebuildRecentFileRows();
+        }
+        if (animate)
+        {
+            // 动画期间先隐藏内容避免窄宽度下溢出；展开完成由 onAnimationFinished 重新显示。
+            if (recentExpandedColumn_)
+            {
+                recentExpandedColumn_->SetVisible(false);
+            }
+            sidebar->AnimateWidthTo(target, !expanded);
+        }
+        else
+        {
+            if (recentExpandedColumn_)
+            {
+                recentExpandedColumn_->SetVisible(expanded);
+            }
+            sidebar->SetWidth(target);
+            sidebar->SetVisible(expanded);
+            ApplySplitRatio();
+        }
+    }
+
+    void App::ToggleRecentSidebar()
+    {
+        SetRecentSidebarExpanded(!recentSidebarExpanded_);
+    }
+
+    void App::RecordRecentFile(const std::wstring& path)
+    {
+        if (path.empty())
+        {
+            return;
+        }
+        std::wstring normalized = path;
+        std::error_code error;
+        const std::filesystem::path resolved =
+            std::filesystem::absolute(std::filesystem::path(path), error);
+        if (!error)
+        {
+            normalized = resolved.lexically_normal().wstring();
+        }
+
+        const bool unchanged = !recentFiles_.empty()
+            && _wcsicmp(recentFiles_.front().c_str(), normalized.c_str()) == 0
+            && std::none_of(recentFiles_.begin() + 1, recentFiles_.end(),
+                [&normalized](const std::wstring& item)
+                {
+                    return _wcsicmp(item.c_str(), normalized.c_str()) == 0;
+                });
+        if (unchanged)
+        {
+            return;
+        }
+
+        recentFiles_.erase(std::remove_if(recentFiles_.begin(), recentFiles_.end(),
+            [&normalized](const std::wstring& item)
+            {
+                return _wcsicmp(item.c_str(), normalized.c_str()) == 0;
+            }), recentFiles_.end());
+        recentFiles_.insert(recentFiles_.begin(), normalized);
+        if (recentFiles_.size() > kRecentFilesMax)
+        {
+            recentFiles_.resize(kRecentFilesMax);
+        }
+        RebuildRecentFileRows();
+        SaveSession();
+    }
+
+    void App::RebuildRecentFileRows()
+    {
+        if (!recentList_)
+        {
+            return;
+        }
+        recentList_->ClearChildren();
+        recentFileButtons_.clear();
+        recentEmptyLabel_.reset();
+
+        const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
+        if (recentFiles_.empty())
+        {
+            recentEmptyLabel_ = std::make_shared<ZufyUI::Label>(L"暂无历史文件");
+            recentEmptyLabel_->SetFont(MakeFont(11.5f, false, false, fonts::Role::UI));
+            recentEmptyLabel_->SetTextColor(theme.Get(ZufyUI::ThemeRole::TextSecondary));
+            recentEmptyLabel_->SetHeight(48.0f);
+            recentEmptyLabel_->SetAlignment(ZufyUI::Label::HAlign::Left, ZufyUI::Label::VAlign::Center);
+            recentList_->AddChild(recentEmptyLabel_);
+            return;
+        }
+
+        for (const std::wstring& path : recentFiles_)
+        {
+            std::wstring name = std::filesystem::path(path).filename().wstring();
+            if (name.empty())
+            {
+                name = path;
+            }
+            auto button = std::make_shared<ZufyUI::Button>(name);
+            button->SetAutoSizeToText(false);
+            button->SetFillWidth(true);
+            button->SetHorizontalStretchWeight(1.0f);
+            button->SetHeight(28.0f);
+            button->SetCornerRadius(6.0f);
+            button->SetPadding(6.0f);
+            button->SetTextAlignment(ZufyUI::Label::HAlign::Left);
+            button->SetFont(MakeFont(12.5f, false, false, fonts::Role::UI));
+            button->SetToolTip(path);
+            ApplyHoverTiming(button);
+            const std::wstring target = path;
+            button->Connect(button->Clicked, [this, target]()
+            {
+                OpenPath(target);
+            });
+            recentList_->AddChild(button);
+            recentFileButtons_.push_back(std::move(button));
+        }
+        StyleRecentSidebarButtons();
+    }
+
+    void App::StyleRecentSidebarButtons()
+    {
+        const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
+        const ZufyUI::Color surface = theme.Get(ZufyUI::ThemeRole::Surface);
+        const ZufyUI::Color text = theme.Get(ZufyUI::ThemeRole::Text);
+        const ZufyUI::Color secondary = theme.Get(ZufyUI::ThemeRole::TextSecondary);
+        auto mix = [](const ZufyUI::Color& a, const ZufyUI::Color& b, float t)
+        {
+            return ZufyUI::Color(
+                a.r + (b.r - a.r) * t,
+                a.g + (b.g - a.g) * t,
+                a.b + (b.b - a.b) * t,
+                a.a + (b.a - a.a) * t);
+        };
+        const ZufyUI::Color transparent(0.0f, 0.0f, 0.0f, 0.0f);
+        const ZufyUI::Color hover = mix(surface, text, 0.10f);
+        const ZufyUI::Color pressed = mix(surface, text, 0.16f);
+
+        if (recentTitleLabel_)
+        {
+            recentTitleLabel_->SetTextColor(text);
+        }
+        if (recentEmptyLabel_)
+        {
+            recentEmptyLabel_->SetTextColor(secondary);
+        }
+        if (recentCollapseButton_)
+        {
+            recentCollapseButton_->SetColors(transparent, hover, pressed);
+            recentCollapseButton_->SetTextColor(secondary);
+        }
+        for (const std::shared_ptr<ZufyUI::Button>& button : recentFileButtons_)
+        {
+            button->SetColors(transparent, hover, pressed);
+            button->SetTextColor(secondary);
+        }
     }
 
     void App::UpdateEditorScrollBar()
@@ -11041,6 +12393,259 @@ namespace easypad
         PostMessageW(window_.GetHwnd(), kFocusEditorMessage, 0, 0);
     }
 
+    void App::StyleInlineSourceEditor()
+    {
+        if (!inlineSourceEdit_)
+        {
+            return;
+        }
+        const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
+        const ZufyUI::Color surface = theme.Get(ZufyUI::ThemeRole::Surface);
+        const ZufyUI::Color textColor = theme.Get(ZufyUI::ThemeRole::Text);
+        const ZufyUI::Color cardFill = ZufyUI::Color::Lerp(surface, textColor,
+            theme.isDark ? 0.10f : 0.055f);
+        inlineSourceEdit_->SetBackgroundColor(cardFill);
+        inlineSourceEdit_->SetTextColor(textColor);
+        inlineSourceEdit_->SetSelectionColor(theme.Get(ZufyUI::ThemeRole::Selection));
+        inlineSourceEdit_->SetGutterBackgroundColor(cardFill);
+        inlineSourceEdit_->SetGutterTextColor(theme.Get(ZufyUI::ThemeRole::TextSecondary));
+        inlineSourceEdit_->SetCurrentLineColor(WithAlpha(theme.Get(ZufyUI::ThemeRole::Accent), 0.08f));
+        inlineSourceEdit_->SetCursorColor(textColor);
+        inlineSourceEdit_->SetBorderColor(cardFill);
+        inlineSourceEdit_->SetCornerRadius(0.0f);
+    }
+
+    void App::StartInlineMathEdit(const MarkdownMathRange& range)
+    {
+        if (!editor_ || !inlineSourceEdit_ || !previewEdit_ || !previewCard_
+            || !previewCard_->IsVisible())
+        {
+            return;
+        }
+        if (inlineEdit_.active)
+        {
+            if (inlineEdit_.kind != MarkdownObjectKind::MERMAID
+                && inlineEdit_.sourceStart == range.start && inlineEdit_.sourceEnd == range.end)
+            {
+                PostMessageW(window_.GetHwnd(), kFocusInlineEditorMessage, 0, 0);
+            }
+            return;
+        }
+        const std::string text = editor_->GetText();
+        if (range.start == std::string::npos || range.start > range.end || range.end > text.size()
+            || range.contentStart > range.contentEnd || range.contentEnd > range.end)
+        {
+            return;
+        }
+        const std::string initial = trimMarkdownObjectSource(text.substr(range.contentStart,
+            range.contentEnd - range.contentStart));
+        inlineEdit_ = InlineObjectEditState{};
+        inlineEdit_.active = true;
+        inlineEdit_.kind = range.display ? MarkdownObjectKind::MATH_DISPLAY
+            : MarkdownObjectKind::MATH_INLINE;
+        inlineEdit_.sourceStart = range.start;
+        inlineEdit_.sourceEnd = range.end;
+        inlineEdit_.contentStart = range.contentStart;
+        inlineEdit_.contentEnd = range.contentEnd;
+        inlineEdit_.multiline = range.multiline;
+
+        inlineUpdatingSource_ = true;
+        inlineSourceEdit_->SetPlainText(text::utf8ToWide(initial));
+        inlineSourceEdit_->SetCursorPosition(static_cast<int>(inlineSourceEdit_->GetText().size()));
+        inlineUpdatingSource_ = false;
+        inlineSourceEdit_->SetVisible(true);
+        StyleInlineSourceEditor();
+        BuildPreview(false);
+        if (inlineEdit_.active && inlineSourceEdit_ && inlineSourceEdit_->IsVisible())
+        {
+            if (auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_))
+            {
+                preview->EnsureInlineCardVisible();
+            }
+            PostMessageW(window_.GetHwnd(), kFocusInlineEditorMessage, 0, 0);
+        }
+    }
+
+    void App::StartInlineMermaidEdit(const MarkdownMermaidRange& range)
+    {
+        if (!editor_ || !inlineSourceEdit_ || !previewEdit_ || !previewCard_
+            || !previewCard_->IsVisible())
+        {
+            return;
+        }
+        if (inlineEdit_.active)
+        {
+            if (inlineEdit_.kind == MarkdownObjectKind::MERMAID
+                && inlineEdit_.sourceStart == range.start && inlineEdit_.sourceEnd == range.end)
+            {
+                PostMessageW(window_.GetHwnd(), kFocusInlineEditorMessage, 0, 0);
+            }
+            return;
+        }
+        const std::string text = editor_->GetText();
+        if (range.start == std::string::npos || range.start > range.end || range.end > text.size()
+            || range.contentStart > range.contentEnd || range.contentEnd > range.end)
+        {
+            return;
+        }
+        const std::string initial = trimMarkdownObjectSource(text.substr(range.contentStart,
+            range.contentEnd - range.contentStart));
+        inlineEdit_ = InlineObjectEditState{};
+        inlineEdit_.active = true;
+        inlineEdit_.kind = MarkdownObjectKind::MERMAID;
+        inlineEdit_.sourceStart = range.start;
+        inlineEdit_.sourceEnd = range.end;
+        inlineEdit_.contentStart = range.contentStart;
+        inlineEdit_.contentEnd = range.contentEnd;
+        inlineEdit_.mermaidRange = range;
+
+        inlineUpdatingSource_ = true;
+        inlineSourceEdit_->SetPlainText(text::utf8ToWide(initial));
+        inlineSourceEdit_->SetCursorPosition(static_cast<int>(inlineSourceEdit_->GetText().size()));
+        inlineUpdatingSource_ = false;
+        inlineSourceEdit_->SetVisible(true);
+        StyleInlineSourceEditor();
+        BuildPreview(false);
+        if (inlineEdit_.active && inlineSourceEdit_ && inlineSourceEdit_->IsVisible())
+        {
+            if (auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_))
+            {
+                preview->EnsureInlineCardVisible();
+            }
+            PostMessageW(window_.GetHwnd(), kFocusInlineEditorMessage, 0, 0);
+        }
+    }
+
+    void App::OnInlineSourceChanged()
+    {
+        if (inlineUpdatingSource_ || !inlineEdit_.active)
+        {
+            return;
+        }
+        RefreshInlineObjectCard();
+    }
+
+    void App::RefreshInlineObjectCard()
+    {
+        if (!inlineEdit_.active || !inlineSourceEdit_ || !previewEdit_ || inlineEdit_.cardLine < 0)
+        {
+            return;
+        }
+        auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_);
+        if (!preview)
+        {
+            return;
+        }
+        const float arrangedWidth = previewEdit_->GetArrangedRect().width;
+        if (arrangedWidth <= 100.0f)
+        {
+            return;
+        }
+        const float previewContentWidth = std::max(40.0f, arrangedWidth - 16.0f);
+        const float innerWidth = std::max(80.0f, previewContentWidth - 2.0f * kInlineCardPadX);
+        const std::wstring source = inlineSourceEdit_->GetText();
+        PreviewInlineCard card = BuildInlineCardForSource(source, inlineEdit_.kind, innerWidth,
+            inlineEdit_.cardLine);
+        preview->UpdateInlineCard(card, source);
+    }
+
+    std::ptrdiff_t App::FinishInlineObjectEdit()
+    {
+        if (!inlineEdit_.active || !editor_)
+        {
+            return 0;
+        }
+        const InlineObjectEditState state = inlineEdit_;
+        const std::string draft = inlineSourceEdit_ ? text::wideToUtf8(inlineSourceEdit_->GetText())
+            : std::string();
+        const std::string markdown = editor_->GetText();
+        std::string replacement;
+        if (state.kind == MarkdownObjectKind::MERMAID)
+        {
+            if (state.mermaidRange.start != std::string::npos
+                && state.mermaidRange.end <= markdown.size())
+            {
+                replacement = rebuildMermaidBlock(markdown, state.mermaidRange, draft);
+            }
+        }
+        else
+        {
+            replacement = formatMathSource(draft, state.kind == MarkdownObjectKind::MATH_DISPLAY,
+                state.multiline, CurrentEol());
+        }
+        std::ptrdiff_t delta = 0;
+        bool changed = false;
+        const bool rangeValid = state.sourceStart != std::string::npos
+            && state.sourceEnd >= state.sourceStart && state.sourceEnd <= markdown.size();
+        if (rangeValid && !replacement.empty())
+        {
+            const std::string original = markdown.substr(state.sourceStart,
+                state.sourceEnd - state.sourceStart);
+            if (replacement != original)
+            {
+                delta = static_cast<std::ptrdiff_t>(replacement.size())
+                    - static_cast<std::ptrdiff_t>(state.sourceEnd - state.sourceStart);
+                changed = true;
+            }
+        }
+
+        // 先退出内联态，再重建预览，避免 BuildPreview 再次按活动卡片布局。
+        inlineEdit_ = InlineObjectEditState{};
+        if (inlineSourceEdit_)
+        {
+            inlineSourceEdit_->SetVisible(false);
+        }
+        if (auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_))
+        {
+            preview->ClearInlineCard();
+        }
+        if (inlineSourceEdit_ && window_.GetFocusedElement() == inlineSourceEdit_.get())
+        {
+            window_.FocusElement(nullptr);
+        }
+        if (changed)
+        {
+            editor_->ReplaceTextRange(state.sourceStart, state.sourceEnd, replacement);
+            if (TextDocument* document = ActiveDocument())
+            {
+                document->text = editor_->GetText();
+                document->dirty = true;
+            }
+        }
+        if (previewCard_ && previewCard_->IsVisible())
+        {
+            BuildPreview(false);
+        }
+        if (changed)
+        {
+            RefreshTabStrip();
+            UpdateWindowTitle();
+            UpdateStatus();
+        }
+        return delta;
+    }
+
+    void App::AbandonInlineObjectEdit()
+    {
+        if (!inlineEdit_.active)
+        {
+            return;
+        }
+        inlineEdit_ = InlineObjectEditState{};
+        if (inlineSourceEdit_)
+        {
+            inlineSourceEdit_->SetVisible(false);
+        }
+        if (auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_))
+        {
+            preview->ClearInlineCard();
+        }
+        if (inlineSourceEdit_ && window_.GetFocusedElement() == inlineSourceEdit_.get())
+        {
+            window_.FocusElement(nullptr);
+        }
+    }
+
     void App::OpenMathEditor()
     {
         if (!CanInsertMarkdownBlock() || !editor_)
@@ -11115,6 +12720,14 @@ namespace easypad
             || range.contentStart > range.contentEnd || range.contentEnd > range.end)
         {
             return;
+        }
+        if (previewCard_ && previewCard_->IsVisible() && previewEdit_ && inlineSourceEdit_)
+        {
+            StartInlineMathEdit(range);
+            if (inlineEdit_.active)
+            {
+                return;
+            }
         }
         const std::string text = editor_->GetText();
         const std::string initial = trimMarkdownObjectSource(text.substr(range.contentStart,
@@ -11200,6 +12813,14 @@ namespace easypad
             || range.end > editor_->GetText().size())
         {
             return;
+        }
+        if (previewCard_ && previewCard_->IsVisible() && previewEdit_ && inlineSourceEdit_)
+        {
+            StartInlineMermaidEdit(range);
+            if (inlineEdit_.active)
+            {
+                return;
+            }
         }
         MarkdownObjectEditorHost host;
         host.kind = MarkdownObjectKind::MERMAID;

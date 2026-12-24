@@ -873,7 +873,7 @@ namespace easypad
         nameRow->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
         nameRow->AddChild(MakeLabel(L"EasyPad", 26.0f, GetUiPalette().text, true,
             fonts::Role::LATIN));
-        auto version = MakeLabel(L"v2.3.0", 10.5f, GetUiPalette().accent, true,
+        auto version = MakeLabel(L"v2.4.0", 10.5f, GetUiPalette().accent, true,
             fonts::Role::LATIN);
         version->SetBackgroundColor(GetUiPalette().surfaceAlt);
         version->SetBackgroundCornerRadius(8.0f);
@@ -996,6 +996,7 @@ namespace easypad
             { L"插入代码块", { L"Ctrl", L"Shift", L"C" } }
         };
         const std::vector<ShortcutEntry> viewing = {
+            { L"显示/隐藏最近文件侧边栏", { L"Ctrl", L"Shift", L"L" } },
             { L"显示/隐藏侧边栏", { L"Ctrl", L"Shift", L"B" } },
             { L"切换预览", { L"Ctrl", L"Shift", L"V" } },
             { L"自动换行", { L"Alt", L"Z" } },

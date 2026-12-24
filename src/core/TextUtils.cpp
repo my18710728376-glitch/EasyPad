@@ -288,6 +288,43 @@ namespace easypad::text
         return result;
     }
 
+    bool sameTextIgnoringEol(const std::string& a, const std::string& b)
+    {
+        // 流式把 CRLF / CR / LF 统一视为 \n 后逐字符比较，避免为整篇文档分配规范化副本。
+        auto next = [](const std::string& text, std::size_t& pos) -> int
+        {
+            if (pos >= text.size())
+            {
+                return -1;
+            }
+            const char ch = text[pos++];
+            if (ch == '\r')
+            {
+                if (pos < text.size() && text[pos] == '\n')
+                {
+                    ++pos;
+                }
+                return '\n';
+            }
+            return static_cast<unsigned char>(ch);
+        };
+        std::size_t i = 0;
+        std::size_t j = 0;
+        while (true)
+        {
+            const int left = next(a, i);
+            const int right = next(b, j);
+            if (left != right)
+            {
+                return false;
+            }
+            if (left == -1)
+            {
+                return true;
+            }
+        }
+    }
+
     std::string convertEol(const std::string& text, EolStyle eol)
     {
         const std::string normalized = normalizeToLf(text);

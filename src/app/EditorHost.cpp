@@ -2921,6 +2921,12 @@ namespace easypad
             return DefSubclassProc(hwnd, message, wParam, lParam);
         }
 
+        if ((message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK)
+            && self->callbacks_.onEditorMouseDown)
+        {
+            self->callbacks_.onEditorMouseDown();
+        }
+
         // 折叠箭头悬浮：位于可折叠行的箭头区域时叠加 VS Code 风格圆角底并显示手型光标。
         if (message == WM_MOUSEMOVE)
         {

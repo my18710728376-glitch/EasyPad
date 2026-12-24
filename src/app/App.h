@@ -36,6 +36,7 @@ namespace easypad
     class SidebarPanelHost;
     class SidebarToggleIcon;
     class SymbolRowElement;
+    class InlineSourceTextEdit;
 
     /** @brief 主窗口：拦截系统消息，用于「跟随系统明暗」的实时切换。 */
     class AppWindow final : public ZufyUI::Window
@@ -72,6 +73,9 @@ namespace easypad
             EolStyle eol = EolStyle::CRLF;
             std::string text;
             bool dirty = false;
+            /** @brief 最近一次打开/保存时的内容基线：用于按真实内容判断是否存在未保存修改。 */
+            std::string savedText;
+            bool hasSavedText = false;
             int viewMode = 0;   // 0 = 编辑，1 = 分屏，2 = 预览
             std::size_t caret = 0;
             uint32_t tabColor = 0;  // 0xRRGGBB 标签颜色，0 = 跟随主题默认
@@ -97,6 +101,8 @@ namespace easypad
         bool SaveDocument(int index, bool saveAs);
         /** @brief 导出文档包：复制当前文档与引用的图片（本地复制、远程下载）到目标目录，引用改写为相对路径。 */
         void ExportDocumentBundle();
+        /** @brief 用当前内容与保存基线比对，刷新真实脏状态并返回是否确有未保存修改。 */
+        bool RefreshDocumentDirty(int index);
         bool RequestCloseDocument(int index);
         /** @brief 关闭指定标签左侧 / 右侧 / 其他标签；用户取消时停止后续关闭。 */
         void CloseTabsToLeft(int index);
@@ -230,6 +236,18 @@ namespace easypad
         void UpdateSidebarTabs();
         /** @brief 同步主视图侧边栏显隐入口的激活态配色。 */
         void UpdateSidebarToggleVisual();
+        /** @brief 记录一次磁盘文件打开/保存：去重前置并异步持久化到会话文件。 */
+        void RecordRecentFile(const std::wstring& path);
+        /** @brief 按 recentFiles_ 重建左侧历史文件列表。 */
+        void RebuildRecentFileRows();
+        /** @brief 展开 / 收起左侧历史文件侧边栏；animate=false 用于启动初始化。 */
+        void SetRecentSidebarExpanded(bool expanded, bool animate = true);
+        /** @brief 切换左侧历史文件侧边栏展开状态。 */
+        void ToggleRecentSidebar();
+        /** @brief 左侧历史文件侧边栏目标宽度：展开 200，收起保留 36 窄条。 */
+        float RecentSidebarTargetWidth() const;
+        /** @brief 同步左侧历史文件侧边栏按钮与文字配色。 */
+        void StyleRecentSidebarButtons();
         /** @brief 切换单条大纲的展开 / 收起状态。 */
         void ToggleOutlineExpanded(int index);
         /** @brief 一键展开或收起所有含子级的章节。 */
@@ -270,10 +288,23 @@ namespace easypad
         void OpenMathEditor();
         /** @brief 打开 Mermaid 编辑器：光标在围栏块内时编辑，否则插入新图表。 */
         void OpenMermaidEditor();
-        /** @brief 打开指定源码范围的数学公式编辑器。 */
+        /** @brief 打开指定源码范围的数学公式编辑器（预览可见时进入内联实时编辑）。 */
         void OpenMathEditorForRange(const MarkdownMathRange& range);
-        /** @brief 打开指定源码范围的 Mermaid 编辑器。 */
+        /** @brief 打开指定源码范围的 Mermaid 编辑器（预览可见时进入内联实时编辑）。 */
         void OpenMermaidEditorForRange(const MarkdownMermaidRange& range);
+        /** @brief 在预览中就地开始编辑公式或 Mermaid 图表。 */
+        void StartInlineMathEdit(const MarkdownMathRange& range);
+        void StartInlineMermaidEdit(const MarkdownMermaidRange& range);
+        /** @brief 退出内联编辑并写回草稿；返回写回造成的源码长度变化量。 */
+        std::ptrdiff_t FinishInlineObjectEdit();
+        /** @brief 丢弃内联编辑状态（目标对象已消失时使用），不写回、不重建预览。 */
+        void AbandonInlineObjectEdit();
+        /** @brief 内联源码编辑框内容变化：刷新实时预览卡片与校验结果。 */
+        void OnInlineSourceChanged();
+        /** @brief 按当前草稿重新计算并更新预览卡片（不重建整篇预览）。 */
+        void RefreshInlineObjectCard();
+        /** @brief 同步内联源码编辑框的主题配色。 */
+        void StyleInlineSourceEditor();
         /** @brief 把源码替换作为单个撤销步骤写回，并同步文档状态与预览。 */
         void ApplyMarkdownSourceEdit(std::size_t from, std::size_t to,
             const std::string& replacement);
@@ -379,10 +410,46 @@ namespace easypad
         int splitSyncEditorTopLine_ = 0;
         float splitSyncPreviewOffset_ = 0.0f;
         std::shared_ptr<ZufyUI::TextEdit> previewEdit_;
+        /** @brief 预览内联源码编辑框：点击公式 / Mermaid 图表后嵌入预览卡片上方。 */
+        std::shared_ptr<InlineSourceTextEdit> inlineSourceEdit_;
+        /** @brief 预览内联编辑状态：仅允许一个对象处于编辑态，草稿在退出时写回源码。 */
+        struct InlineObjectEditState
+        {
+            bool active = false;
+            MarkdownObjectKind kind = MarkdownObjectKind::MATH_DISPLAY;
+            std::size_t sourceStart = std::string::npos;
+            std::size_t sourceEnd = std::string::npos;
+            std::size_t contentStart = std::string::npos;
+            std::size_t contentEnd = std::string::npos;
+            bool multiline = false;
+            MarkdownMermaidRange mermaidRange;
+            int cardLine = -1;
+        };
+        InlineObjectEditState inlineEdit_;
+        bool inlineUpdatingSource_ = false;
         /** @brief 编辑器自定义纵向滚动条：与预览使用同一 ScrollBar 实现与主题色。 */
         std::shared_ptr<ZufyUI::ScrollBar> editorScroll_;
-        /** @brief 右侧侧边栏：与编辑区同高的右侧栏，宽度随窗口响应式调整。 */
+        /** @brief 工作区行：左侧历史文件侧边栏 + 编辑/预览工作区 + 右侧大纲侧边栏。 */
         std::shared_ptr<ZufyUI::RowBox> workspaceRow_;
+        /** @brief 左侧历史文件侧边栏：默认完全隐藏，由工具栏开关 / 状态栏按钮 / 快捷键展开。 */
+        std::shared_ptr<ZufyUI::Card> recentSidebar_;
+        std::shared_ptr<ZufyUI::ColumnBox> recentExpandedColumn_;
+        std::shared_ptr<ZufyUI::ScrollViewer> recentScroll_;
+        std::shared_ptr<ZufyUI::ColumnBox> recentList_;
+        std::shared_ptr<ZufyUI::Label> recentTitleLabel_;
+        std::shared_ptr<ZufyUI::Label> recentEmptyLabel_;
+        std::shared_ptr<ZufyUI::Button> recentCollapseButton_;
+        std::vector<std::shared_ptr<ZufyUI::Button>> recentFileButtons_;
+        /** @brief 最近打开过的磁盘文件路径（最新在前、去重、上限 30 条）。 */
+        std::vector<std::wstring> recentFiles_;
+        /** @brief 左侧历史文件侧边栏是否展开（默认隐藏）。 */
+        bool recentSidebarExpanded_ = false;
+        /** @brief 顶部工具栏与视图菜单中的左侧历史边栏开关。 */
+        std::shared_ptr<ZufyUI::Button> recentSidebarToggleButton_;
+        std::shared_ptr<SidebarToggleIcon> recentSidebarToggleIcon_;
+        std::shared_ptr<ZufyUI::MenuItem> recentSidebarMenuItem_;
+        /** @brief 状态栏左下角固定快捷按钮：展开最近文件侧边栏。 */
+        std::shared_ptr<ZufyUI::Button> statusRecentButton_;
         std::shared_ptr<ZufyUI::Card> outlineSidebar_;
         std::shared_ptr<ZufyUI::ScrollViewer> outlineScroll_;
         std::shared_ptr<ZufyUI::ColumnBox> outlineList_;

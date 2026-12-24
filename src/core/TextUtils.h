@@ -25,6 +25,9 @@ namespace easypad::text
     /** @brief 把所有换行符统一为 LF。 */
     std::string normalizeToLf(const std::string& text);
 
+    /** @brief 忽略换行风格差异（CRLF / LF / CR）比较两段文本内容是否一致。 */
+    bool sameTextIgnoringEol(const std::string& a, const std::string& b);
+
     /** @brief 把文本换行符统一为指定风格。 */
     std::string convertEol(const std::string& text, EolStyle eol);
 

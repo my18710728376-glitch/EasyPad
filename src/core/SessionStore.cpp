@@ -250,6 +250,15 @@ namespace easypad
                 documents.push_back(std::move(item));
             }
             root["documents"] = std::move(documents);
+            OrderedJson recentFiles = OrderedJson::array();
+            for (const std::wstring& path : state.recentFiles)
+            {
+                if (!path.empty())
+                {
+                    recentFiles.push_back(text::wideToUtf8(path));
+                }
+            }
+            root["recentFiles"] = std::move(recentFiles);
             const std::string payload = root.dump();
 
             const std::filesystem::path target(filePath);
@@ -362,6 +371,24 @@ namespace easypad
                     document.caret = document.text.size();
                 }
                 loaded.documents.push_back(std::move(document));
+            }
+
+            // 最近文件为后续新增字段：旧会话文件缺失时保持空列表。
+            if (const auto recent = root.find("recentFiles");
+                recent != root.end() && recent->is_array())
+            {
+                for (const OrderedJson& item : *recent)
+                {
+                    if (!item.is_string())
+                    {
+                        continue;
+                    }
+                    const std::wstring recentPath = text::utf8ToWide(item.get<std::string>());
+                    if (!recentPath.empty())
+                    {
+                        loaded.recentFiles.push_back(recentPath);
+                    }
+                }
             }
 
             loaded.activeIndex = root.value("activeIndex", -1);

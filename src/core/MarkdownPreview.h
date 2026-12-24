@@ -26,7 +26,8 @@ namespace easypad
         MATH_DISPLAY,   /**< 块级数学公式（居中显示）。 */
         IMAGE,          /**< 图片占位行（由预览控件加载并绘制图片）。 */
         MERMAID,        /**< Mermaid 流程图占位行（由预览控件绘制流程图）。 */
-        FOOTNOTE        /**< 文末脚注定义段落。 */
+        FOOTNOTE,       /**< 文末脚注定义段落。 */
+        DETAILS_SUMMARY /**< <details><summary> 折叠块标题行。 */
     };
 
     /** @brief 预览文本片段的内联样式（可叠加）。 */

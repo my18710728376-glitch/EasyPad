@@ -123,6 +123,19 @@ namespace
     };
 }
 
+TEST_CASE("文本工具：真实内容变更判定忽略换行风格差异", "[text]")
+{
+    using namespace easypad;
+
+    REQUIRE(text::sameTextIgnoringEol("a\nb\n", "a\r\nb\r\n"));
+    REQUIRE(text::sameTextIgnoringEol("a\rb", "a\nb"));
+    REQUIRE(text::sameTextIgnoringEol("", ""));
+    REQUIRE(text::sameTextIgnoringEol("\r\n", "\n"));
+    REQUIRE_FALSE(text::sameTextIgnoringEol("a\nb", "a\nc"));
+    REQUIRE_FALSE(text::sameTextIgnoringEol("a\nb", "a\nb\n"));
+    REQUIRE_FALSE(text::sameTextIgnoringEol("abc", "ab"));
+}
+
 TEST_CASE("文本工具：语言识别与位置换算", "[text]")
 {
     using namespace easypad;
@@ -659,6 +672,286 @@ TEST_CASE("Markdown 预览：标题、任务、代码与内联样式", "[markdow
     REQUIRE(strongFound);
     REQUIRE(linkFound);
     REQUIRE(codeFound);
+}
+
+TEST_CASE("Markdown 预览：details/summary 折叠块", "[markdown][html]")
+{
+    using namespace easypad;
+
+    const std::string markdown =
+        "<details><summary>引用 11 篇资料作为参考</summary>\n\n"
+        "1. [资料一](https://example.com/1)\n"
+        "2. [资料二](https://example.com/2)\n\n"
+        "</details>\n\n"
+        "（注：文档部分内容可能由 AI 生成）\n";
+
+    const PreviewDocument document = buildMarkdownPreview(markdown);
+    // 裸 HTML 标签不得出现在渲染文本中
+    for (const PreviewLine& line : document.lines)
+    {
+        for (const PreviewRun& run : line.runs)
+        {
+            CHECK(run.text.find(L"<details") == std::wstring::npos);
+            CHECK(run.text.find(L"</details") == std::wstring::npos);
+            CHECK(run.text.find(L"<summary") == std::wstring::npos);
+            CHECK(run.text.find(L"</summary") == std::wstring::npos);
+        }
+    }
+    REQUIRE(hasLineWith(document, PreviewLineStyle::DETAILS_SUMMARY, L"引用 11 篇资料作为参考"));
+    // 折叠块内列表与后续正文保留
+    REQUIRE(hasLineWith(document, PreviewLineStyle::LIST_ITEM, L"资料一"));
+    REQUIRE(hasLineWith(document, PreviewLineStyle::LIST_ITEM, L"资料二"));
+    REQUIRE(hasLineWith(document, PreviewLineStyle::PARAGRAPH, L"（注：文档部分内容可能由 AI 生成）"));
+    bool markerFound = false;
+    for (const PreviewLine& line : document.lines)
+    {
+        if (line.style != PreviewLineStyle::DETAILS_SUMMARY)
+        {
+            continue;
+        }
+        for (const PreviewRun& run : line.runs)
+        {
+            markerFound = markerFound
+                || (run.style.marker && run.text.find(L"\u25B8") != std::wstring::npos);
+        }
+    }
+    CHECK(markerFound);
+
+    // 多行形式、open 属性与 summary 内联粗体
+    const std::string multiline =
+        "<details open>\n"
+        "<summary>**多行**折叠标题</summary>\n\n"
+        "折叠内容段落。\n\n"
+        "</details>\n";
+    const PreviewDocument nested = buildMarkdownPreview(multiline);
+    REQUIRE(hasLineWith(nested, PreviewLineStyle::PARAGRAPH, L"折叠内容段落。"));
+    bool summaryTextFound = false;
+    for (const PreviewLine& line : nested.lines)
+    {
+        if (line.style != PreviewLineStyle::DETAILS_SUMMARY)
+        {
+            continue;
+        }
+        std::wstring text;
+        for (const PreviewRun& run : line.runs)
+        {
+            text += run.text;
+        }
+        summaryTextFound = summaryTextFound || text.find(L"多行折叠标题") != std::wstring::npos;
+    }
+    REQUIRE(summaryTextFound);
+    for (const PreviewLine& line : nested.lines)
+    {
+        for (const PreviewRun& run : line.runs)
+        {
+            CHECK(run.text.find(L'<') == std::wstring::npos);
+            CHECK(run.text.find(L'>') == std::wstring::npos);
+        }
+    }
+    bool strongKept = false;
+    for (const PreviewLine& line : nested.lines)
+    {
+        if (line.style != PreviewLineStyle::DETAILS_SUMMARY)
+        {
+            continue;
+        }
+        for (const PreviewRun& run : line.runs)
+        {
+            strongKept = strongKept || (run.style.strong && run.text.find(L"多行") != std::wstring::npos);
+        }
+    }
+    CHECK(strongKept);
+
+    // 代码块内的 <details> 原样保留
+    const std::string code = "```html\n<details><summary>x</summary></details>\n```\n";
+    const PreviewDocument coded = buildMarkdownPreview(code);
+    REQUIRE(hasLineWith(coded, PreviewLineStyle::CODE, L"<details><summary>x</summary></details>"));
+}
+
+TEST_CASE("Markdown 预览：标准语法与 Werfs 文档关键片段回归", "[markdown][regression]")
+{
+    using namespace easypad;
+
+    const std::string markdown =
+        "# 一级\n\n## 二级\n\n### 三级\n\n#### 四级\n\n##### 五级\n\n###### 六级\n\n"
+        "Setext 一级\n===========\n\nSetext 二级\n-----------\n\n"
+        "普通段落，含 **粗体**、*斜体*、~~删除线~~、`行内代码`、"
+        "[链接](https://example.com \"标题\") 与 <https://autolink.example.com>。\n\n"
+        "两空格换行  \n第二行。\n\n"
+        "反斜杠换行\\\n第三行。\n\n"
+        "> 引用第一行\n> 引用第二行\n>\n> > 嵌套引用\n\n"
+        "- 无序项 1\n- 无序项 2\n  - 嵌套项 2.1\n\n"
+        "1. 有序项 1\n2. 有序项 2\n   1. 嵌套有序 2.1\n\n"
+        "3. 从 3 开始\n4. 下一项\n\n"
+        "- [ ] 未完成\n- [x] 已完成\n\n"
+        "```cpp\nint main() { return 42; }\n```\n\n"
+        "| 左对齐 | 居中 | 右对齐 | 默认 |\n"
+        "|:-------|:----:|-------:|------|\n"
+        "| 左 | 中 | 右 | 默认 |\n"
+        "| 转义 \\| 竖线 | 中文宽度测试 | 123 | 结束 |\n\n"
+        "---\n\n"
+        "（注：文档部分内容可能由 AI 生成）\n";
+
+    const PreviewDocument document = buildMarkdownPreview(markdown);
+    REQUIRE(hasLineWith(document, PreviewLineStyle::HEADING_1, L"一级"));
+    REQUIRE(hasLineWith(document, PreviewLineStyle::HEADING_2, L"二级"));
+    REQUIRE(hasLineWith(document, PreviewLineStyle::HEADING_3, L"三级"));
+    REQUIRE(hasLineWith(document, PreviewLineStyle::HEADING_4, L"四级"));
+    REQUIRE(hasLineWith(document, PreviewLineStyle::HEADING_5, L"五级"));
+    REQUIRE(hasLineWith(document, PreviewLineStyle::HEADING_6, L"六级"));
+    REQUIRE(hasLineWith(document, PreviewLineStyle::HEADING_1, L"Setext 一级"));
+    REQUIRE(hasLineWith(document, PreviewLineStyle::HEADING_2, L"Setext 二级"));
+    REQUIRE(hasLineWith(document, PreviewLineStyle::LIST_ITEM, L"\u2610"));
+    REQUIRE(hasLineWith(document, PreviewLineStyle::LIST_ITEM, L"\u2611"));
+    REQUIRE(hasLineWith(document, PreviewLineStyle::HORIZONTAL_RULE, L"\u2500"));
+    REQUIRE(hasLineWith(document, PreviewLineStyle::PARAGRAPH, L"第二行。"));
+    REQUIRE(hasLineWith(document, PreviewLineStyle::PARAGRAPH, L"第三行。"));
+    REQUIRE(hasLineWith(document, PreviewLineStyle::QUOTE, L"引用第一行 引用第二行"));
+    REQUIRE(hasLineWith(document, PreviewLineStyle::QUOTE, L"嵌套引用"));
+
+    bool strongFound = false;
+    bool emphasisFound = false;
+    bool strikeFound = false;
+    bool codeFound = false;
+    bool linkFound = false;
+    bool autolinkFound = false;
+    bool keywordFound = false;
+    bool numberFound = false;
+    for (const PreviewLine& line : document.lines)
+    {
+        for (const PreviewRun& run : line.runs)
+        {
+            strongFound = strongFound || (run.style.strong && run.text.find(L"粗体") != std::wstring::npos);
+            emphasisFound = emphasisFound || (run.style.emphasis && run.text.find(L"斜体") != std::wstring::npos);
+            strikeFound = strikeFound
+                || (run.style.strikethrough && run.text.find(L"删除线") != std::wstring::npos);
+            codeFound = codeFound || (run.style.code && run.text.find(L"行内代码") != std::wstring::npos);
+            linkFound = linkFound || (run.style.link && run.text.find(L"链接") != std::wstring::npos
+                && run.linkUrl == L"https://example.com");
+            autolinkFound = autolinkFound || (run.style.link
+                && run.linkUrl == L"https://autolink.example.com");
+            keywordFound = keywordFound || (run.style.codeKeyword && run.text.find(L"int") != std::wstring::npos);
+            numberFound = numberFound || (run.style.codeNumber && run.text.find(L"42") != std::wstring::npos);
+        }
+    }
+    REQUIRE(strongFound);
+    REQUIRE(emphasisFound);
+    REQUIRE(strikeFound);
+    REQUIRE(codeFound);
+    REQUIRE(linkFound);
+    REQUIRE(autolinkFound);
+    REQUIRE(keywordFound);
+    REQUIRE(numberFound);
+
+    REQUIRE(document.tables.size() == 1);
+    const PreviewTableGrid& grid = document.tables.front();
+    REQUIRE(grid.rowCount == 3);
+    REQUIRE(grid.columnCount == 4);
+    REQUIRE(grid.cells.size() == 12);
+    CHECK(grid.cells[0].alignment == PreviewTableAlignment::LEFT);
+    CHECK(grid.cells[1].alignment == PreviewTableAlignment::CENTER);
+    CHECK(grid.cells[2].alignment == PreviewTableAlignment::RIGHT);
+    CHECK(grid.cells[3].alignment == PreviewTableAlignment::DEFAULT);
+    std::wstring escapedCell;
+    for (const PreviewRun& run : grid.cells[8].runs)
+    {
+        escapedCell += run.text;
+    }
+    CHECK(escapedCell == L"转义 | 竖线");
+
+    // Werfs 文档片段：转义下划线/星号保持字面量，粗体编号段与续行属于同一段落。
+    const std::string werfs =
+        "> 说明：资料（README/CODE\\_PLAN/官网）里没有明确写出这条。\n\n"
+        "| 层 | Werfs（推测：脏瓦片） | KerneTile（瓦片渲染内核） |\n"
+        "|---|---|---|\n"
+        "| 瓦片干什么 | 标记“哪块区域要重画” | 场景图元先 **binning** 到瓦片 |\n\n"
+        "**1. 没有场景图 / 图元分箱（binning）层**\n"
+        "D2D 是“你调 DrawXxx 它立刻画”。\n\n"
+        "- **WAML 加载期静态校验**（行列号+建议）更友好。\n"
+        "- \\*\\*确定性渲染快照（SHA 一致）\\*\\*用于回归，这点很多自研引擎都没有。\n\n"
+        "1. 把 `PaintCtx` 从“D2D 命令转发”升级为**图元 IR（中间表示）**。\n"
+        "2. 在图元 IR 上加 **binning + 脏瓦片追踪**。\n\n"
+        "<details><summary>引用 11 篇资料作为参考</summary>\n\n"
+        "1. [GPU 渲染管线和硬件架构浅谈](https://cloud.tencent.com/developer/article/2016951)\n\n"
+        "</details>\n";
+    const PreviewDocument werfsDoc = buildMarkdownPreview(werfs);
+    REQUIRE(hasLineWith(werfsDoc, PreviewLineStyle::QUOTE, L"CODE_PLAN"));
+    REQUIRE(hasLineWith(werfsDoc, PreviewLineStyle::DETAILS_SUMMARY, L"引用 11 篇资料作为参考"));
+    REQUIRE(hasLineWith(werfsDoc, PreviewLineStyle::LIST_ITEM, L"GPU 渲染管线和硬件架构浅谈"));
+    // 粗体编号段与紧随的普通行按 CommonMark 软换行合并为同一段落
+    bool mergedParagraph = false;
+    for (const PreviewLine& line : werfsDoc.lines)
+    {
+        if (line.style != PreviewLineStyle::PARAGRAPH)
+        {
+            continue;
+        }
+        std::wstring text;
+        bool strongTitle = false;
+        for (const PreviewRun& run : line.runs)
+        {
+            text += run.text;
+            strongTitle = strongTitle
+                || (run.style.strong && run.text.find(L"1. 没有场景图") != std::wstring::npos);
+        }
+        if (strongTitle && text.find(L"D2D 是“你调 DrawXxx 它立刻画”。") != std::wstring::npos)
+        {
+            mergedParagraph = true;
+        }
+    }
+    REQUIRE(mergedParagraph);
+    // 转义星号显示为字面量 **...**，不能产生粗体 run
+    bool escapedStarsFound = false;
+    for (const PreviewLine& line : werfsDoc.lines)
+    {
+        if (line.style != PreviewLineStyle::LIST_ITEM)
+        {
+            continue;
+        }
+        std::wstring text;
+        bool anyStrong = false;
+        for (const PreviewRun& run : line.runs)
+        {
+            text += run.text;
+            anyStrong = anyStrong || run.style.strong;
+        }
+        if (text.find(L"**确定性渲染快照（SHA 一致）**用于回归") != std::wstring::npos)
+        {
+            escapedStarsFound = true;
+            CHECK_FALSE(anyStrong);
+        }
+    }
+    REQUIRE(escapedStarsFound);
+    // 列表项内的行内代码与粗体保留
+    bool listCodeFound = false;
+    bool listStrongFound = false;
+    for (const PreviewLine& line : werfsDoc.lines)
+    {
+        if (line.style != PreviewLineStyle::LIST_ITEM)
+        {
+            continue;
+        }
+        for (const PreviewRun& run : line.runs)
+        {
+            listCodeFound = listCodeFound
+                || (run.style.code && run.text.find(L"PaintCtx") != std::wstring::npos);
+            listStrongFound = listStrongFound
+                || (run.style.strong && run.text.find(L"图元 IR（中间表示）") != std::wstring::npos);
+        }
+    }
+    REQUIRE(listCodeFound);
+    REQUIRE(listStrongFound);
+    REQUIRE(werfsDoc.tables.size() == 1);
+    const PreviewTableGrid& werfsGrid = werfsDoc.tables.front();
+    REQUIRE(werfsGrid.rowCount == 2);
+    REQUIRE(werfsGrid.columnCount == 3);
+    bool tableStrongFound = false;
+    for (const PreviewRun& run : werfsGrid.cells[5].runs)
+    {
+        tableStrongFound = tableStrongFound
+            || (run.style.strong && run.text.find(L"binning") != std::wstring::npos);
+    }
+    REQUIRE(tableStrongFound);
 }
 
 TEST_CASE("Markdown 删除线：嵌套、单/双波浪线、转义、未闭合与代码隔离", "[markdown][inline]")
@@ -1850,6 +2143,50 @@ TEST_CASE("会话：标签颜色缺失或非法时回退默认", "[session]")
     REQUIRE(LoadSessionState(path.wstring(), reloaded, error));
     REQUIRE(reloaded.documents.size() == 1);
     REQUIRE(reloaded.documents[0].tabColor == 0);
+
+    std::error_code code;
+    std::filesystem::remove(path, code);
+}
+
+TEST_CASE("会话：最近文件列表往返保留顺序且旧文件默认空", "[session]")
+{
+    using namespace easypad;
+
+    const std::filesystem::path path =
+        std::filesystem::temp_directory_path() / "easypad-session-recent.json";
+
+    SessionState state;
+    state.activeIndex = 0;
+    SessionDocumentState document;
+    document.name = L"a.md";
+    document.text = "x";
+    state.documents.push_back(document);
+    state.recentFiles = {
+        L"C:\\docs\\最新.md",
+        L"C:\\docs\\with space\\b.md",
+        L"",
+        L"D:\\work\\c.md",
+    };
+
+    std::string error;
+    REQUIRE(SaveSessionState(state, path.wstring(), error));
+
+    SessionState loaded;
+    REQUIRE(LoadSessionState(path.wstring(), loaded, error));
+    REQUIRE(loaded.recentFiles.size() == 3);
+    REQUIRE(loaded.recentFiles[0] == L"C:\\docs\\最新.md");
+    REQUIRE(loaded.recentFiles[1] == L"C:\\docs\\with space\\b.md");
+    REQUIRE(loaded.recentFiles[2] == L"D:\\work\\c.md");
+
+    // 旧版本会话文件缺少 recentFiles 字段时保持空列表。
+    {
+        std::ofstream legacy(path, std::ios::binary | std::ios::trunc);
+        legacy << "{\"version\":1,\"activeIndex\":0,\"documents\":["
+               << "{\"name\":\"a.txt\",\"text\":\"x\"}]}";
+    }
+    SessionState legacyLoaded;
+    REQUIRE(LoadSessionState(path.wstring(), legacyLoaded, error));
+    REQUIRE(legacyLoaded.recentFiles.empty());
 
     std::error_code code;
     std::filesystem::remove(path, code);

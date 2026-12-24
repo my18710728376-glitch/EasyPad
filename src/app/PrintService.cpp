@@ -485,6 +485,11 @@ namespace easypad
                 spec.italic = true;
                 spec.color = RgbOf(kAccentColor);
                 break;
+            case PreviewLineStyle::DETAILS_SUMMARY:
+                spec.pt10 = 120;
+                spec.bold = true;
+                spec.color = RgbOf(kAccentColor);
+                break;
             case PreviewLineStyle::CODE:
                 spec.mono = true;
                 spec.pt10 = 95;
