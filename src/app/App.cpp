@@ -2542,7 +2542,7 @@ namespace easypad
             std::wstring alt;
         };
 
-        /** @brief 预览中的代码块（用于右上角复制 / 折叠按钮）。 */
+        /** @brief 预览中的代码块（用于右上角复制 / 折叠按钮与底部展开提示）。 */
         struct PreviewEmbeddedCode
         {
             int firstLine = 0;
@@ -2550,6 +2550,10 @@ namespace easypad
             std::wstring text;
             int blockId = -1;
             bool folded = false;
+            bool foldable = false;
+            int totalLineCount = 0;
+            int hiddenLineCount = 0;
+            int footerLine = -1;   // 折叠状态下底部「展开全部」提示占据的预览行，-1 表示无
         };
 
         /** @brief 远程图片后台下载结果；析构函数省略：detached 线程可能在退出时仍写入。 */
@@ -2842,6 +2846,13 @@ namespace easypad
     class PreviewTextEdit final : public ZufyUI::TextEdit
     {
     public:
+        PreviewTextEdit()
+        {
+            // 正文区通过左右 margin 居中收窄，滚动条需越过正文边界贴到卡片最右侧显示，
+            // 因此作为浮层（DrawAfterLayout）绘制，避免被子元素边界裁掉。
+            SetVerticalScrollBarOverlay(true);
+        }
+
         /** @param right 滚动条右边缘在窗口客户区中的 x 坐标。 */
         void SetScrollBarRight(float right) { scrollBarRight_ = right; }
 
@@ -3000,6 +3011,7 @@ namespace easypad
             embeddedCheckboxes_ = std::move(checkboxes);
             hoveredCodeBlock_ = -1;
             hoveredCodeFoldBlock_ = -1;
+            hoveredCodeFooterBlock_ = -1;
             copiedCodeBlock_ = -1;
             copyFeedbackTimer_ = 0.0f;
             RequestRepaint();
@@ -3077,6 +3089,14 @@ namespace easypad
             ArrangeInlineEditor();
             DrawEmbedded(renderTarget);
             DrawRevealVeil(renderTarget);
+            // 浮层滚动条在内容首次溢出时才可见：可见性变化后请求一次重排，让窗口层收集到浮层元素。
+            const auto& children = GetChildren();
+            const bool barVisible = !children.empty() && children[0] && children[0]->IsVisible();
+            if (barVisible != overlayScrollBarVisible_)
+            {
+                overlayScrollBarVisible_ = barVisible;
+                InvalidateLayout();
+            }
         }
 
         ZufyUI::UIElement* HitTest(float x, float y) override
@@ -3130,11 +3150,21 @@ namespace easypad
                     return;
                 }
             }
+            const int footerIndex = CodeBlockFooterAt(x, y);
+            if (footerIndex >= 0)
+            {
+                const PreviewEmbeddedCode& block = embeddedCode_[static_cast<std::size_t>(footerIndex)];
+                if (onToggleCodeFold && block.blockId >= 0)
+                {
+                    onToggleCodeFold(block.blockId);
+                }
+                return;
+            }
             const int foldIndex = CodeBlockFoldButtonAt(x, y);
             if (foldIndex >= 0)
             {
                 const PreviewEmbeddedCode& block = embeddedCode_[static_cast<std::size_t>(foldIndex)];
-                if (onToggleCodeFold && block.blockId >= 0)
+                if (onToggleCodeFold && block.foldable && block.blockId >= 0)
                 {
                     onToggleCodeFold(block.blockId);
                 }
@@ -3182,7 +3212,14 @@ namespace easypad
                 hoveredCodeFoldBlock_ = hoveredFold;
                 RequestRepaint();
             }
-            if ((overInlineCopy || hovered >= 0 || hoveredFold >= 0) && GetWindow() != nullptr)
+            const int hoveredFooter = CodeBlockFooterAt(x, y);
+            if (hoveredFooter != hoveredCodeFooterBlock_)
+            {
+                hoveredCodeFooterBlock_ = hoveredFooter;
+                RequestRepaint();
+            }
+            if ((overInlineCopy || hovered >= 0 || hoveredFold >= 0 || hoveredFooter >= 0)
+                && GetWindow() != nullptr)
             {
                 SetCursor(LoadCursor(nullptr, IDC_HAND));
             }
@@ -3191,10 +3228,12 @@ namespace easypad
         void OnMouseLeave() override
         {
             ZufyUI::TextEdit::OnMouseLeave();
-            if (hoveredCodeBlock_ != -1 || hoveredCodeFoldBlock_ != -1 || hoveredInlineCopy_)
+            if (hoveredCodeBlock_ != -1 || hoveredCodeFoldBlock_ != -1
+                || hoveredCodeFooterBlock_ != -1 || hoveredInlineCopy_)
             {
                 hoveredCodeBlock_ = -1;
                 hoveredCodeFoldBlock_ = -1;
+                hoveredCodeFooterBlock_ = -1;
                 hoveredInlineCopy_ = false;
                 RequestRepaint();
             }
@@ -3267,9 +3306,26 @@ namespace easypad
         static constexpr float kCodeButtonGap = 6.0f;
         static constexpr float kRevealDuration = 0.22f;
 
-        /** @brief 代码块复制按钮矩形（位于代码块头部右上角，与 DrawEmbedded 的坐标换算一致）。 */
+        /** @brief 代码块折叠按钮矩形：位于代码块头部最右侧（与 DrawEmbedded 的坐标换算一致）。 */
+        ZufyUI::Rect CodeBlockFoldButtonRect(const PreviewEmbeddedCode& block)
+        {
+            const ZufyUI::Rect area = GetArrangedRect();
+            const float contentTop = area.y + 2.0f - GetScrollOffsetY();
+            const float top = contentTop + GetLineTopOffsetY(block.firstLine);
+            const float right = area.x + area.width - 8.0f - 6.0f;
+            return ZufyUI::Rect(right - kCodeFoldButtonWidth, top, kCodeFoldButtonWidth,
+                kCodeCopyButtonHeight);
+        }
+
+        /** @brief 代码块复制按钮矩形：可折叠代码块的复制按钮紧邻折叠按钮左侧，否则位于最右侧。 */
         ZufyUI::Rect CodeBlockButtonRect(const PreviewEmbeddedCode& block)
         {
+            if (block.foldable)
+            {
+                const ZufyUI::Rect fold = CodeBlockFoldButtonRect(block);
+                return ZufyUI::Rect(fold.x - kCodeButtonGap - kCodeCopyButtonWidth, fold.y,
+                    kCodeCopyButtonWidth, kCodeCopyButtonHeight);
+            }
             const ZufyUI::Rect area = GetArrangedRect();
             const float contentTop = area.y + 2.0f - GetScrollOffsetY();
             const float top = contentTop + GetLineTopOffsetY(block.firstLine);
@@ -3278,12 +3334,59 @@ namespace easypad
                 kCodeCopyButtonHeight);
         }
 
-        /** @brief 代码块折叠按钮矩形：紧邻复制按钮左侧。 */
-        ZufyUI::Rect CodeBlockFoldButtonRect(const PreviewEmbeddedCode& block)
+        /** @brief 折叠代码块底部「展开全部」提示文案，明确标注已折叠行数与总行数。 */
+        std::wstring CodeFoldFooterText(const PreviewEmbeddedCode& block) const
         {
-            const ZufyUI::Rect copy = CodeBlockButtonRect(block);
-            return ZufyUI::Rect(copy.x - kCodeButtonGap - kCodeFoldButtonWidth, copy.y,
-                kCodeFoldButtonWidth, kCodeCopyButtonHeight);
+            return L"\u25BE \u5DF2\u6298\u53E0 " + std::to_wstring(block.hiddenLineCount)
+                + L" \u884C \u00B7 \u5C55\u5F00\u5168\u90E8 "
+                + std::to_wstring(block.totalLineCount) + L" \u884C";
+        }
+
+        /** @brief 折叠代码块底部提示胶囊矩形（水平居中于正文区域）。 */
+        ZufyUI::Rect CodeBlockFooterRect(const PreviewEmbeddedCode& block)
+        {
+            if (block.footerLine < 0)
+            {
+                return ZufyUI::Rect(0.0f, 0.0f, 0.0f, 0.0f);
+            }
+            const ZufyUI::Rect area = GetArrangedRect();
+            const float contentTop = area.y + 2.0f - GetScrollOffsetY();
+            const float lineTop = contentTop + GetLineTopOffsetY(block.footerLine);
+            const float nextTop = contentTop + GetLineTopOffsetY(block.footerLine + 1);
+            const float lineHeight = std::max(28.0f, nextTop - lineTop);
+            const ZufyUI::FontSpec footerFont = MakeFont(11.5f, false, false, fonts::Role::UI);
+            const std::wstring text = CodeFoldFooterText(block);
+            const float textWidth = MeasurePreviewTextWidth(text, footerFont);
+            const float width = std::min(std::max(120.0f, textWidth + 30.0f),
+                std::max(48.0f, area.width - 24.0f));
+            constexpr float height = 24.0f;
+            const float contentLeft = area.x + 4.0f;
+            const float contentWidth = std::max(0.0f, area.width - 16.0f);
+            const float x = contentLeft + (contentWidth - width) * 0.5f;
+            const float y = lineTop + (lineHeight - height) * 0.5f;
+            return ZufyUI::Rect(x, y, width, height);
+        }
+
+        /** @brief 返回落在底部「展开全部」提示上的折叠代码块下标；未命中返回 -1。 */
+        int CodeBlockFooterAt(float x, float y)
+        {
+            const int index = CodeBlockIndexAtY(y);
+            if (index < 0)
+            {
+                return -1;
+            }
+            const PreviewEmbeddedCode& block = embeddedCode_[static_cast<std::size_t>(index)];
+            if (!block.folded || block.footerLine < 0)
+            {
+                return -1;
+            }
+            const ZufyUI::Rect rect = CodeBlockFooterRect(block);
+            if (x >= rect.x && x <= rect.x + rect.width
+                && y >= rect.y && y <= rect.y + rect.height)
+            {
+                return index;
+            }
+            return -1;
         }
 
         /** @brief 二分定位指定纵坐标所在行的代码块下标；未命中返回 -1。 */
@@ -3338,8 +3441,12 @@ namespace easypad
             {
                 return -1;
             }
-            const ZufyUI::Rect rect = CodeBlockFoldButtonRect(
-                embeddedCode_[static_cast<std::size_t>(index)]);
+            const PreviewEmbeddedCode& block = embeddedCode_[static_cast<std::size_t>(index)];
+            if (!block.foldable)
+            {
+                return -1;
+            }
+            const ZufyUI::Rect rect = CodeBlockFoldButtonRect(block);
             if (x >= rect.x && x <= rect.x + rect.width
                 && y >= rect.y && y <= rect.y + rect.height)
             {
@@ -3443,19 +3550,67 @@ namespace easypad
                 {
                     continue;
                 }
-                const ZufyUI::Rect foldRect = CodeBlockFoldButtonRect(block);
-                const bool foldHovered = hoveredCodeFoldBlock_ == index;
                 const bool folded = block.folded;
-                const ZufyUI::Color foldFill = foldHovered
-                    ? ZufyUI::Color::Lerp(surface, accent, 0.16f)
-                    : (folded ? ZufyUI::Color::Lerp(surface, accent, 0.10f)
-                        : ZufyUI::Color::Lerp(surface, textColor, 0.07f));
-                const ZufyUI::Color foldOutline = ZufyUI::Color::Lerp(border, accent,
-                    (foldHovered || folded) ? 0.55f : 0.25f);
-                const ZufyUI::Color foldLabel = (foldHovered || folded) ? accent : secondary;
-                drawCodeButton(foldRect,
-                    folded ? L"\u5C55\u5F00" : L"\u6298\u53E0",
-                    foldFill, foldOutline, foldLabel);
+                if (block.foldable)
+                {
+                    const ZufyUI::Rect foldRect = CodeBlockFoldButtonRect(block);
+                    const bool foldHovered = hoveredCodeFoldBlock_ == index;
+                    const ZufyUI::Color foldFill = foldHovered
+                        ? ZufyUI::Color::Lerp(surface, accent, 0.16f)
+                        : (folded ? ZufyUI::Color::Lerp(surface, accent, 0.10f)
+                            : ZufyUI::Color::Lerp(surface, textColor, 0.07f));
+                    const ZufyUI::Color foldOutline = ZufyUI::Color::Lerp(border, accent,
+                        (foldHovered || folded) ? 0.55f : 0.25f);
+                    const ZufyUI::Color foldLabel = (foldHovered || folded) ? accent : secondary;
+                    drawCodeButton(foldRect,
+                        folded ? L"\u5C55\u5F00" : L"\u6298\u53E0",
+                        foldFill, foldOutline, foldLabel);
+                }
+                if (folded && block.footerLine >= 0)
+                {
+                    const ZufyUI::Rect footerRect = CodeBlockFooterRect(block);
+                    if (footerRect.y + footerRect.height >= area.y
+                        && footerRect.y <= area.y + area.height)
+                    {
+                        const bool footerHovered = hoveredCodeFooterBlock_ == index;
+                        const ZufyUI::Color footerFill = ZufyUI::Color::Lerp(surface, accent,
+                            footerHovered ? 0.18f : 0.08f);
+                        const ZufyUI::Color footerOutline = ZufyUI::Color::Lerp(border, accent,
+                            footerHovered ? 0.60f : 0.35f);
+                        const ZufyUI::Color footerLabel = ZufyUI::Color::Lerp(secondary, accent,
+                            footerHovered ? 1.0f : 0.55f);
+                        if (!fillBrush)
+                        {
+                            renderTarget->CreateSolidColorBrush(footerFill.ToD2D(),
+                                fillBrush.GetAddressOf());
+                        }
+                        else
+                        {
+                            fillBrush->SetColor(footerFill.ToD2D());
+                        }
+                        if (!borderBrush)
+                        {
+                            renderTarget->CreateSolidColorBrush(footerOutline.ToD2D(),
+                                borderBrush.GetAddressOf());
+                        }
+                        else
+                        {
+                            borderBrush->SetColor(footerOutline.ToD2D());
+                        }
+                        if (fillBrush && borderBrush)
+                        {
+                            const D2D1_ROUNDED_RECT pill = D2D1::RoundedRect(
+                                D2D1::RectF(footerRect.x, footerRect.y,
+                                    footerRect.x + footerRect.width,
+                                    footerRect.y + footerRect.height),
+                                footerRect.height * 0.5f, footerRect.height * 0.5f);
+                            renderTarget->FillRoundedRectangle(pill, fillBrush.Get());
+                            renderTarget->DrawRoundedRectangle(pill, borderBrush.Get(), 1.0f);
+                            DrawPreviewTextInRect(renderTarget, CodeFoldFooterText(block),
+                                buttonFont, footerLabel, footerRect);
+                        }
+                    }
+                }
             }
         }
 
@@ -3990,6 +4145,7 @@ namespace easypad
         }
 
         float scrollBarRight_ = 0.0f;
+        bool overlayScrollBarVisible_ = false;
         std::vector<PreviewEmbeddedImage> embeddedImages_;
         std::vector<PreviewEmbeddedDiagram> embeddedDiagrams_;
         std::vector<PreviewEmbeddedSequence> embeddedSequences_;
@@ -4001,6 +4157,7 @@ namespace easypad
         std::unordered_map<int, float> revealElapsed_;
         int hoveredCodeBlock_ = -1;
         int hoveredCodeFoldBlock_ = -1;
+        int hoveredCodeFooterBlock_ = -1;
         int copiedCodeBlock_ = -1;
         float copyFeedbackTimer_ = 0.0f;
         std::shared_ptr<ZufyUI::TextEdit> inlineEditor_;
@@ -4021,10 +4178,11 @@ namespace easypad
 
         EditorScrollBar() : ZufyUI::ScrollBar(true)
         {
-            SetBarWidth(8.0f);
-            SetMinLength(20.0f);
+            SetBarWidth(10.0f);
+            SetMinLength(26.0f);
             SetHitExtra(4.0f);
-            SetAutoShrink(true);
+            // 分屏/编辑模式需要始终清晰可见的滚动条：关闭空闲缩小，避免静止后淡成细线。
+            SetAutoShrink(false);
             SetIdleDelay(2.0f);
         }
 
@@ -5733,6 +5891,9 @@ namespace easypad
         editorRow->SetSpacing(0.0f);
         editorRow->SetFillWidth(true);
         editorRow->SetFillHeight(true);
+        // 分屏对齐：预览卡片有 18 DIP 内边距 + 2 DIP 文本顶距，编辑区使用相同顶部留白，
+        // 使左右两侧正文行盒顶部处于同一水平线上。
+        editorRow->SetMargin(ZufyUI::Thickness(0.0f, 20.0f, 0.0f, 0.0f));
         editorRow->AddChild(editor_->GetView());
         editorRow->AddChild(editorScroll);
         editorPane_->SetContent(editorRow);
@@ -5753,6 +5914,12 @@ namespace easypad
         previewEdit_->SetBaseFont(MakeFont(17.0f));
         // 预览统一使用 1.5 倍行距，标题、列表、表格等样式按同一倍率放大。
         previewEdit_->SetLineSpacingScale(1.5f);
+        // 分屏对齐：编辑区 Markdown/纯文本正文行高直接采用预览正文行高（DIP），
+        // 配合相同顶部留白消除左右行距与基线错位。
+        if (editor_)
+        {
+            editor_->SetPlainTextLineHeightDip(previewEdit_->GetBaseLineHeight());
+        }
         // 预览隐藏行号；正文在 BuildPreview 中按实际字体度量折行（含代码块长行），
         // 控件本身保持 NoWrap，保证富文本多色 Run 按单行精确绘制、右侧内容不被裁切。
         previewEdit_->SetWrapMode(ZufyUI::TextEdit::WrapMode::NoWrap);
@@ -5766,7 +5933,8 @@ namespace easypad
         previewEdit_->SetSelectionColor(theme.Get(ZufyUI::ThemeRole::Selection));
         previewEdit_->SetBorderColor(theme.Get(ZufyUI::ThemeRole::Surface));
         previewEdit_->SetCornerRadius(0.0f);
-        previewEdit_->SetScrollBarWidth(8.0f);
+        previewEdit_->SetScrollBarWidth(10.0f);
+        previewEdit_->SetScrollBarAutoShrink(false);
         previewEdit_->SetFillWidth(true);
         previewEdit_->SetFillHeight(true);
         previewEdit_->SetVerticalStretchWeight(1.0f);
@@ -9138,9 +9306,9 @@ namespace easypad
             return;
         }
         const float scrollBefore = previewEdit_->GetScrollOffsetY();
-        if (!foldedCodeBlocks_.insert(blockId).second)
+        if (!expandedCodeBlocks_.insert(blockId).second)
         {
-            foldedCodeBlocks_.erase(blockId);
+            expandedCodeBlocks_.erase(blockId);
         }
         BuildPreview(false);
         previewEdit_->SnapScrollOffsetY(std::min(scrollBefore,
@@ -9984,7 +10152,7 @@ namespace easypad
         if (documentChanged)
         {
             collapsedDetailsOffsets_.clear();
-            foldedCodeBlocks_.clear();
+            expandedCodeBlocks_.clear();
         }
         PreviewScrollAnchor scrollAnchor;
         if (!documentChanged && previewCard_ && previewCard_->IsVisible()
@@ -10120,6 +10288,7 @@ namespace easypad
         std::vector<int> firstOutputLine(model.lines.size(), -1);
         std::unordered_map<int, std::wstring> codeTextByBlock;
         std::unordered_map<int, int> codeLineCountByBlock;
+        std::set<int> codeBlocksWithLabel;
         for (const PreviewLine& modelLine : model.lines)
         {
             if (modelLine.blockId >= 0 && modelLine.style == PreviewLineStyle::CODE)
@@ -10137,8 +10306,16 @@ namespace easypad
                 {
                     ++codeLineCountByBlock[modelLine.blockId];
                 }
+                else
+                {
+                    codeBlocksWithLabel.insert(modelLine.blockId);
+                }
             }
         }
+        constexpr int kFoldedCodePreviewLines = 3;
+        std::unordered_map<int, int> codeLineOrdinalByBlock;
+        std::unordered_map<int, int> codeFooterLineByBlock;
+        std::vector<int> codeFooterOutputLines;
         previewTaskMarkers_.clear();
         previewLinks_.clear();
         previewMathRanges_.clear();
@@ -10176,54 +10353,53 @@ namespace easypad
                     inserted.first->second += codeLine;
                 }
             }
-            // 已折叠的代码块：仅输出一行头部（语言标签 + 折叠提示），其余代码行跳过；
-            // 复制按钮仍使用上面聚合的完整代码文本，折叠不会丢失复制内容。
-            if (line.style == PreviewLineStyle::CODE && line.blockId >= 0
-                && foldedCodeBlocks_.count(line.blockId) > 0)
+            // 代码块折叠由 App 层按「默认折叠、仅展示前 3 行 + 底部展开提示」处理：
+            // 折叠逻辑只影响最终输出的预览行，复制仍使用上面聚合的完整代码文本。
+            const bool codeBlockLine = line.style == PreviewLineStyle::CODE && line.blockId >= 0;
+            bool codeLabelLine = false;
+            if (codeBlockLine)
             {
-                const bool firstLineOfBlock = lineIndex == 0
-                    || model.lines[lineIndex - 1].style != PreviewLineStyle::CODE
-                    || model.lines[lineIndex - 1].blockId != line.blockId;
-                if (!firstLineOfBlock)
-                {
-                    continue;
-                }
-                std::wstring label = L"\u4EE3\u7801";
                 for (const PreviewRun& run : line.runs)
                 {
-                    if (run.style.codeLabel && !run.text.empty())
+                    if (run.style.codeLabel)
                     {
-                        label = run.text;
+                        codeLabelLine = true;
                         break;
                     }
                 }
+            }
+            const int codeTotalLines = codeBlockLine ? codeLineCountByBlock[line.blockId] : 0;
+            const bool codeFoldable = codeBlockLine && codeTotalLines > kFoldedCodePreviewLines;
+            const bool codeFolded = codeFoldable && expandedCodeBlocks_.count(line.blockId) == 0;
+            int codeContentOrdinal = -1;
+            if (codeBlockLine && !codeLabelLine)
+            {
+                codeContentOrdinal = codeLineOrdinalByBlock[line.blockId]++;
+                if (codeFolded && codeContentOrdinal >= kFoldedCodePreviewLines)
+                {
+                    continue;   // 折叠状态只展示前 3 行源码，其余隐藏
+                }
+            }
+            // 折叠且源码未声明语言标签时补一行「代码」头部，与带语言标签的代码块保持相同头部结构。
+            if (codeFolded && !codeLabelLine && codeContentOrdinal == 0
+                && codeBlocksWithLabel.count(line.blockId) == 0)
+            {
                 ZufyUI::TextRun labelRun;
-                labelRun.text = std::move(label);
+                labelRun.text = L"\u4EE3\u7801";
                 labelRun.font = monoFont;
                 labelRun.font.size = 11.0f;
                 labelRun.color = accentColor;
-                ZufyUI::TextRun hintRun;
-                hintRun.text = L"  \u00B7  \u5DF2\u6298\u53E0 "
-                    + std::to_wstring(codeLineCountByBlock[line.blockId]) + L" \u884C";
-                hintRun.font = monoFont;
-                hintRun.font.size = 11.0f;
-                hintRun.color = secondaryColor;
-                const int firstLineIndex = static_cast<int>(lines.size());
-                firstOutputLine[lineIndex] = firstLineIndex;
-                std::vector<ZufyUI::TextRun> headerRuns;
-                headerRuns.push_back(std::move(labelRun));
-                headerRuns.push_back(std::move(hintRun));
-                lines.push_back(std::move(headerRuns));
+                const int headerLine = static_cast<int>(lines.size());
+                lines.push_back({ labelRun });
                 if (!bandRanges.empty() && bandRanges.back().blockId == line.blockId
-                    && bandRanges.back().lastLine + 1 == firstLineIndex)
+                    && bandRanges.back().lastLine + 1 == headerLine)
                 {
-                    bandRanges.back().lastLine = firstLineIndex;
+                    bandRanges.back().lastLine = headerLine;
                 }
                 else
                 {
-                    bandRanges.push_back({ line.blockId, firstLineIndex, firstLineIndex });
+                    bandRanges.push_back({ line.blockId, headerLine, headerLine });
                 }
-                continue;
             }
             // 记录任务列表复选框在预览行内的字符区间，供点击命中判断。
             int taskRunStart = -1;
@@ -10850,7 +11026,7 @@ namespace easypad
                     && (lineIndex == 0 || model.lines[lineIndex - 1].style != PreviewLineStyle::CODE
                         || model.lines[lineIndex - 1].blockId != line.blockId);
                 const float codeButtonReserve = line.style == PreviewLineStyle::CODE
-                    ? (firstCodeLineOfBlock ? 104.0f : 52.0f) : 0.0f;
+                    ? ((firstCodeLineOfBlock && codeFoldable) ? 104.0f : 52.0f) : 0.0f;
                 const float availableWidth = arrangedWidth - 16.0f - codeButtonReserve;
                 const bool allowListIndent = line.style != PreviewLineStyle::CODE
                     && line.style != PreviewLineStyle::MATH_DISPLAY;
@@ -10925,6 +11101,27 @@ namespace easypad
                 {
                     bandRanges.push_back({ line.blockId, firstLineIndex, lastLineIndex });
                 }
+            }
+            // 折叠代码块展示完前 3 行后追加底部提示占位行：视觉上的「展开全部」胶囊由 DrawEmbedded 绘制。
+            if (codeFolded && codeContentOrdinal == kFoldedCodePreviewLines - 1)
+            {
+                ZufyUI::TextRun footerSpacer;
+                footerSpacer.text = L" ";
+                footerSpacer.font = monoFont;
+                footerSpacer.color = codeColor;
+                const int footerLine = static_cast<int>(lines.size());
+                lines.push_back({ footerSpacer });
+                if (!bandRanges.empty() && bandRanges.back().blockId == line.blockId
+                    && bandRanges.back().lastLine + 1 == footerLine)
+                {
+                    bandRanges.back().lastLine = footerLine;
+                }
+                else
+                {
+                    bandRanges.push_back({ line.blockId, footerLine, footerLine });
+                }
+                codeFooterLineByBlock[line.blockId] = footerLine;
+                codeFooterOutputLines.push_back(footerLine);
             }
         }
 
@@ -11147,6 +11344,14 @@ namespace easypad
         }
 
         std::vector<float> lineMinHeights(lines.size(), 0.0f);
+        for (int footerLine : codeFooterOutputLines)
+        {
+            if (footerLine >= 0 && footerLine < static_cast<int>(lineMinHeights.size()))
+            {
+                lineMinHeights[static_cast<std::size_t>(footerLine)] = std::max(
+                    lineMinHeights[static_cast<std::size_t>(footerLine)], 36.0f);
+            }
+        }
         for (const PreviewEmbeddedImage& item : embeddedImages)
         {
             if (item.line >= 0 && item.line < static_cast<int>(lineMinHeights.size()))
@@ -11417,8 +11622,15 @@ namespace easypad
             const auto found = codeTextByBlock.find(range.blockId);
             if (found != codeTextByBlock.end())
             {
+                const int totalLines = codeLineCountByBlock[range.blockId];
+                const bool foldable = totalLines > kFoldedCodePreviewLines;
+                const bool folded = foldable && expandedCodeBlocks_.count(range.blockId) == 0;
+                const auto footerIt = codeFooterLineByBlock.find(range.blockId);
+                const int footerLine = (folded && footerIt != codeFooterLineByBlock.end())
+                    ? footerIt->second : -1;
                 embeddedCodes.push_back({ range.firstLine, range.lastLine, found->second,
-                    range.blockId, foldedCodeBlocks_.count(range.blockId) > 0 });
+                    range.blockId, folded, foldable, totalLines,
+                    folded ? totalLines - kFoldedCodePreviewLines : 0, footerLine });
                 revealBlocks.push_back({ 100000 + range.blockId, range.firstLine, range.lastLine,
                     6.0f, 6.0f, 4.0f });
             }
@@ -12594,18 +12806,26 @@ namespace easypad
     {
         const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
         const ThemeConfig resolved = themeSystem_.Resolved();
-        const ZufyUI::Color thumb = UiColor(resolved.scrollbar, theme.isDark ? 0.80f : 0.90f);
+        const ZufyUI::Color surface = theme.Get(ZufyUI::ThemeRole::Surface);
+        const ZufyUI::Color textSecondary = theme.Get(ZufyUI::ThemeRole::TextSecondary);
+        const ZufyUI::Color border = theme.Get(ZufyUI::ThemeRole::Border);
         const ZufyUI::Color accent = theme.Get(ZufyUI::ThemeRole::Accent);
-        const ZufyUI::Color hover(accent.r, accent.g, accent.b, 0.85f);
-        const ZufyUI::Color track(0.0f, 0.0f, 0.0f, 0.0f);
+        // 滑块取主题 scrollbar 色并略向正文次级色加深，保证在浅/深色表面都清晰可见。
+        ZufyUI::Color thumb = ZufyUI::Color::Lerp(UiColor(resolved.scrollbar), textSecondary,
+            theme.isDark ? 0.25f : 0.38f);
+        thumb.a = 0.86f;
+        const ZufyUI::Color hover(accent.r, accent.g, accent.b, 0.92f);
+        // 轨道使用极淡的边框色，与整体卡片圆角风格统一又不抢正文视觉。
+        ZufyUI::Color track = ZufyUI::Color::Lerp(surface, border, 0.60f);
+        track.a = 0.55f;
         if (editorScroll_)
         {
-            editorScroll_->SetBarWidth(8.0f);
+            editorScroll_->SetBarWidth(10.0f);
             editorScroll_->SetColors(thumb.ToD2D(), hover.ToD2D(), track.ToD2D());
         }
         if (previewEdit_)
         {
-            previewEdit_->SetScrollBarWidth(8.0f);
+            previewEdit_->SetScrollBarWidth(10.0f);
             previewEdit_->SetScrollBarColors(thumb, hover, track);
         }
     }

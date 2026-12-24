@@ -1155,6 +1155,18 @@ namespace easypad
         SetWrapMode(wrap ? syntax::WrapMode::VIEWPORT : syntax::WrapMode::NONE);
     }
 
+    void EditorHost::SetPlainTextLineHeightDip(float lineHeightDip)
+    {
+        const float clamped = lineHeightDip > 0.0f ? std::max(16.0f, std::min(96.0f, lineHeightDip)) : 0.0f;
+        if (std::abs(plainTextLineHeightDip_ - clamped) < 0.01f)
+        {
+            return;
+        }
+        plainTextLineHeightDip_ = clamped;
+        SetDefaultStyles();
+        displayLineCacheValid_ = false;
+    }
+
     void EditorHost::SetWrapMode(syntax::WrapMode mode)
     {
         wrapMode_ = mode;
@@ -1229,7 +1241,15 @@ namespace easypad
         }
         else if (!codeDocument)
         {
-            target = static_cast<int>(std::lround(natural * 1.5f));
+            if (plainTextLineHeightDip_ > 0.0f && sciWindow_ != nullptr)
+            {
+                const float dpiScale = static_cast<float>(std::max<UINT>(96u, GetDpiForWindow(sciWindow_))) / 96.0f;
+                target = static_cast<int>(std::lround(plainTextLineHeightDip_ * dpiScale));
+            }
+            else
+            {
+                target = static_cast<int>(std::lround(natural * 1.5f));
+            }
         }
         const int extra = std::max(0, target - natural);
         extraAscent = extra / 2;

@@ -9290,6 +9290,8 @@ namespace ZufyUI {
             InvalidateMetrics(); InvalidateLayout(); RequestRepaint();
         }
         float GetLineSpacingScale() const { return lineSpacingScale_; }
+        /** @brief 基础正文行高（DIP）：用于与外部编辑器做分屏行高/基线对齐。 */
+        float GetBaseLineHeight() { return LineH(); }
         void SetTextColor(Color c) {
             MarkUserColor(); textColor_ = c; InvalidateMetrics();
             if (!ThemeManager::IsApplying()) SetStyleValue(StyleTokens::TextColor, c);
@@ -9468,6 +9470,14 @@ namespace ZufyUI {
         void SetScrollBarAutoShrink(bool on) {
             if (vBar_) vBar_->SetAutoShrink(on);
             if (hBar_) hBar_->SetAutoShrink(on);
+        }
+        /** @brief 纵向滚动条是否作为浮层绘制（用于元素被外边距收窄、但滚动条需贴卡片最右侧的场景）。 */
+        void SetVerticalScrollBarOverlay(bool overlay) {
+            if (vBar_) {
+                vBar_->SetLayoutParticipation(overlay
+                    ? UIElement::LayoutParticipation::DrawAfterLayout
+                    : UIElement::LayoutParticipation::Normal);
+            }
         }
 
         // ---------- UIElement ----------

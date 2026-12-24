@@ -163,6 +163,8 @@ namespace easypad
         float GetLineHeightPx() const;
         /** @brief 系统滚轮每格滚动的行数；返回 0 表示系统禁用了滚轮滚动。 */
         int GetWheelStepLines() const;
+        /** @brief 设置 Markdown/纯文本正文行高（DIP）；<=0 时恢复默认的自然行高 × 1.5。 */
+        void SetPlainTextLineHeightDip(float lineHeightDip);
 
     private:
         static LRESULT CALLBACK SubclassProc(HWND hwnd, UINT message, WPARAM wParam,
@@ -239,6 +241,8 @@ namespace easypad
         std::vector<StyleRule> metadataStyleRules_;
         bool showWhitespace_ = false;
         syntax::WrapMode wrapMode_ = syntax::WrapMode::NONE;
+        /** @brief Markdown/纯文本正文目标行高（DIP），与右侧预览正文行高保持一致。 */
+        float plainTextLineHeightDip_ = 0.0f;
         bool loading_ = false;
         int foldHoverLine_ = -1;
         bool foldHoverTracking_ = false;

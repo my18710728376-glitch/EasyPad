@@ -546,8 +546,8 @@ namespace easypad
         std::map<int, std::size_t> previewDetailsMarkers_;
         /** @brief 当前预览中被用户折叠的 `<details>` 标签字节偏移（不改源码）。 */
         std::set<std::size_t> collapsedDetailsOffsets_;
-        /** @brief 当前预览中被用户折叠的代码块 blockId（仅影响预览，不改源码）。 */
-        std::set<int> foldedCodeBlocks_;
+        /** @brief 当前预览中被用户手动展开的代码块 blockId；未记录的代码块默认折叠（仅影响预览，不改源码）。 */
+        std::set<int> expandedCodeBlocks_;
         /** @brief 首次预览渐显待触发；仅文档切换/首次加载重置代码块与表格渐显，主题与排版切换不重播。 */
         bool previewRevealPending_ = true;
         /** @brief 上次构建预览的文档索引：切换文档时重置滚动位置与区块渐显。 */
