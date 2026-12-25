@@ -178,6 +178,12 @@ namespace easypad
         bool HandleSplitWheel(int wheelDelta, POINT screenPoint);
         /** @brief 指针下元素未消费滚轮时，把滚轮兜底转发给主滚动区域。 */
         bool HandleGlobalWheel(float deltaY);
+        /** @brief 指针位于 Markdown 预览区且按住 Ctrl 时，把滚轮转换为预览字号缩放并消费事件。 */
+        bool HandlePreviewZoomWheel(int wheelDelta, POINT screenPoint);
+        /** @brief 读取并同步 Ctrl 键状态（兼顾主窗口键盘事件与全局键态）。 */
+        bool IsPreviewZoomModifierDown();
+        /** @brief 以步进方式调整预览基础字号（12–32px），立即重建预览并恢复阅读位置。 */
+        void ApplyPreviewZoomSteps(int steps);
         /** @brief 把共享进度映射到两侧（编辑区按行、预览区按像素）；分屏滚轮时预览使用平滑动画。 */
         void ApplySplitScrollRatio(float ratio, bool animatePreview = false);
         /** @brief 把预览位置对齐到编辑区当前滚动进度。 */
@@ -689,6 +695,12 @@ namespace easypad
         bool txtEditing_ = false;
         /** @brief 左侧内容已变更、右侧预览需要在下一次内容定时器中重建。 */
         bool previewNeedsRefresh_ = true;
+        /** @brief Ctrl 键按下状态标识：由窗口键盘消息更新，并在滚轮事件中与系统键态同步。 */
+        bool previewCtrlKeyDown_ = false;
+        /** @brief Markdown 预览基础字号（px / DIP），默认 17，Ctrl+滚轮可在 12–32 间缩放。 */
+        float previewFontSize_ = 17.0f;
+        /** @brief Ctrl+滚轮缩放的高精度滚轮增量累积（WHEEL_DELTA 为单位）。 */
+        float previewZoomWheelRemainder_ = 0.0f;
         /** @brief 上次提交会话快照的时间，用于节流自动持久化。 */
         std::chrono::steady_clock::time_point lastSessionSave_{};
         SessionWriter sessionWriter_{DefaultSessionFilePath()};

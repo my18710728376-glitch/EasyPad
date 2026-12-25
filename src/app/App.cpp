@@ -60,6 +60,12 @@ namespace easypad
     constexpr float kRecentSidebarExpandedWidth = 200.0f;
     constexpr std::size_t kRecentFilesMax = 30;
 
+    /** @brief Markdown 预览 Ctrl+滚轮字号缩放参数：默认 17px，范围 12–32px，每格 1px。 */
+    constexpr float kPreviewFontSizeDefault = 17.0f;
+    constexpr float kPreviewFontSizeMin = 12.0f;
+    constexpr float kPreviewFontSizeMax = 32.0f;
+    constexpr float kPreviewFontSizeStep = 1.0f;
+
     /**
      * @brief 大纲展开/折叠按钮：自绘圆角底、箭头/文字，悬浮采用 VS Code 风格中性浅底。
      * @details 悬浮意图延迟 40ms（低于 100ms 上限）后以 120ms 缓出进入悬浮态；
@@ -5253,6 +5259,25 @@ namespace easypad
             LRESULT* result) -> bool
         {
             (void)result;
+            // 全局键盘状态：准确跟踪 Ctrl 按下 / 释放，供预览 Ctrl+滚轮缩放使用。
+            if (message == WM_KEYDOWN || message == WM_SYSKEYDOWN)
+            {
+                if (wParam == VK_CONTROL || wParam == VK_LCONTROL || wParam == VK_RCONTROL)
+                {
+                    previewCtrlKeyDown_ = true;
+                }
+            }
+            else if (message == WM_KEYUP || message == WM_SYSKEYUP)
+            {
+                if (wParam == VK_CONTROL || wParam == VK_LCONTROL || wParam == VK_RCONTROL)
+                {
+                    previewCtrlKeyDown_ = false;
+                }
+            }
+            else if (message == WM_KILLFOCUS)
+            {
+                previewCtrlKeyDown_ = false;
+            }
             // 分屏滚轮同步：预览区没有独立子窗口，滚轮消息先到达主窗口。
             // 命中预览/编辑面板时由同步逻辑接管，避免只滚动预览一侧。
             if (message == WM_MOUSEWHEEL)
@@ -5260,8 +5285,13 @@ namespace easypad
                 POINT point;
                 point.x = static_cast<short>(LOWORD(lParam));
                 point.y = static_cast<short>(HIWORD(lParam));
-                if (HandleSplitWheel(
-                    static_cast<int>(GET_WHEEL_DELTA_WPARAM(wParam)), point))
+                const int wheelDelta = static_cast<int>(GET_WHEEL_DELTA_WPARAM(wParam));
+                // 预览区 Ctrl+滚轮优先拦截为字号缩放，不触发滚动或分屏同步。
+                if (HandlePreviewZoomWheel(wheelDelta, point))
+                {
+                    return true;
+                }
+                if (HandleSplitWheel(wheelDelta, point))
                 {
                     return true;
                 }
@@ -6948,6 +6978,10 @@ namespace easypad
 
     bool App::HandleSplitWheel(int wheelDelta, POINT screenPoint)
     {
+        if (HandlePreviewZoomWheel(wheelDelta, screenPoint))
+        {
+            return true;
+        }
         if (!IsSplitScrollSyncActive() || wheelDelta == 0 || !editor_ || !previewEdit_)
         {
             return false;
@@ -6992,6 +7026,68 @@ namespace easypad
             sourceUnchanged ? splitScrollRatio_ : actual, notches,
             static_cast<float>(stepLines), static_cast<float>(maxTopLine)), true);
         return true;
+    }
+
+    bool App::IsPreviewZoomModifierDown()
+    {
+        // 以系统全局键态为准同步标志：编辑器子窗口或其它窗口持有焦点时，
+        // 主窗口可能收不到 WM_KEYUP，单靠消息标志会残留按下状态。
+        const bool systemDown = (GetKeyState(VK_CONTROL) & 0x8000) != 0
+            || (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+        previewCtrlKeyDown_ = systemDown;
+        return previewCtrlKeyDown_;
+    }
+
+    bool App::HandlePreviewZoomWheel(int wheelDelta, POINT screenPoint)
+    {
+        if (wheelDelta == 0 || !previewCard_ || !previewEdit_ || !previewCard_->IsVisible())
+        {
+            return false;
+        }
+        const TextDocument* document = ActiveDocument();
+        if (document == nullptr || document->language != TextLanguage::MARKDOWN)
+        {
+            return false;
+        }
+        if (!IsPreviewZoomModifierDown())
+        {
+            // 松开 Ctrl 后重置零头，避免下次缩放携带上一次的残余增量。
+            previewZoomWheelRemainder_ = 0.0f;
+            return false;
+        }
+        if (!IsPointInPane(previewCard_, screenPoint))
+        {
+            return false;
+        }
+        previewZoomWheelRemainder_ += static_cast<float>(wheelDelta);
+        const int steps = static_cast<int>(previewZoomWheelRemainder_
+            / static_cast<float>(WHEEL_DELTA));
+        if (steps != 0)
+        {
+            previewZoomWheelRemainder_ -= static_cast<float>(steps * WHEEL_DELTA);
+            ApplyPreviewZoomSteps(steps);
+        }
+        return true;   // Ctrl+滚轮已被缩放消费，不再滚动页面或触发其它快捷键行为
+    }
+
+    void App::ApplyPreviewZoomSteps(int steps)
+    {
+        if (steps == 0)
+        {
+            return;
+        }
+        // 滚轮向上（正增量）放大字号，向下（负增量）缩小字号，限制在 12–32px。
+        const float target = std::clamp(previewFontSize_
+            + static_cast<float>(steps) * kPreviewFontSizeStep,
+            kPreviewFontSizeMin, kPreviewFontSizeMax);
+        if (std::fabs(target - previewFontSize_) <= 0.01f)
+        {
+            previewZoomWheelRemainder_ = 0.0f;
+            return;
+        }
+        previewFontSize_ = target;
+        // 立即按新字号重建预览；BuildPreview 内部记录并恢复阅读位置，无需刷新页面。
+        BuildPreview(false);
     }
 
     bool App::HandleGlobalWheel(float deltaY)
@@ -10648,6 +10744,7 @@ namespace easypad
         ZufyUI::Color quoteFill;
         ZufyUI::Color quoteBar;
         float arrangedWidth = 0.0f;
+        float fontScale = 1.0f;   // Ctrl+滚轮字号缩放比例（以默认 17px 为 1.0）
         TextLanguage language = TextLanguage::MARKDOWN;
         bool hasActiveInlineCard = false;
         float inlineCardHeight = 0.0f;
@@ -10702,19 +10799,28 @@ namespace easypad
         const float codeFontSize = static_cast<float>(
             syntax::ClampCodeFontSize(highlightSettings.codeFontSize));
 
-        // 预览表格按 Velora forest 主题排版：17px 正文字号、42px 最小行高、10/7 内边距。
+        // 预览表格按 Velora forest 主题排版：默认 17px 正文字号、42px 最小行高、10/7 内边距。
+        // Ctrl+滚轮缩放时按比例同步字号、行高与内边距，使整篇预览协调缩放。
+        const float baseFontSize = std::clamp(previewFontSize_,
+            kPreviewFontSizeMin, kPreviewFontSizeMax);
+        const float fontScale = baseFontSize / kPreviewFontSizeDefault;
+        style.fontScale = fontScale;
         style.tableStyle = PreviewTableStyle{};
+        style.tableStyle.textSize = baseFontSize;
+        style.tableStyle.codeSize = 15.0f * fontScale;
+        style.tableStyle.cellPaddingY = 7.0f * fontScale;
+        style.tableStyle.minRowHeight = 42.0f * fontScale;
         style.bodyFont = MakeFont(style.tableStyle.textSize, false, false, fonts::Role::UI);
-        style.inlineMathFont = MakeFont(17.5f, false, true, fonts::Role::UI);
-        style.displayMathFont = MakeFont(19.0f, false, true, fonts::Role::UI);
-        style.monoFont = MakeFont(codeFontSize + 1.0f, false, false,
+        style.inlineMathFont = MakeFont(17.5f * fontScale, false, true, fonts::Role::UI);
+        style.displayMathFont = MakeFont(19.0f * fontScale, false, true, fonts::Role::UI);
+        style.monoFont = MakeFont((codeFontSize + 1.0f) * fontScale, false, false,
             fonts::Role::CODE, codeFontFamily);
         // 表格用等宽字体：单元格按等宽单元补齐空格，列宽与字符位置一一对应。
-        style.tableFont = MakeFont(codeFontSize + 2.0f, false, false,
+        style.tableFont = MakeFont((codeFontSize + 2.0f) * fontScale, false, false,
             fonts::Role::CODE, codeFontFamily);
         style.tableCellFont = MakeFont(style.tableStyle.textSize, false, false, fonts::Role::UI);
         style.tableHeaderFont = MakeFont(style.tableStyle.textSize, true, false, fonts::Role::UI);
-        style.tableCodeFont = MakeFont(codeFontSize + 3.0f, false, false,
+        style.tableCodeFont = MakeFont((codeFontSize + 3.0f) * fontScale, false, false,
             fonts::Role::CODE, codeFontFamily);
 
         style.resolvedTheme = themeSystem_.Resolved();
@@ -10775,6 +10881,7 @@ namespace easypad
         const ZufyUI::FontSpec tableCellFont = style.tableCellFont;
         const ZufyUI::FontSpec tableHeaderFont = style.tableHeaderFont;
         const ZufyUI::FontSpec tableCodeFont = style.tableCodeFont;
+        const float fontScale = style.fontScale;
         const ThemeConfig resolvedTheme = style.resolvedTheme;
         const ZufyUI::Color checkedTaskColor = style.checkedTaskColor;
         const ZufyUI::Color previewFill = style.previewFill;
@@ -11208,7 +11315,7 @@ namespace easypad
                     }
                     latex += run.text;
                 }
-                const MathTypeset formula = typesetLatexMath(latex, 17.5f);
+                const MathTypeset formula = typesetLatexMath(latex, 17.5f * fontScale);
                 if (formula.valid() && formula.width > 0.0f)
                 {
                     ZufyUI::TextRun placeholder;
@@ -11243,28 +11350,28 @@ namespace easypad
             case PreviewLineStyle::MERMAID:
                 break;
             case PreviewLineStyle::HEADING_1:
-                lineFont.size = 30.0f;
+                lineFont.size = 30.0f * fontScale;
                 lineBold = true;
                 lineColor = textColor;
                 break;
             case PreviewLineStyle::HEADING_2:
-                lineFont.size = 22.0f;
+                lineFont.size = 22.0f * fontScale;
                 lineBold = true;
                 lineColor = accentColor;
                 break;
             case PreviewLineStyle::HEADING_3:
-                lineFont.size = 20.5f;
+                lineFont.size = 20.5f * fontScale;
                 lineBold = true;
                 lineColor = accentColor;
                 break;
             case PreviewLineStyle::HEADING_4:
-                lineFont.size = 18.5f;
+                lineFont.size = 18.5f * fontScale;
                 lineBold = true;
                 lineColor = accentColor;
                 break;
             case PreviewLineStyle::HEADING_5:
             case PreviewLineStyle::HEADING_6:
-                lineFont.size = 17.5f;
+                lineFont.size = 17.5f * fontScale;
                 lineBold = true;
                 lineColor = accentColor;
                 break;
@@ -11273,7 +11380,7 @@ namespace easypad
                 break;
             case PreviewLineStyle::DETAILS_SUMMARY:
                 // <details><summary> 折叠块标题：小标题外观 + 折叠前缀标记
-                lineFont.size = 18.5f;
+                lineFont.size = 18.5f * fontScale;
                 lineBold = true;
                 lineColor = accentColor;
                 break;
@@ -11292,12 +11399,12 @@ namespace easypad
                 lineColor = secondaryColor;
                 break;
             case PreviewLineStyle::FOOTNOTE:
-                lineFont.size = 15.0f;
+                lineFont.size = 15.0f * fontScale;
                 lineColor = secondaryColor;
                 break;
             case PreviewLineStyle::LIST_ITEM:
-                // 列表正文字号比普通正文放大一号，保持紧凑行距下的可读性。
-                lineFont.size = bodyFont.size + 1.0f;
+                // 列表正文字号比普通正文放大一号（按缩放比例），保持紧凑行距下的可读性。
+                lineFont.size = bodyFont.size + 1.0f * fontScale;
                 break;
             case PreviewLineStyle::BLANK:
             case PreviewLineStyle::PARAGRAPH:
@@ -11377,9 +11484,9 @@ namespace easypad
                 }
                 if (run.style.codeLabel)
                 {
-                    // 语言标识：强调色小号字，作为代码块的左上角标签
+                    // 语言标识：强调色小号字（随预览字号缩放）
                     color = accentColor;
-                    font.size = 11.0f;
+                    font.size = 11.0f * fontScale;
                 }
                 if (run.style.link)
                 {
@@ -11474,7 +11581,8 @@ namespace easypad
                 {
                     if (!run.mathSource.empty())
                     {
-                        const MathTypeset formula = typesetLatexMath(run.mathSource, 15.0f);
+                        const MathTypeset formula = typesetLatexMath(run.mathSource,
+                            15.0f * fontScale);
                         if (formula.valid() && formula.width > 0.0f)
                         {
                             const float spaceWidth = std::max(1.0f,
