@@ -272,6 +272,33 @@ namespace easypad
         void UpdateViewModeToggle();
         /** @brief 重建右侧预览；syncFromEditor=false 时复用已同步的文档文本。 */
         void BuildPreview(bool syncFromEditor = true);
+        /** @brief 预览转换上下文（主题配色 / 字体 / 排版宽度），定义见 App.cpp。 */
+        struct PreviewRenderStyle;
+        /** @brief 单次预览模型转换结果，定义见 App.cpp。 */
+        struct PreviewConverted;
+        /** @brief 大文档分块懒加载状态，定义见 App.cpp。 */
+        struct PreviewLazyState;
+        /** @brief 采集当前主题下的预览渲染上下文。 */
+        PreviewRenderStyle BuildPreviewRenderStyle(const TextDocument& document, float arrangedWidth);
+        /** @brief 把预览模型（整篇或单块）转换为控件可用的行 / 嵌入块 / 索引数据。 */
+        PreviewConverted ConvertPreviewModel(const PreviewDocument& model,
+            const PreviewRenderStyle& style, int tableIdBase);
+        /** @brief 应用转换结果：append=false 整篇替换，append=true 追加到末尾。 */
+        void ApplyPreviewConverted(PreviewConverted&& converted, const PreviewRenderStyle& style,
+            int lineOffset, bool append, bool documentChanged,
+            const PreviewScrollAnchor* scrollAnchor, float previousOffset);
+        /** @brief 大文档预览入口：规划分块并同步加载首屏附近内容。 */
+        void BuildLazyPreview(const TextDocument& document, const PreviewRenderStyle& style,
+            const MarkdownRenderOptions& markdownOptions, bool documentChanged,
+            const PreviewScrollAnchor& scrollAnchor);
+        /** @brief 解析并追加下一个分块（全部分块完成后追加脚注汇总区）；无更多内容返回 false。 */
+        bool AppendNextPreviewChunk();
+        /** @brief 滚动位置接近已加载内容底部时按需追加后续分块。 */
+        void EnsurePreviewChunksLoaded();
+        /** @brief 把模型中的标题按出现顺序配对源码标题行，并追加到 target 大纲条目。 */
+        void AppendOutlineHeadings(const std::vector<OutlineEntry>& headings,
+            const std::vector<MarkdownHeading>& sourceHeadings, std::size_t& sourceCursor,
+            int lineOffset, std::vector<OutlineEntry>& target);
         /** @brief 加载预览图片（本地路径 / file:// / data URI），带缓存；失败返回空。 */
         std::shared_ptr<ZufyUI::Image> LoadPreviewImage(const std::string& source);
         /** @brief 应用 Markdown 渲染功能开关变化并刷新预览。 */
@@ -552,6 +579,10 @@ namespace easypad
         bool previewRevealPending_ = true;
         /** @brief 上次构建预览的文档索引：切换文档时重置滚动位置与区块渐显。 */
         int previewBuiltDocumentIndex_ = -1;
+        /** @brief 大文档分块懒加载状态（空表示当前为整篇渲染）。 */
+        std::unique_ptr<PreviewLazyState> previewLazy_;
+        /** @brief 懒加载正在追加分块（防止滚动回调重入）。 */
+        bool previewLazyBusy_ = false;
         /** @brief 从仅编辑切到仅预览时按编辑区进度恢复位置；<0 表示不使用。 */
         float pendingPreviewRatio_ = -1.0f;
         /** @brief 预览图片缓存（键为解析后的绝对路径或 data URI）。 */

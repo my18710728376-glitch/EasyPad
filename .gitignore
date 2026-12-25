@@ -27,3 +27,4 @@ Thumbs.db
 Desktop.ini
 tests/feature
 tests/feature.txt
+.workbuddy-ai/memory/*

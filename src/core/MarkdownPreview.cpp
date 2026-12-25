@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <deque>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -1648,8 +1649,26 @@ namespace easypad
         public:
             explicit PreviewBuilder(const MarkdownRenderOptions& options) : options_(options) {}
 
-            PreviewDocument build(const std::string& markdown)
+            /** @brief 分块解析时的脚注上下文：全局标签映射与首次引用顺序表。 */
+            struct FootnoteContext
             {
+                std::unordered_map<std::wstring, int>* labelIds = nullptr;
+                std::vector<std::pair<std::wstring, int>>* order = nullptr;
+            };
+
+            /** @brief 启用分块脚注上下文：脚注定义块不再就地输出，引用编号按全局标签分配。 */
+            void setFootnoteContext(const FootnoteContext& ctx)
+            {
+                footnoteContext_ = ctx;
+                hasFootnoteContext_ = true;
+            }
+
+            PreviewDocument build(const std::string& markdown, bool trimTrailingBlank = true,
+                bool allowLeadingBlank = false, int firstBlockId = 1, int firstQuoteId = 1)
+            {
+                allowLeadingBlank_ = allowLeadingBlank;
+                nextBlockId_ = firstBlockId;
+                nextQuoteId_ = firstQuoteId;
                 markdown_ = &markdown;
                 mathRanges_ = scanMathRanges(markdown);
                 mermaidRanges_ = scanMermaidBlocks(markdown);
@@ -1670,6 +1689,7 @@ namespace easypad
                 }
                 inCollapsedContent_ = false;
                 justClosedCollapsed_ = false;
+                inFootnoteDef_ = false;
                 nextSummaryOffset_ = 0;
                 pendingDetailsOffsets_.clear();
                 nextMathRange_ = 0;
@@ -1693,14 +1713,20 @@ namespace easypad
                 md_parse(markdown.c_str(), static_cast<MD_SIZE>(markdown.size()), &parser, this);
 
                 flushLine();
-                while (!document_.lines.empty() && document_.lines.back().runs.empty()
-                    && document_.lines.back().style == PreviewLineStyle::BLANK)
+                if (trimTrailingBlank)
                 {
-                    document_.lines.pop_back();
+                    while (!document_.lines.empty() && document_.lines.back().runs.empty()
+                        && document_.lines.back().style == PreviewLineStyle::BLANK)
+                    {
+                        document_.lines.pop_back();
+                    }
                 }
                 assignTableSources(markdown);
                 return std::move(document_);
             }
+
+            int nextBlockIdValue() const { return nextBlockId_; }
+            int nextQuoteIdValue() const { return nextQuoteId_; }
 
             /** @brief 把预览表格与源码位置配对：按表头文本顺序匹配，跳过代码块/引用块。 */
             void assignTableSources(const std::string& markdown)
@@ -1747,6 +1773,23 @@ namespace easypad
 
             int enterBlock(MD_BLOCKTYPE type, void* detail)
             {
+                if (hasFootnoteContext_)
+                {
+                    // 分块模式：脚注定义正文与文末汇总区统一由全局流程输出，这里整块跳过。
+                    if (type == MD_BLOCK_FOOTNOTE_DEF_SECTION)
+                    {
+                        return 0;
+                    }
+                    if (type == MD_BLOCK_FOOTNOTE_DEF)
+                    {
+                        inFootnoteDef_ = true;
+                        return 0;
+                    }
+                    if (inFootnoteDef_)
+                    {
+                        return 0;
+                    }
+                }
                 switch (type)
                 {
                 case MD_BLOCK_QUOTE:
@@ -1756,6 +1799,11 @@ namespace easypad
                         // 顶层引用块与前方相邻内容之间始终保留空行间隔，避免紧贴正文或标题。
                         addBlankLine();
                         currentQuoteId_ = nextQuoteId_++;
+                    }
+                    else
+                    {
+                        // 嵌套引用与上一级引用内容之间保留一个空行，避免二级引用线紧贴上一级文字。
+                        addBlankLine();
                     }
                     ++quoteDepth_;
                     break;
@@ -1944,9 +1992,39 @@ namespace easypad
                 return 0;
             }
 
+            /** @brief 分块模式下按全局首次引用顺序分配脚注编号（标签相同即同一脚注）。 */
+            int globalFootnoteId(const std::wstring& label)
+            {
+                if (footnoteContext_.labelIds == nullptr || footnoteContext_.order == nullptr)
+                {
+                    return 1;
+                }
+                const auto found = footnoteContext_.labelIds->find(label);
+                if (found != footnoteContext_.labelIds->end())
+                {
+                    return found->second;
+                }
+                const int id = static_cast<int>(footnoteContext_.labelIds->size()) + 1;
+                footnoteContext_.labelIds->emplace(label, id);
+                footnoteContext_.order->emplace_back(label, id);
+                return id;
+            }
+
             int leaveBlock(MD_BLOCKTYPE type, void* detail)
             {
                 (void)detail;
+                if (hasFootnoteContext_)
+                {
+                    if (type == MD_BLOCK_FOOTNOTE_DEF)
+                    {
+                        inFootnoteDef_ = false;
+                        return 0;
+                    }
+                    if (type == MD_BLOCK_FOOTNOTE_DEF_SECTION || inFootnoteDef_)
+                    {
+                        return 0;
+                    }
+                }
                 switch (type)
                 {
                 case MD_BLOCK_QUOTE:
@@ -1958,6 +2036,11 @@ namespace easypad
                     if (quoteDepth_ == 0)
                     {
                         currentQuoteId_ = -1;
+                        addBlankLine();
+                    }
+                    else
+                    {
+                        // 嵌套引用结束时同样留出空行，与下一段上一级引用内容保持清晰间隔。
                         addBlankLine();
                     }
                     break;
@@ -2078,6 +2161,17 @@ namespace easypad
             int enterSpan(MD_SPANTYPE type, void* detail)
             {
                 (void)detail;
+                if (hasFootnoteContext_ && inFootnoteDef_)
+                {
+                    // 脚注定义正文不输出；但其中的脚注引用仍需登记，保证编号顺序与整篇解析一致。
+                    if (type == MD_SPAN_FOOTNOTE_REF && detail != nullptr)
+                    {
+                        const auto* refDetail = static_cast<const MD_SPAN_FOOTNOTE_REF_DETAIL*>(detail);
+                        globalFootnoteId(normalizeFootnoteLabel(
+                            text::utf8ToWide(attributeToString(refDetail->label))));
+                    }
+                    return 0;
+                }
                 switch (type)
                 {
                 case MD_SPAN_STRONG:
@@ -2110,7 +2204,13 @@ namespace easypad
                     if (detail != nullptr)
                     {
                         const auto* refDetail = static_cast<const MD_SPAN_FOOTNOTE_REF_DETAIL*>(detail);
-                        const unsigned int id = refDetail->id != 0 ? refDetail->id : 1;
+                        unsigned int id = refDetail->id != 0 ? refDetail->id : 1;
+                        if (hasFootnoteContext_)
+                        {
+                            // 分块模式下 md4c 的块内编号只在本块有效，改用全局标签编号。
+                            id = static_cast<unsigned int>(globalFootnoteId(normalizeFootnoteLabel(
+                                text::utf8ToWide(attributeToString(refDetail->label)))));
+                        }
                         PreviewInlineStyle style = inlineStyle();
                         style.footnoteRef = true;
                         appendText(L"[" + std::to_wstring(id) + L"]", style);
@@ -2167,6 +2267,10 @@ namespace easypad
             int leaveSpan(MD_SPANTYPE type, void* detail)
             {
                 (void)detail;
+                if (hasFootnoteContext_ && inFootnoteDef_)
+                {
+                    return 0;
+                }
                 switch (type)
                 {
                 case MD_SPAN_STRONG:
@@ -2287,6 +2391,11 @@ namespace easypad
                     return 0;
                 }
 
+                if (hasFootnoteContext_ && inFootnoteDef_)
+                {
+                    // 分块模式下脚注定义正文不输出到当前分块（引用关系在 enterSpan 中登记）。
+                    return 0;
+                }
                 const std::string raw(text, size);
                 if (mermaidBlock_)
                 {
@@ -2480,9 +2589,10 @@ namespace easypad
             std::wstring quotePrefix() const
             {
                 // 一级引用与嵌套引用共用同一主题样式（背景带与左侧引用线由界面统一绘制）；
+                // 6 个空格作为引用块内的左侧内边距（与界面 14 DIP 外留白配合，使文字左右留白对称），
                 // 每深入一层增加 5 个空格缩进，为嵌套引用自身的左侧引用线留出位置。
                 return spaces(quoteDepth_ <= 1
-                    ? 4 : 4 + static_cast<std::size_t>(quoteDepth_ - 1) * 5);
+                    ? 6 : 6 + static_cast<std::size_t>(quoteDepth_ - 1) * 5);
             }
 
             std::wstring listTextIndent() const
@@ -2715,11 +2825,12 @@ namespace easypad
                     // 标志在下次文本回调时自动清除。
                     return;
                 }
-                if (document_.lines.empty())
+                if (document_.lines.empty() && !allowLeadingBlank_)
                 {
                     return;
                 }
-                if (document_.lines.back().style != PreviewLineStyle::BLANK)
+                if (document_.lines.empty()
+                    || document_.lines.back().style != PreviewLineStyle::BLANK)
                 {
                     PreviewLine blank;
                     blank.style = PreviewLineStyle::BLANK;
@@ -3322,6 +3433,7 @@ namespace easypad
             PreviewLineStyle currentStyle_ = PreviewLineStyle::PARAGRAPH;
             MarkdownRenderOptions options_;
             bool hasCurrent_ = false;
+            bool allowLeadingBlank_ = false;
             bool inCode_ = false;
             bool inTable_ = false;
             bool tableHeader_ = false;
@@ -3366,6 +3478,10 @@ namespace easypad
             std::vector<ListContext> lists_;
             std::vector<InlineKind> inlineStack_;
             std::vector<LinkContext> linkStack_;
+            bool hasFootnoteContext_ = false;
+            FootnoteContext footnoteContext_;
+            bool inFootnoteDef_ = false;
+            std::string footnoteRefsBuffer_;
         };
     }
 
@@ -3374,6 +3490,1063 @@ namespace easypad
     {
         PreviewBuilder builder(options);
         return builder.build(utf8Markdown);
+    }
+
+    namespace
+    {
+        /** @brief 按行拆分源码（保留行首尾字节位置，去掉行尾 '\r'）。 */
+        struct FootnoteLineSpan
+        {
+            std::size_t start = 0;
+            std::size_t end = 0;
+            std::size_t next = 0;
+        };
+
+        std::vector<FootnoteLineSpan> splitFootnoteLines(const std::string& text)
+        {
+            std::vector<FootnoteLineSpan> lines;
+            std::size_t pos = 0;
+            while (pos < text.size())
+            {
+                FootnoteLineSpan line;
+                line.start = pos;
+                const std::size_t nl = text.find('\n', pos);
+                line.end = nl == std::string::npos ? text.size() : nl;
+                line.next = nl == std::string::npos ? text.size() : nl + 1;
+                lines.push_back(line);
+                if (nl == std::string::npos)
+                {
+                    break;
+                }
+                pos = nl + 1;
+            }
+            return lines;
+        }
+
+        std::string_view footnoteLineView(const std::string& text, const FootnoteLineSpan& line)
+        {
+            std::size_t len = line.end - line.start;
+            if (len > 0 && text[line.start + len - 1] == '\r')
+            {
+                --len;
+            }
+            return std::string_view(text.data() + line.start, len);
+        }
+
+        /** @brief 逐字符读取 UTF-8 代码点（不校验合法性，用于脚注标签归一化）。 */
+        std::size_t decodeUtf8CodePoint(std::string_view s, std::size_t i, char32_t& out)
+        {
+            const unsigned char c0 = static_cast<unsigned char>(s[i]);
+            if (c0 < 0x80)
+            {
+                out = c0;
+                return 1;
+            }
+            std::size_t len = 1;
+            char32_t value = 0;
+            if ((c0 & 0xE0) == 0xC0)
+            {
+                len = 2;
+                value = c0 & 0x1F;
+            }
+            else if ((c0 & 0xF0) == 0xE0)
+            {
+                len = 3;
+                value = c0 & 0x0F;
+            }
+            else if ((c0 & 0xF8) == 0xF0)
+            {
+                len = 4;
+                value = c0 & 0x07;
+            }
+            else
+            {
+                out = c0;
+                return 1;
+            }
+            if (i + len > s.size())
+            {
+                out = c0;
+                return 1;
+            }
+            for (std::size_t k = 1; k < len; ++k)
+            {
+                const unsigned char ck = static_cast<unsigned char>(s[i + k]);
+                if ((ck & 0xC0) != 0x80)
+                {
+                    out = c0;
+                    return 1;
+                }
+                value = (value << 6) | (ck & 0x3F);
+            }
+            out = value;
+            return len;
+        }
+
+        bool isFootnoteLabelSpace(char32_t c)
+        {
+            return c == U' ' || c == U'\t' || c == U'\n' || c == U'\r' || c == U'\f'
+                || c == 0x00A0 || c == 0x3000;
+        }
+
+        /** @brief 解析脚注标签（去掉外层方括号，支持 [^label] 形式），返回标签原始文本。 */
+        bool parseFootnoteLabelAt(std::string_view line, std::size_t bracketPos,
+            std::size_t& labelEnd)
+        {
+            if (bracketPos + 2 >= line.size() || line[bracketPos] != '['
+                || line[bracketPos + 1] != '^')
+            {
+                return false;
+            }
+            const std::size_t begin = bracketPos + 2;
+            std::size_t i = begin;
+            while (i < line.size())
+            {
+                if (line[i] == ']' && i > begin)
+                {
+                    labelEnd = i;
+                    return true;
+                }
+                if (line[i] == '[')
+                {
+                    return false;
+                }
+                ++i;
+            }
+            return false;
+        }
+
+        /** @brief 去除行首缩进（最多 maxSpaces 个空格，tab 按 4 空格计），返回去掉的字符数与列宽。 */
+        std::size_t stripLeadingIndent(std::string_view line, std::size_t maxSpaces,
+            std::size_t& outColumns)
+        {
+            std::size_t i = 0;
+            std::size_t columns = 0;
+            while (i < line.size())
+            {
+                const char ch = line[i];
+                std::size_t width = 0;
+                if (ch == ' ')
+                {
+                    width = 1;
+                }
+                else if (ch == '\t')
+                {
+                    width = 4 - (columns % 4);
+                }
+                else
+                {
+                    break;
+                }
+                if (columns + width > maxSpaces)
+                {
+                    break;
+                }
+                columns += width;
+                ++i;
+            }
+            outColumns = columns;
+            return i;
+        }
+    }
+
+    std::wstring normalizeFootnoteLabel(const std::wstring& label)
+    {
+        std::wstring result;
+        bool pendingSpace = false;
+        for (const wchar_t wc : label)
+        {
+            if (wc == L' ' || wc == L'\t' || wc == L'\n' || wc == L'\r' || wc == L'\f'
+                || wc == 0x00A0 || wc == 0x3000)
+            {
+                if (!result.empty())
+                {
+                    pendingSpace = true;
+                }
+                continue;
+            }
+            if (pendingSpace)
+            {
+                result += L' ';
+                pendingSpace = false;
+            }
+            wchar_t lowered = wc;
+            if (lowered >= L'A' && lowered <= L'Z')
+            {
+                lowered = static_cast<wchar_t>(lowered - L'A' + L'a');
+            }
+            result += lowered;
+        }
+        return result;
+    }
+
+    std::vector<MarkdownFootnoteSpan> scanMarkdownFootnoteDefinitions(
+        const std::string& utf8Markdown, std::vector<MarkdownFootnoteDef>& defs)
+    {
+        std::vector<MarkdownFootnoteSpan> spans;
+        defs.clear();
+        const std::vector<FootnoteLineSpan> lines = splitFootnoteLines(utf8Markdown);
+        bool inFence = false;
+        char fenceChar = 0;
+        std::size_t fenceLen = 0;
+
+        const auto matchFence = [](std::string_view lv, char& outChar, std::size_t& outLen,
+            std::string_view& outRest) -> bool
+        {
+            std::size_t i = 0;
+            while (i < lv.size() && (lv[i] == ' ' || lv[i] == '\t'))
+            {
+                ++i;
+            }
+            if (i >= lv.size() || (lv[i] != '`' && lv[i] != '~'))
+            {
+                return false;
+            }
+            const char ch = lv[i];
+            std::size_t j = i;
+            while (j < lv.size() && lv[j] == ch)
+            {
+                ++j;
+            }
+            if (j - i < 3)
+            {
+                return false;
+            }
+            outChar = ch;
+            outLen = j - i;
+            outRest = lv.substr(j);
+            return true;
+        };
+
+        for (std::size_t i = 0; i < lines.size(); ++i)
+        {
+            const std::string_view lv = footnoteLineView(utf8Markdown, lines[i]);
+            char ch = 0;
+            std::size_t runLen = 0;
+            std::string_view rest;
+            if (matchFence(lv, ch, runLen, rest))
+            {
+                if (!inFence)
+                {
+                    if (!(ch == '`' && rest.find('`') != std::string_view::npos))
+                    {
+                        inFence = true;
+                        fenceChar = ch;
+                        fenceLen = runLen;
+                    }
+                }
+                else if (ch == fenceChar && runLen >= fenceLen)
+                {
+                    bool onlySpaces = true;
+                    for (const char c : rest)
+                    {
+                        if (c != ' ' && c != '\t' && c != '\r')
+                        {
+                            onlySpaces = false;
+                            break;
+                        }
+                    }
+                    if (onlySpaces)
+                    {
+                        inFence = false;
+                    }
+                }
+                continue;
+            }
+            if (inFence)
+            {
+                continue;
+            }
+
+            std::size_t columns = 0;
+            const std::size_t indentChars = stripLeadingIndent(lv, 3, columns);
+            std::size_t labelEnd = 0;
+            if (indentChars >= lv.size() || lv[indentChars] != '['
+                || !parseFootnoteLabelAt(lv, indentChars, labelEnd))
+            {
+                continue;
+            }
+            // parseFootnoteLabelAt 返回 ']' 的位置，标签文本位于 [^ 与 ] 之间。
+            // 标签后必须紧跟 ':'（md4c 的脚注定义语法）。
+            if (labelEnd + 1 >= lv.size() || lv[labelEnd + 1] != ':')
+            {
+                continue;
+            }
+            const std::string labelRaw(lv.substr(indentChars + 2,
+                labelEnd - indentChars - 2));
+            const std::wstring label = normalizeFootnoteLabel(text::utf8ToWide(labelRaw));
+            if (label.empty())
+            {
+                continue;
+            }
+            std::size_t bodyOffset = labelEnd + 2;
+            while (bodyOffset < lv.size() && (lv[bodyOffset] == ' ' || lv[bodyOffset] == '\t'))
+            {
+                ++bodyOffset;
+            }
+
+            MarkdownFootnoteSpan span;
+            span.start = lines[i].start;
+            span.bodyStart = lines[i].start + bodyOffset;
+            std::string body(lv.substr(bodyOffset));
+            std::size_t last = i;
+            for (std::size_t j = i + 1; j < lines.size(); ++j)
+            {
+                const std::string_view next = footnoteLineView(utf8Markdown, lines[j]);
+                std::size_t nextCols = 0;
+                const std::size_t nextIndent = stripLeadingIndent(next, 4, nextCols);
+                bool blank = true;
+                for (const char c : next)
+                {
+                    if (c != ' ' && c != '\t' && c != '\r')
+                    {
+                        blank = false;
+                        break;
+                    }
+                }
+                if (blank)
+                {
+                    // 空行：后面若仍是缩进续行则归入定义，否则定义在此结束。
+                    std::size_t k = j + 1;
+                    while (k < lines.size())
+                    {
+                        const std::string_view peek = footnoteLineView(utf8Markdown, lines[k]);
+                        bool peekBlank = true;
+                        for (const char c : peek)
+                        {
+                            if (c != ' ' && c != '\t' && c != '\r')
+                            {
+                                peekBlank = false;
+                                break;
+                            }
+                        }
+                        if (!peekBlank)
+                        {
+                            break;
+                        }
+                        ++k;
+                    }
+                    if (k < lines.size())
+                    {
+                        const std::string_view peek = footnoteLineView(utf8Markdown, lines[k]);
+                        std::size_t peekCols = 0;
+                        stripLeadingIndent(peek, 4, peekCols);
+                        if (peekCols >= 4)
+                        {
+                            body += '\n';
+                            last = j;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                if (nextCols >= 4)
+                {
+                    body += '\n';
+                    body += next.substr(nextIndent);
+                    last = j;
+                    continue;
+                }
+                // 非缩进且不是新块起始的续行（GitHub 风格脚注允许未缩进续行）。
+                const std::string_view trimmed = next.substr(nextIndent);
+                const bool startsNewBlock = trimmed.empty()
+                    || trimmed[0] == '#' || trimmed[0] == '>' || trimmed[0] == '`'
+                    || trimmed[0] == '~' || trimmed[0] == '<'
+                    || (trimmed.size() >= 2 && (trimmed[0] == '-' || trimmed[0] == '*'
+                        || trimmed[0] == '+') && (trimmed[1] == ' ' || trimmed[1] == '\t'))
+                    || (trimmed[0] >= '0' && trimmed[0] <= '9');
+                if (startsNewBlock)
+                {
+                    break;
+                }
+                body += '\n';
+                body += trimmed;
+                last = j;
+            }
+            span.end = lines[last].next;
+            spans.push_back(span);
+            MarkdownFootnoteDef def;
+            def.label = label;
+            def.body = std::move(body);
+            defs.push_back(std::move(def));
+            i = last;
+        }
+        return spans;
+    }
+
+    PreviewDocument buildMarkdownFootnoteSection(
+        const MarkdownFootnoteState& state, const MarkdownRenderOptions& options)
+    {
+        std::unordered_map<std::wstring, std::size_t> defIndex;
+        defIndex.reserve(state.defs.size());
+        for (std::size_t i = 0; i < state.defs.size(); ++i)
+        {
+            defIndex.emplace(state.defs[i].label, i);
+        }
+        std::vector<std::string> bodies;
+        bodies.reserve(state.order.size());
+        for (const auto& entry : state.order)
+        {
+            const auto found = defIndex.find(entry.first);
+            if (found != defIndex.end())
+            {
+                bodies.push_back(state.defs[found->second].body);
+            }
+        }
+        return buildMarkdownFootnoteSection(bodies, options);
+    }
+
+    PreviewDocument buildMarkdownFootnoteSection(
+        const std::vector<std::string>& orderedBodies,
+        const MarkdownRenderOptions& options)
+    {
+        PreviewDocument section;
+        if (orderedBodies.empty())
+        {
+            return section;
+        }
+        // 先用占位定义收集全部脚注正文行（编号顺序即传入顺序），再拼上分隔线。
+        std::string combined;
+        for (std::size_t i = 0; i < orderedBodies.size(); ++i)
+        {
+            combined += "[^f" + std::to_string(i + 1) + "]: ";
+            combined += orderedBodies[i];
+            combined += "\n\n";
+        }
+        // 引用全部脚注，确保 md4c 输出所有定义。
+        std::string refs;
+        for (std::size_t i = 0; i < orderedBodies.size(); ++i)
+        {
+            refs += "[^f" + std::to_string(i + 1) + "]";
+        }
+        combined = refs + "\n\n" + combined;
+        PreviewBuilder builder(options);
+        PreviewDocument parsed = builder.build(combined, false);
+        // 丢弃引用段落，保留脚注汇总区（分隔线 + 脚注行）。
+        std::size_t firstFootnote = parsed.lines.size();
+        for (std::size_t i = 0; i < parsed.lines.size(); ++i)
+        {
+            if (parsed.lines[i].style == PreviewLineStyle::HORIZONTAL_RULE)
+            {
+                firstFootnote = i;
+                break;
+            }
+        }
+        if (firstFootnote < parsed.lines.size())
+        {
+            // 去掉分隔线前残留的空行。
+            while (firstFootnote > 0 && parsed.lines[firstFootnote - 1].style == PreviewLineStyle::BLANK)
+            {
+                --firstFootnote;
+            }
+            if (firstFootnote > 0)
+            {
+                const int shift = -static_cast<int>(firstFootnote);
+                const auto adjust = [shift](int& lineIndex)
+                {
+                    lineIndex = std::max(0, lineIndex + shift);
+                };
+                for (PreviewTableGrid& table : parsed.tables)
+                {
+                    adjust(table.firstLine);
+                }
+                for (PreviewImageBlock& image : parsed.images)
+                {
+                    adjust(image.line);
+                }
+                for (PreviewMermaidBlock& block : parsed.mermaid)
+                {
+                    adjust(block.line);
+                }
+                parsed.lines.erase(parsed.lines.begin(),
+                    parsed.lines.begin() + static_cast<std::ptrdiff_t>(firstFootnote));
+            }
+        }
+        return parsed;
+    }
+
+    std::vector<MarkdownPreviewChunkRange> planMarkdownPreviewChunks(
+        const std::string& utf8Markdown, std::size_t targetChunkBytes)
+    {
+        const std::size_t size = utf8Markdown.size();
+        const std::size_t npos = std::string::npos;
+        std::vector<MarkdownPreviewChunkRange> ranges;
+        if (size == 0)
+        {
+            return ranges;
+        }
+
+        struct LineSpan
+        {
+            std::size_t start = 0;
+            std::size_t end = 0;   // 不含换行符（含可能的 '\r'）
+        };
+        std::vector<LineSpan> lines;
+        for (std::size_t lineStart = 0; lineStart < size;)
+        {
+            const std::size_t nl = utf8Markdown.find('\n', lineStart);
+            const std::size_t end = nl == std::string::npos ? size : nl;
+            lines.push_back({ lineStart, end });
+            if (nl == std::string::npos)
+            {
+                break;
+            }
+            lineStart = nl + 1;
+        }
+        const auto lineView = [&utf8Markdown](const LineSpan& span) -> std::string_view
+        {
+            std::size_t len = span.end - span.start;
+            if (len > 0 && utf8Markdown[span.start + len - 1] == '\r')
+            {
+                --len;
+            }
+            return std::string_view(utf8Markdown.data() + span.start, len);
+        };
+
+        // 围栏代码块区间（取保守超集：漏切只会减少分块数，不会把代码块拦腰切开）。
+        const auto matchFenceLine = [](std::string_view lv, char& outChar,
+            std::size_t& outLen, std::string_view& outRest) -> bool
+        {
+            std::size_t i = 0;
+            for (;;)
+            {
+                while (i < lv.size() && (lv[i] == ' ' || lv[i] == '\t'))
+                {
+                    ++i;
+                }
+                if (i < lv.size() && lv[i] == '>')
+                {
+                    ++i;
+                    continue;
+                }
+                break;
+            }
+            if (i >= lv.size() || (lv[i] != '`' && lv[i] != '~'))
+            {
+                return false;
+            }
+            const char ch = lv[i];
+            std::size_t j = i;
+            while (j < lv.size() && lv[j] == ch)
+            {
+                ++j;
+            }
+            if (j - i < 3)
+            {
+                return false;
+            }
+            outChar = ch;
+            outLen = j - i;
+            outRest = lv.substr(j);
+            return true;
+        };
+        const auto onlySpaces = [](std::string_view s)
+        {
+            for (const char ch : s)
+            {
+                if (ch != ' ' && ch != '\t' && ch != '\r')
+                {
+                    return false;
+                }
+            }
+            return true;
+        };
+
+        const auto isListMarkerLine = [](std::string_view lv)
+        {
+            if (lv.empty())
+            {
+                return false;
+            }
+            const char c0 = lv[0];
+            if (c0 == '-' || c0 == '*' || c0 == '+')
+            {
+                if (lv.size() == 1 || lv[1] == ' ' || lv[1] == '\t')
+                {
+                    return true;
+                }
+            }
+            if (c0 >= '0' && c0 <= '9')
+            {
+                std::size_t d = 0;
+                while (d < lv.size() && lv[d] >= '0' && lv[d] <= '9')
+                {
+                    ++d;
+                }
+                if (d < lv.size() && (lv[d] == '.' || lv[d] == ')')
+                    && (d + 1 == lv.size() || lv[d + 1] == ' ' || lv[d + 1] == '\t'))
+                {
+                    return true;
+                }
+            }
+            return false;
+        };
+        std::vector<std::pair<std::size_t, std::size_t>> intervals;
+        bool inFence = false;
+        char fenceChar = 0;
+        std::size_t fenceLen = 0;
+        std::size_t fenceStart = 0;
+        for (const LineSpan& span : lines)
+        {
+            char ch = 0;
+            std::size_t runLen = 0;
+            std::string_view rest;
+            if (!matchFenceLine(lineView(span), ch, runLen, rest))
+            {
+                continue;
+            }
+            if (!inFence)
+            {
+                if (ch == '`' && rest.find('`') != std::string_view::npos)
+                {
+                    continue;   // 反引号围栏信息串含反引号时不构成开围栏
+                }
+                inFence = true;
+                fenceChar = ch;
+                fenceLen = runLen;
+                fenceStart = span.start;
+            }
+            else if (ch == fenceChar && runLen >= fenceLen && onlySpaces(rest))
+            {
+                const std::size_t fenceEnd = span.end < size ? span.end + 1 : size;
+                intervals.push_back({ fenceStart, fenceEnd });
+                inFence = false;
+            }
+        }
+        if (inFence)
+        {
+            intervals.push_back({ fenceStart, size });
+        }
+
+        for (const MarkdownMathRange& range : scanMathRanges(utf8Markdown))
+        {
+            intervals.push_back({ range.start, range.end });
+        }
+        for (const DetailsBlock& block : scanDetailsTags(utf8Markdown).blocks)
+        {
+            const std::size_t closeEnd = block.closeTagStart == std::string::npos
+                || block.closeTagStart >= size
+                ? size : tagEndAfter(utf8Markdown, block.closeTagStart);
+            if (block.openOffset < closeEnd)
+            {
+                intervals.push_back({ block.openOffset, closeEnd });
+            }
+        }
+
+        // 列表区间：整块列表作为不可切分区间，避免把紧列表 / 嵌套列表拦腰切开
+        // （独立解析后半段会被当成新的顶层列表，缩进层级与有序编号都会改变）。
+        {
+            bool inList = false;
+            std::size_t listStart = 0;
+            const auto isIndentedLine = [](std::string_view lv)
+            {
+                return !lv.empty() && (lv[0] == ' ' || lv[0] == '\t');
+            };
+            for (std::size_t i = 0; i < lines.size(); ++i)
+            {
+                const std::string_view lv = lineView(lines[i]);
+                if (!inList)
+                {
+                    if (!isIndentedLine(lv) && isListMarkerLine(lv))
+                    {
+                        inList = true;
+                        listStart = lines[i].start;
+                    }
+                    continue;
+                }
+                if (!lv.empty())
+                {
+                    continue;
+                }
+                // 空行之后若不是缩进行、也不是列表项，则列表在此结束。
+                std::size_t next = i + 1;
+                while (next < lines.size() && lineView(lines[next]).empty())
+                {
+                    ++next;
+                }
+                if (next >= lines.size())
+                {
+                    intervals.push_back({ listStart, size });
+                    inList = false;
+                    break;
+                }
+                const std::string_view nextView = lineView(lines[next]);
+                if (!isIndentedLine(nextView) && !isListMarkerLine(nextView))
+                {
+                    if (lines[i].start > listStart)
+                    {
+                        intervals.push_back({ listStart, lines[i].start });
+                    }
+                    inList = false;
+                }
+            }
+            if (inList && listStart < size)
+            {
+                intervals.push_back({ listStart, size });
+            }
+        }
+
+        // 脚注定义行必须整体留在同一个分块中：跨块的续行会被误当成普通段落。
+        {
+            std::vector<MarkdownFootnoteDef> footnoteDefs;
+            for (const MarkdownFootnoteSpan& span : scanMarkdownFootnoteDefinitions(utf8Markdown, footnoteDefs))
+            {
+                if (span.end > span.start)
+                {
+                    intervals.push_back({ span.start, span.end });
+                }
+            }
+        }
+
+        std::sort(intervals.begin(), intervals.end());
+        std::vector<std::pair<std::size_t, std::size_t>> forbidden;
+        for (const auto& iv : intervals)
+        {
+            if (iv.second <= iv.first)
+            {
+                continue;
+            }
+            if (!forbidden.empty() && forbidden.back().second < iv.first)
+            {
+                forbidden.push_back(iv);
+            }
+            else if (forbidden.empty())
+            {
+                forbidden.push_back(iv);
+            }
+            else if (iv.second > forbidden.back().second)
+            {
+                forbidden.back().second = iv.second;
+            }
+        }
+        const auto isForbidden = [&forbidden](std::size_t pos)
+        {
+            auto it = std::upper_bound(forbidden.begin(), forbidden.end(), pos,
+                [](std::size_t value, const std::pair<std::size_t, std::size_t>& iv)
+                {
+                    return value < iv.first;
+                });
+            if (it == forbidden.begin())
+            {
+                return false;
+            }
+            --it;
+            return it->first < pos && pos < it->second;
+        };
+
+        const auto isCleanBoundaryLine = [&](std::size_t index)
+        {
+            const std::string_view lv = lineView(lines[index]);
+            if (lv.empty() || lv[0] == ' ' || lv[0] == '\t')
+            {
+                return false;
+            }
+            return !isListMarkerLine(lv);
+        };
+
+        std::vector<std::size_t> nextNonBlank(lines.size(), npos);
+        for (std::size_t i = lines.size(); i-- > 0;)
+        {
+            nextNonBlank[i] = lineView(lines[i]).empty()
+                ? (i + 1 < nextNonBlank.size() ? nextNonBlank[i + 1] : npos)
+                : i;
+        }
+
+        std::vector<std::size_t> cleanPositions;
+        std::vector<std::size_t> relaxedPositions;
+        std::size_t prevNonBlank = npos;
+        for (std::size_t i = 0; i < lines.size(); ++i)
+        {
+            if (!lineView(lines[i]).empty())
+            {
+                prevNonBlank = i;
+                continue;
+            }
+            const std::size_t pos = lines[i].start;
+            if (pos == 0 || pos >= size || isForbidden(pos)
+                || nextNonBlank[i] == npos)
+            {
+                continue;
+            }
+            relaxedPositions.push_back(pos);
+            if (prevNonBlank != npos && isCleanBoundaryLine(prevNonBlank)
+                && isCleanBoundaryLine(nextNonBlank[i]))
+            {
+                cleanPositions.push_back(pos);
+            }
+        }
+
+        const std::size_t target = std::max<std::size_t>(targetChunkBytes, 64);
+        std::size_t cursor = 0;
+        while (cursor < size)
+        {
+            // 尾部剩余不多时直接并入最后一块，避免产生只有几行的碎尾块。
+            if (size - cursor <= target + target / 2)
+            {
+                ranges.push_back({ cursor, size });
+                cursor = size;
+                break;
+            }
+            const std::size_t ideal = std::min(cursor + target, size);
+            const std::size_t minCut = cursor + target / 2;
+            const auto bestInWindow = [&](const std::vector<std::size_t>& positions,
+                std::size_t lower, std::size_t upper) -> std::size_t
+            {
+                std::size_t best = npos;
+                std::size_t bestDist = 0;
+                auto it = std::lower_bound(positions.begin(), positions.end(), lower);
+                for (; it != positions.end() && *it < upper; ++it)
+                {
+                    const std::size_t p = *it;
+                    const std::size_t dist = p > ideal ? p - ideal : ideal - p;
+                    if (best == npos || dist < bestDist)
+                    {
+                        best = p;
+                        bestDist = dist;
+                    }
+                }
+                return best;
+            };
+            std::size_t cut = bestInWindow(cleanPositions, minCut,
+                std::min(size, cursor + target * 3));
+            if (cut == npos)
+            {
+                cut = bestInWindow(relaxedPositions, minCut,
+                    std::min(size, cursor + target * 8));
+            }
+            if (cut == npos || cut <= cursor)
+            {
+                cut = size;
+            }
+            ranges.push_back({ cursor, cut });
+            cursor = cut;
+        }
+        return ranges;
+    }
+
+    MarkdownPreviewChunkModel buildMarkdownPreviewChunk(const std::string& utf8Markdown,
+        std::size_t startByte, std::size_t endByte,
+        const MarkdownRenderOptions& options, int firstBlockId, int firstQuoteId,
+        MarkdownFootnoteState* footnotes)
+    {
+        const std::size_t size = utf8Markdown.size();
+        startByte = std::min(startByte, size);
+        endByte = std::min(std::max(endByte, startByte), size);
+
+        MarkdownRenderOptions localOptions = options;
+        localOptions.collapsedDetails.clear();
+        for (const std::size_t offset : options.collapsedDetails)
+        {
+            if (offset >= startByte && offset < endByte)
+            {
+                localOptions.collapsedDetails.push_back(offset - startByte);
+            }
+        }
+
+        std::string slice = utf8Markdown.substr(startByte, endByte - startByte);
+
+        // 分块模式下脚注定义可能落在其它分块里，md4c 解析本块时就无法解析这些引用。
+        // 这里为本块引用到、但定义不在本块内的脚注补一条同标签的占位定义，
+        // 让引用能被识别为脚注（定义块本身会被抑制，正文由文末汇总区统一渲染）。
+        std::string parseText;
+        const std::string* parseInput = &slice;
+        if (footnotes != nullptr && !footnotes->defs.empty())
+        {
+            std::unordered_set<std::wstring> definedHere;
+            std::vector<MarkdownFootnoteDef> localDefs;
+            for (const MarkdownFootnoteSpan& span : scanMarkdownFootnoteDefinitions(slice, localDefs))
+            {
+                (void)span;
+            }
+            for (const MarkdownFootnoteDef& def : localDefs)
+            {
+                definedHere.insert(def.label);
+            }
+            std::unordered_set<std::wstring> knownLabels;
+            for (const MarkdownFootnoteDef& def : footnotes->defs)
+            {
+                knownLabels.insert(def.label);
+            }
+            std::unordered_set<std::wstring> needed;
+            for (std::size_t pos = slice.find("[^"); pos != std::string::npos;
+                pos = slice.find("[^", pos + 2))
+            {
+                const std::size_t close = slice.find(']', pos + 2);
+                if (close == std::string::npos || close == pos + 2)
+                {
+                    continue;
+                }
+                const std::string_view raw(slice.data() + pos + 2, close - pos - 2);
+                if (raw.find('[') != std::string_view::npos)
+                {
+                    continue;
+                }
+                const std::wstring label = normalizeFootnoteLabel(text::utf8ToWide(std::string(raw)));
+                if (knownLabels.count(label) && !definedHere.count(label))
+                {
+                    needed.insert(label);
+                }
+            }
+            if (!needed.empty())
+            {
+                parseText = slice;
+                if (!parseText.empty() && parseText.back() != '\n')
+                {
+                    parseText += '\n';
+                }
+                parseText += '\n';
+                for (const std::wstring& label : needed)
+                {
+                    parseText += "[^" + text::wideToUtf8(label) + "]: x\n\n";
+                }
+                parseInput = &parseText;
+            }
+        }
+
+        PreviewBuilder builder(localOptions);
+        if (footnotes != nullptr)
+        {
+            PreviewBuilder::FootnoteContext ctx;
+            ctx.labelIds = &footnotes->labelIds;
+            ctx.order = &footnotes->order;
+            builder.setFootnoteContext(ctx);
+        }
+        PreviewDocument doc = builder.build(*parseInput, false, startByte > 0,
+            firstBlockId, firstQuoteId);
+
+        if (startByte > 0)
+        {
+            const auto shift = [startByte](std::size_t& value)
+            {
+                if (value != std::string::npos)
+                {
+                    value += startByte;
+                }
+            };
+            for (PreviewLine& line : doc.lines)
+            {
+                shift(line.taskMarkerOffset);
+                shift(line.detailsOffset);
+                for (PreviewRun& run : line.runs)
+                {
+                    shift(run.mathSourceStart);
+                    shift(run.mathSourceEnd);
+                    shift(run.mathContentStart);
+                    shift(run.mathContentEnd);
+                }
+            }
+            for (PreviewTableGrid& table : doc.tables)
+            {
+                shift(table.sourceStart);
+                shift(table.sourceEnd);
+            }
+            for (PreviewMermaidBlock& block : doc.mermaid)
+            {
+                shift(block.sourceStart);
+                shift(block.sourceEnd);
+                shift(block.contentStart);
+                shift(block.contentEnd);
+            }
+        }
+
+        MarkdownPreviewChunkModel result;
+        result.document = std::move(doc);
+        result.nextBlockId = builder.nextBlockIdValue();
+        result.nextQuoteId = builder.nextQuoteIdValue();
+        return result;
+    }
+
+    void trimPreviewDocumentBlanks(PreviewDocument& doc, bool trimLeading, bool trimTrailing)
+    {
+        const auto isEmptyBlank = [](const PreviewLine& line)
+        {
+            return line.style == PreviewLineStyle::BLANK && line.runs.empty();
+        };
+        std::size_t leading = 0;
+        if (trimLeading)
+        {
+            while (leading < doc.lines.size() && isEmptyBlank(doc.lines[leading]))
+            {
+                ++leading;
+            }
+        }
+        std::size_t end = doc.lines.size();
+        if (trimTrailing)
+        {
+            while (end > leading && isEmptyBlank(doc.lines[end - 1]))
+            {
+                --end;
+            }
+        }
+        if (leading > 0 || end < doc.lines.size())
+        {
+            const std::size_t count = end - leading;
+            if (leading > 0 && count > 0)
+            {
+                std::move(doc.lines.begin() + static_cast<std::ptrdiff_t>(leading),
+                    doc.lines.begin() + static_cast<std::ptrdiff_t>(end), doc.lines.begin());
+            }
+            doc.lines.resize(count);
+        }
+        if (leading > 0)
+        {
+            const int shift = -static_cast<int>(leading);
+            const auto adjust = [shift](int& lineIndex)
+            {
+                lineIndex = std::max(0, lineIndex + shift);
+            };
+            for (PreviewTableGrid& table : doc.tables)
+            {
+                adjust(table.firstLine);
+            }
+            for (PreviewImageBlock& image : doc.images)
+            {
+                adjust(image.line);
+            }
+            for (PreviewMermaidBlock& block : doc.mermaid)
+            {
+                adjust(block.line);
+            }
+        }
+    }
+
+    void appendPreviewDocumentChunk(PreviewDocument& target, PreviewDocument&& chunk,
+        bool isLastChunk)
+    {
+        const auto isEmptyBlank = [](const PreviewLine& line)
+        {
+            return line.style == PreviewLineStyle::BLANK && line.runs.empty();
+        };
+        const bool targetEmpty = target.lines.empty();
+        const bool targetEndsWithBlank = !targetEmpty && isEmptyBlank(target.lines.back());
+        trimPreviewDocumentBlanks(chunk, targetEmpty || targetEndsWithBlank, isLastChunk);
+
+        const int lineOffset = static_cast<int>(target.lines.size());
+        for (PreviewTableGrid& table : chunk.tables)
+        {
+            table.firstLine += lineOffset;
+        }
+        for (PreviewImageBlock& image : chunk.images)
+        {
+            image.line += lineOffset;
+        }
+        for (PreviewMermaidBlock& block : chunk.mermaid)
+        {
+            block.line += lineOffset;
+        }
+
+        target.lines.insert(target.lines.end(),
+            std::make_move_iterator(chunk.lines.begin()),
+            std::make_move_iterator(chunk.lines.end()));
+        target.tables.insert(target.tables.end(),
+            std::make_move_iterator(chunk.tables.begin()),
+            std::make_move_iterator(chunk.tables.end()));
+        target.images.insert(target.images.end(),
+            std::make_move_iterator(chunk.images.begin()),
+            std::make_move_iterator(chunk.images.end()));
+        target.mermaid.insert(target.mermaid.end(),
+            std::make_move_iterator(chunk.mermaid.begin()),
+            std::make_move_iterator(chunk.mermaid.end()));
     }
 
     bool toggleTaskMarkerAt(std::string& utf8Markdown, std::size_t markerOffset)

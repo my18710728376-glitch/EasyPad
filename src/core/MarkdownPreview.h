@@ -2,6 +2,9 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace easypad
@@ -221,6 +224,99 @@ namespace easypad
      */
     PreviewDocument buildMarkdownPreview(const std::string& utf8Markdown,
         const MarkdownRenderOptions& options = {});
+
+    /** @brief Markdown 预览分块的源码字节区间（UTF-8，左闭右开）。 */
+    struct MarkdownPreviewChunkRange
+    {
+        std::size_t start = 0;
+        std::size_t end = 0;
+    };
+
+    /** @brief 单块解析结果及供下一块接续的代码块 / 引用块编号计数器。 */
+    struct MarkdownPreviewChunkModel
+    {
+        PreviewDocument document;
+        int nextBlockId = 1;
+        int nextQuoteId = 1;
+    };
+
+    /** @brief 单个脚注定义（供跨分块解析脚注引用编号与文末汇总区）。 */
+    struct MarkdownFootnoteDef
+    {
+        std::wstring label;   // 已归一化的脚注标签（去首尾空白、合并空白、小写）
+        std::string body;     // 定义正文 Markdown（已去除首行标签前缀与续行缩进，保留换行）
+    };
+
+    /** @brief 分块解析时跨块共享的脚注状态（由调用方持有并逐块传入）。 */
+    struct MarkdownFootnoteState
+    {
+        std::unordered_map<std::wstring, int> labelIds;   // 归一化标签 -> 全局脚注编号（按首次引用顺序分配，1 起）
+        std::vector<MarkdownFootnoteDef> defs;            // 全文档脚注定义（源码顺序，由 scanMarkdownFootnoteDefinitions 填充）
+        std::vector<std::pair<std::wstring, int>> order;  // 首次引用顺序：(归一化标签, 全局编号)
+    };
+
+    /** @brief 脚注定义在源码中的位置及正文范围。 */
+    struct MarkdownFootnoteSpan
+    {
+        std::size_t start = 0;         // 定义首行起始字节
+        std::size_t bodyStart = 0;     // 正文起始字节（首行标签之后）
+        std::size_t end = 0;           // 定义结束字节（不含）
+    };
+
+    /**
+     * @brief 扫描源码中的脚注定义（支持多行缩进续行，与 md4c 脚注定义规则保持一致）。
+     * @details 返回定义按源码顺序排列；正文按"首行余部 + 续行去缩进"拼接为可直接解析的 Markdown。
+     */
+    std::vector<MarkdownFootnoteSpan> scanMarkdownFootnoteDefinitions(
+        const std::string& utf8Markdown, std::vector<MarkdownFootnoteDef>& defs);
+
+    /** @brief 把脚注标签归一化（去首尾空白、内部连续空白折叠为单个空格、ASCII 小写）。 */
+    std::wstring normalizeFootnoteLabel(const std::wstring& label);
+
+    /**
+     * @brief 渲染脚注汇总区（分隔线 + 按编号顺序排列的脚注定义行），供懒加载分块在文末按需生成。
+     * @param orderedBodies 已按显示顺序（即脚注编号 1..N）排好的脚注正文 Markdown。
+     */
+    PreviewDocument buildMarkdownFootnoteSection(
+        const std::vector<std::string>& orderedBodies,
+        const MarkdownRenderOptions& options = {});
+
+    /** @brief 按分块解析累积的引用顺序，生成文末脚注汇总区（无引用时返回空文档）。 */
+    PreviewDocument buildMarkdownFootnoteSection(
+        const MarkdownFootnoteState& state,
+        const MarkdownRenderOptions& options = {});
+
+    /**
+     * @brief 将 Markdown 源码划分为连续、无重叠的分块字节区间（用于大文件按需渲染）。
+     * @param utf8Markdown UTF-8 Markdown 源码（需已归一化为 LF）。
+     * @param targetChunkBytes 目标块字节数，实际切点会就近吸附到安全空行边界。
+     * @details 切点避开围栏代码块、数学公式、<details> 块及列表项内部，优先选择块边界。
+     *          返回区间连续覆盖 [0, utf8Markdown.size())；空文本返回空数组。
+     */
+    std::vector<MarkdownPreviewChunkRange> planMarkdownPreviewChunks(
+        const std::string& utf8Markdown, std::size_t targetChunkBytes = 16 * 1024);
+
+    /**
+     * @brief 解析单个源码分块，输出偏移与编号均为全文档坐标系下的值。
+     * @details 内部按子串局部偏移处理 <details> 折叠状态，返回前统一平移回全局字节偏移；
+     *          代码块 blockId 与引用 quoteId 从 firstBlockId / firstQuoteId 起递增，
+     *          保留末尾空行（供与下一块合并时按块边界去重），块首可保留 enterBlock 产生的空行。
+     */
+    MarkdownPreviewChunkModel buildMarkdownPreviewChunk(const std::string& utf8Markdown,
+        std::size_t startByte, std::size_t endByte,
+        const MarkdownRenderOptions& options = {},
+        int firstBlockId = 1, int firstQuoteId = 1,
+        MarkdownFootnoteState* footnotes = nullptr);
+
+    /** @brief 裁剪预览模型首尾空行，并同步修正表格/图片/Mermaid 的行索引。 */
+    void trimPreviewDocumentBlanks(PreviewDocument& doc, bool trimLeading, bool trimTrailing);
+
+    /**
+     * @brief 将下一块解析模型并入累计模型（调用方需保证按源码顺序合并）。
+     * @details 接缝处相邻空行去重；isLastChunk 为 true 时裁剪全文末尾空行，与整篇解析结果一致。
+     */
+    void appendPreviewDocumentChunk(PreviewDocument& target, PreviewDocument&& chunk,
+        bool isLastChunk);
 
     /**
      * @brief 切换任务列表项源码中 `[ ]` / `[x]` 标记。

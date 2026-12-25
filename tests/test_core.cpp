@@ -121,6 +121,23 @@ namespace
         std::wstring name_;
         std::wstring value_;
     };
+
+    /** @brief 测试临时目录：放在构建目录内，避免依赖系统 TEMP 的外部写权限。 */
+    const std::filesystem::path& TestTempRoot()
+    {
+        static const std::filesystem::path root = []()
+        {
+            std::error_code error;
+            std::filesystem::path dir = std::filesystem::current_path(error) / "easypad-test-temp";
+            if (error)
+            {
+                dir = std::filesystem::path(L"easypad-test-temp");
+            }
+            std::filesystem::create_directories(dir, error);
+            return dir;
+        }();
+        return root;
+    }
 }
 
 TEST_CASE("文本工具：真实内容变更判定忽略换行风格差异", "[text]")
@@ -960,6 +977,7 @@ TEST_CASE("Markdown 预览：一级引用整块包裹与 details 偏移", "[mark
     // 一级引用与嵌套引用共用主题风格；二级引用仅增加内缩（为嵌套引用线留位），不再叠加独立标记字符。
     CHECK_FALSE(levelTwoPrefix.empty());
     CHECK(levelOnePrefix.find_first_not_of(L' ') == std::wstring::npos);
+    CHECK(levelOnePrefix.size() == 6);   // 与界面引用块 10 DIP 外留白、14 DIP 内边距配合
     CHECK(levelTwoPrefix.find_first_not_of(L' ') == std::wstring::npos);
     CHECK(levelTwoPrefix.size() > levelOnePrefix.size());
     CHECK(levelTwoPrefix.size() - levelOnePrefix.size() == 5);
@@ -983,6 +1001,63 @@ TEST_CASE("Markdown 预览：一级引用整块包裹与 details 偏移", "[mark
     }
     REQUIRE(summaryOffsetFound);
     REQUIRE(hasLineWith(detailsDoc, PreviewLineStyle::LIST_ITEM, L"资料"));
+}
+
+TEST_CASE("Markdown 预览：嵌套引用与上一级引用之间保留空行间隔", "[markdown][quote]")
+{
+    using namespace easypad;
+
+    const PreviewDocument document = buildMarkdownPreview(
+        "> 一级引用\n"
+        "> > 二级引用，可以嵌套\n"
+        ">\n"
+        "> 一级引用续行\n");
+    int levelOneIndex = -1;
+    int levelTwoIndex = -1;
+    int levelOneTailIndex = -1;
+    const auto lineText = [](const PreviewLine& line)
+    {
+        std::wstring joined;
+        for (const PreviewRun& run : line.runs)
+        {
+            joined += run.text;
+        }
+        return joined;
+    };
+    for (int i = 0; i < static_cast<int>(document.lines.size()); ++i)
+    {
+        const PreviewLine& line = document.lines[static_cast<std::size_t>(i)];
+        if (line.style == PreviewLineStyle::QUOTE && line.quoteDepth == 1
+            && lineText(line).find(L"一级引用") != std::wstring::npos
+            && lineText(line).find(L"续行") == std::wstring::npos)
+        {
+            levelOneIndex = i;
+        }
+        if (line.style == PreviewLineStyle::QUOTE && line.quoteDepth == 2
+            && lineText(line).find(L"二级引用") != std::wstring::npos)
+        {
+            levelTwoIndex = i;
+        }
+        if (line.style == PreviewLineStyle::QUOTE && line.quoteDepth == 1
+            && lineText(line).find(L"续行") != std::wstring::npos)
+        {
+            levelOneTailIndex = i;
+        }
+    }
+    REQUIRE(levelOneIndex >= 0);
+    REQUIRE(levelTwoIndex > levelOneIndex);
+    REQUIRE(levelOneTailIndex > levelTwoIndex);
+    // 二级引用前必须有一行属于一级引用块的 BLANK 空行。
+    REQUIRE(levelTwoIndex - levelOneIndex >= 2);
+    const PreviewLine& gapBefore = document.lines[static_cast<std::size_t>(levelTwoIndex - 1)];
+    CHECK(gapBefore.style == PreviewLineStyle::BLANK);
+    CHECK(gapBefore.quoteId == document.lines[static_cast<std::size_t>(levelOneIndex)].quoteId);
+    CHECK(gapBefore.quoteDepth == 1);
+    // 二级引用结束回到一级引用内容时同样保留空行。
+    REQUIRE(levelOneTailIndex - levelTwoIndex >= 2);
+    const PreviewLine& gapAfter = document.lines[static_cast<std::size_t>(levelOneTailIndex - 1)];
+    CHECK(gapAfter.style == PreviewLineStyle::BLANK);
+    CHECK(gapAfter.quoteDepth == 1);
 }
 
 TEST_CASE("Markdown 预览：标准语法与 Werfs 文档关键片段回归", "[markdown][regression]")
@@ -2237,7 +2312,7 @@ TEST_CASE("会话：多文档与未保存内容可完整还原", "[session]")
     using namespace easypad;
 
     const std::filesystem::path path =
-        std::filesystem::temp_directory_path() / "easypad-session-roundtrip.json";
+        TestTempRoot() / "easypad-session-roundtrip.json";
 
     SessionState state;
     state.activeIndex = 1;
@@ -2304,7 +2379,7 @@ TEST_CASE("会话：损坏文件不破坏旧快照且可覆盖保存", "[session
     using namespace easypad;
 
     const std::filesystem::path path =
-        std::filesystem::temp_directory_path() / "easypad-session-corrupt.json";
+        TestTempRoot() / "easypad-session-corrupt.json";
 
     SessionState first;
     first.activeIndex = 0;
@@ -2354,7 +2429,7 @@ TEST_CASE("会话：标签颜色缺失或非法时回退默认", "[session]")
     using namespace easypad;
 
     const std::filesystem::path path =
-        std::filesystem::temp_directory_path() / "easypad-session-tabcolor.json";
+        TestTempRoot() / "easypad-session-tabcolor.json";
 
     // 旧版本会话文件没有 tabColor 字段，应回退为默认 0。
     {
@@ -2390,7 +2465,7 @@ TEST_CASE("会话：最近文件列表往返保留顺序且旧文件默认空", 
     using namespace easypad;
 
     const std::filesystem::path path =
-        std::filesystem::temp_directory_path() / "easypad-session-recent.json";
+        TestTempRoot() / "easypad-session-recent.json";
 
     SessionState state;
     state.activeIndex = 0;
@@ -2434,7 +2509,7 @@ TEST_CASE("会话：文件缺失返回失败且活动索引越界自动回退", 
     using namespace easypad;
 
     const std::filesystem::path missing =
-        std::filesystem::temp_directory_path() / "easypad-session-missing.json";
+        TestTempRoot() / "easypad-session-missing.json";
     std::error_code code;
     std::filesystem::remove(missing, code);
 
@@ -2443,7 +2518,7 @@ TEST_CASE("会话：文件缺失返回失败且活动索引越界自动回退", 
     REQUIRE_FALSE(LoadSessionState(missing.wstring(), state, error));
 
     const std::filesystem::path path =
-        std::filesystem::temp_directory_path() / "easypad-session-active-index.json";
+        TestTempRoot() / "easypad-session-active-index.json";
     SessionState saved;
     saved.activeIndex = 9;
     SessionDocumentState document;
@@ -2463,7 +2538,7 @@ TEST_CASE("会话写入器：快速提交保留最新独立快照且 Flush 排�
     using namespace easypad;
 
     const std::filesystem::path path =
-        std::filesystem::temp_directory_path() / "easypad-session-writer-latest.json";
+        TestTempRoot() / "easypad-session-writer-latest.json";
     std::error_code code;
     std::filesystem::remove(path, code);
 
@@ -2510,7 +2585,7 @@ TEST_CASE("会话写入器：析构排空最后一次提交", "[session]")
     using namespace easypad;
 
     const std::filesystem::path path =
-        std::filesystem::temp_directory_path() / "easypad-session-writer-destructor.json";
+        TestTempRoot() / "easypad-session-writer-destructor.json";
     std::error_code code;
     std::filesystem::remove(path, code);
     {
@@ -2539,7 +2614,7 @@ TEST_CASE("会话写入器：写入失败可查询且后续提交可恢复", "[s
     using namespace easypad;
 
     const std::filesystem::path parent =
-        std::filesystem::temp_directory_path() / "easypad-session-writer-blocked";
+        TestTempRoot() / "easypad-session-writer-blocked";
     const std::filesystem::path path = parent / "session.json";
     std::error_code code;
     std::filesystem::remove_all(parent, code);
@@ -2971,7 +3046,7 @@ TEST_CASE("主题：midnight 为默认深色主题且切换可持久化", "[them
     // 隔离 APPDATA：无设置文件时默认 forest，切换后写盘并在下次加载时生效。
     ScopedEnvironmentVariable appData(L"APPDATA");
     const std::filesystem::path tempRoot =
-        std::filesystem::temp_directory_path() / "easypad-theme-test";
+        TestTempRoot() / "easypad-theme-test";
     std::error_code ignored;
     std::filesystem::remove_all(tempRoot, ignored);
     std::filesystem::create_directories(tempRoot, ignored);
@@ -3020,7 +3095,7 @@ TEST_CASE("设置持久化：柔色强调色开关与自定义填充色", "[them
 
     ScopedEnvironmentVariable appData(L"APPDATA");
     const std::filesystem::path tempRoot =
-        std::filesystem::temp_directory_path() / "easypad-soft-accent-test";
+        TestTempRoot() / "easypad-soft-accent-test";
     std::error_code ignored;
     std::filesystem::remove_all(tempRoot, ignored);
     std::filesystem::create_directories(tempRoot, ignored);
@@ -3066,7 +3141,7 @@ TEST_CASE("设置持久化：自动换行保存、重载与损坏回退", "[sett
 
     ScopedEnvironmentVariable appData(L"APPDATA");
     const std::filesystem::path tempRoot =
-        std::filesystem::temp_directory_path() / "easypad-settings-test";
+        TestTempRoot() / "easypad-settings-test";
     std::error_code ignored;
     std::filesystem::remove_all(tempRoot, ignored);
     std::filesystem::create_directories(tempRoot, ignored);
@@ -3181,7 +3256,7 @@ TEST_CASE("设置持久化：代码高亮规则、配色与字体", "[settings][
 
     ScopedEnvironmentVariable appData(L"APPDATA");
     const std::filesystem::path tempRoot =
-        std::filesystem::temp_directory_path() / "easypad-highlight-settings-test";
+        TestTempRoot() / "easypad-highlight-settings-test";
     std::error_code ignored;
     std::filesystem::remove_all(tempRoot, ignored);
     std::filesystem::create_directories(tempRoot, ignored);
@@ -3249,7 +3324,7 @@ TEST_CASE("会话：代码语言可保存并恢复", "[session][syntax]")
     using namespace easypad;
 
     const std::filesystem::path tempRoot =
-        std::filesystem::temp_directory_path() / "easypad-session-code-language-test";
+        TestTempRoot() / "easypad-session-code-language-test";
     std::error_code ignored;
     std::filesystem::remove_all(tempRoot, ignored);
     std::filesystem::create_directories(tempRoot, ignored);
@@ -3423,7 +3498,7 @@ TEST_CASE("代码排版：默认参数、持久化与主题解耦", "[settings][
 
     ScopedEnvironmentVariable appData(L"APPDATA");
     const std::filesystem::path tempRoot =
-        std::filesystem::temp_directory_path() / "easypad-editor-typography-test";
+        TestTempRoot() / "easypad-editor-typography-test";
     std::error_code ignored;
     std::filesystem::remove_all(tempRoot, ignored);
     std::filesystem::create_directories(tempRoot, ignored);
@@ -4326,7 +4401,7 @@ TEST_CASE("Markdown 渲染选项：默认全部启用并可独立持久化", "[s
 
     ScopedEnvironmentVariable appData(L"APPDATA");
     const std::filesystem::path tempRoot =
-        std::filesystem::temp_directory_path() / "easypad-markdown-options-test";
+        TestTempRoot() / "easypad-markdown-options-test";
     std::error_code ignored;
     std::filesystem::remove_all(tempRoot, ignored);
     std::filesystem::create_directories(tempRoot, ignored);
@@ -5173,4 +5248,246 @@ TEST_CASE("Markdown 预览：公式与 Mermaid 带源码范围", "[markdown][edi
         document.mermaid[0].sourceEnd - document.mermaid[0].sourceStart);
     CHECK(block.find("```mermaid") != std::string::npos);
     CHECK(block.find("flowchart TD") != std::string::npos);
+}
+
+namespace
+{
+    bool IsPureBlankPreviewLine(const easypad::PreviewLine& line)
+    {
+        return line.style == easypad::PreviewLineStyle::BLANK && line.runs.empty();
+    }
+
+    /** @brief 预览行签名：块样式 + 引用深度 + 每个 Run 的文本与内联样式（忽略源码偏移）。 */
+    std::wstring PreviewLineSignature(const easypad::PreviewLine& line)
+    {
+        std::wstring sig = std::to_wstring(static_cast<int>(line.style));
+        sig += L"|q";
+        sig += std::to_wstring(line.quoteDepth);
+        sig += L"|";
+        for (const easypad::PreviewRun& run : line.runs)
+        {
+            const easypad::PreviewInlineStyle& s = run.style;
+            sig += L"[";
+            sig += run.text;
+            sig += L",";
+            sig += s.strong ? L'B' : L'-';
+            sig += s.emphasis ? L'I' : L'-';
+            sig += s.code ? L'C' : L'-';
+            sig += s.link ? L'L' : L'-';
+            sig += s.strikethrough ? L'S' : L'-';
+            sig += s.marker ? L'M' : L'-';
+            sig += s.footnoteRef ? L'F' : L'-';
+            sig += s.highlight ? L'H' : L'-';
+            sig += L"]";
+        }
+        return sig;
+    }
+
+    std::vector<std::wstring> NonBlankSignatures(const easypad::PreviewDocument& doc)
+    {
+        std::vector<std::wstring> result;
+        result.reserve(doc.lines.size());
+        for (const easypad::PreviewLine& line : doc.lines)
+        {
+            if (!IsPureBlankPreviewLine(line))
+            {
+                result.push_back(PreviewLineSignature(line));
+            }
+        }
+        return result;
+    }
+
+    /** @brief 按 App 懒加载相同的方式逐块解析并拼接，得到流式渲染的预览文档。 */
+    easypad::PreviewDocument BuildStreamedPreview(const std::string& markdown, std::size_t targetBytes)
+    {
+        using namespace easypad;
+        PreviewDocument streamed;
+        MarkdownFootnoteState footnotes;
+        scanMarkdownFootnoteDefinitions(markdown, footnotes.defs);
+        const std::vector<MarkdownPreviewChunkRange> ranges =
+            planMarkdownPreviewChunks(markdown, targetBytes);
+        int nextBlockId = 1;
+        int nextQuoteId = 1;
+        for (std::size_t i = 0; i < ranges.size(); ++i)
+        {
+            MarkdownPreviewChunkModel chunk = buildMarkdownPreviewChunk(markdown,
+                ranges[i].start, ranges[i].end, MarkdownRenderOptions{}, nextBlockId, nextQuoteId,
+                &footnotes);
+            nextBlockId = chunk.nextBlockId;
+            nextQuoteId = chunk.nextQuoteId;
+            trimPreviewDocumentBlanks(chunk.document, i > 0, i + 1 == ranges.size());
+            streamed.lines.insert(streamed.lines.end(),
+                chunk.document.lines.begin(), chunk.document.lines.end());
+        }
+        if (!footnotes.order.empty())
+        {
+            const PreviewDocument section = buildMarkdownFootnoteSection(footnotes, {});
+            streamed.lines.insert(streamed.lines.end(), section.lines.begin(), section.lines.end());
+        }
+        return streamed;
+    }
+
+    /** @brief 生成指定规模的 Markdown 测试文档（段落 / 标题 / 列表 / 代码块 / 表格 / 引用 / 脚注混合）。 */
+    std::string MakeLargeMarkdown(std::size_t minBytes)
+    {
+        std::string markdown;
+        markdown.reserve(minBytes + 2048);
+        int section = 0;
+        while (markdown.size() < minBytes)
+        {
+            ++section;
+            markdown += "## 章节 " + std::to_string(section) + "\n\n";
+            markdown += "这是第 " + std::to_string(section) + " 节正文，包含 **加粗**、*斜体*、`行内代码` 与 [链接](https://example.com)。\n\n";
+            markdown += "- 列表项 A" + std::to_string(section) + "\n- 列表项 B" + std::to_string(section) + "\n\n";
+            markdown += "```cpp\nint value" + std::to_string(section) + " = " + std::to_string(section) + ";\n\nint twice = value" + std::to_string(section) + " * 2;\n```\n\n";
+            markdown += "| 列一 | 列二 |\n| --- | --- |\n| a" + std::to_string(section) + " | b" + std::to_string(section) + " |\n\n";
+            markdown += "> 引用段落 " + std::to_string(section) + "\n\n";
+            if (section % 7 == 0)
+            {
+                markdown += "脚注引用[^n" + std::to_string(section) + "]。\n\n";
+                markdown += "[^n" + std::to_string(section) + "]: 脚注内容 " + std::to_string(section) + "。\n\n";
+            }
+        }
+        return markdown;
+    }
+}
+
+TEST_CASE("Markdown 分块：小块流式渲染与整篇渲染内容一致", "[markdown][chunk]")
+{
+    using namespace easypad;
+
+    const std::string markdown =
+        "# 总览\n\n"
+        "开头段落，含脚注[^a]与脚注[^b]。\n\n"
+        "## 列表\n\n"
+        "1. 第一项\n"
+        "2. 第二项\n\n"
+        "- 无序一\n"
+        "- 无序二\n\n"
+        "```cpp\nint main() {\n\n    return 0;\n}\n```\n\n"
+        "| 名称 | 数值 |\n| --- | --- |\n| alpha | 1 |\n| beta | 2 |\n\n"
+        "> 引用第一段\n>\n> 引用第二段\n\n"
+        "### 小结\n\n"
+        "结尾段落[^c]，其中 [^c] 定义在文末。\n\n"
+        "---\n\n"
+        "[^a]: 脚注 A 正文。\n\n"
+        "[^b]: 脚注 B 正文，含 **强调**。\n\n"
+        "[^c]: 脚注 C 正文。\n";
+
+    const PreviewDocument full = buildMarkdownPreview(markdown);
+    const std::vector<std::wstring> expected = NonBlankSignatures(full);
+    REQUIRE(!expected.empty());
+
+    for (const std::size_t target : { std::size_t{ 32 }, std::size_t{ 64 }, std::size_t{ 128 },
+             std::size_t{ 256 }, std::size_t{ 1024 } })
+    {
+        const PreviewDocument streamed = BuildStreamedPreview(markdown, target);
+        const std::vector<std::wstring> actual = NonBlankSignatures(streamed);
+        INFO("targetChunkBytes = " << target);
+        REQUIRE(actual.size() == expected.size());
+        for (std::size_t i = 0; i < expected.size(); ++i)
+        {
+            if (actual[i] != expected[i])
+            {
+                INFO("first mismatch at non-blank line " << i);
+                CHECK(actual[i] == expected[i]);
+                break;
+            }
+        }
+    }
+}
+
+TEST_CASE("Markdown 分块：跨分块脚注引用编号与文末汇总一致", "[markdown][chunk][footnote]")
+{
+    using namespace easypad;
+
+    std::string markdown;
+    markdown += "正文先引用[^late]。\n\n";
+    for (int i = 0; i < 40; ++i)
+    {
+        markdown += "填充段落 " + std::to_string(i) + "，用于把脚注定义推到后续分块。\n\n";
+    }
+    markdown += "再引用[^early]与[^late]。\n\n";
+    markdown += "[^early]: 靠前的定义。\n\n";
+    for (int i = 0; i < 40; ++i)
+    {
+        markdown += "更多填充 " + std::to_string(i) + "。\n\n";
+    }
+    markdown += "[^late]: 靠后的定义。\n";
+
+    const PreviewDocument full = buildMarkdownPreview(markdown);
+    const std::vector<std::wstring> expected = NonBlankSignatures(full);
+    const PreviewDocument streamed = BuildStreamedPreview(markdown, 96);
+    const std::vector<std::wstring> actual = NonBlankSignatures(streamed);
+    REQUIRE(actual.size() == expected.size());
+    for (std::size_t i = 0; i < expected.size(); ++i)
+    {
+        if (actual[i] != expected[i])
+        {
+            INFO("first mismatch at non-blank line " << i);
+            CHECK(actual[i] == expected[i]);
+            break;
+        }
+    }
+    // 引用按首次出现顺序编号：先 [1] 后 [2]。
+    bool hasFirst = false;
+    bool hasSecond = false;
+    for (const PreviewLine& line : streamed.lines)
+    {
+        for (const PreviewRun& run : line.runs)
+        {
+            if (run.style.footnoteRef && run.text == L"[1]")
+            {
+                hasFirst = true;
+            }
+            if (run.style.footnoteRef && run.text == L"[2]")
+            {
+                hasSecond = true;
+            }
+        }
+    }
+    CHECK(hasFirst);
+    CHECK(hasSecond);
+}
+
+TEST_CASE("Markdown 分块：10MB 文档分块覆盖连续且流式渲染与整篇一致", "[markdown][chunk][large]")
+{
+    using namespace easypad;
+
+    const std::string markdown = MakeLargeMarkdown(10 * 1024 * 1024);
+    REQUIRE(markdown.size() >= 10 * 1024 * 1024);
+
+    const std::vector<MarkdownPreviewChunkRange> ranges = planMarkdownPreviewChunks(markdown, 64 * 1024);
+    REQUIRE(ranges.size() > 50);
+    CHECK(ranges.front().start == 0);
+    CHECK(ranges.back().end == markdown.size());
+    for (std::size_t i = 0; i < ranges.size(); ++i)
+    {
+        CHECK(ranges[i].start < ranges[i].end);
+        if (i > 0)
+        {
+            CHECK(ranges[i].start == ranges[i - 1].end);
+        }
+    }
+
+    const PreviewDocument full = buildMarkdownPreview(markdown);
+    const std::vector<std::wstring> expected = NonBlankSignatures(full);
+    const PreviewDocument streamed = BuildStreamedPreview(markdown, 64 * 1024);
+    const std::vector<std::wstring> actual = NonBlankSignatures(streamed);
+    REQUIRE(actual.size() == expected.size());
+    std::size_t mismatches = 0;
+    std::size_t firstMismatch = 0;
+    for (std::size_t i = 0; i < expected.size(); ++i)
+    {
+        if (actual[i] != expected[i])
+        {
+            if (mismatches == 0)
+            {
+                firstMismatch = i;
+            }
+            ++mismatches;
+        }
+    }
+    INFO("first mismatch at non-blank line " << firstMismatch);
+    CHECK(mismatches == 0);
 }

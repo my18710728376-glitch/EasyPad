@@ -1,5 +1,6 @@
 #include "DocumentIO.h"
 
+#include <cstdint>
 #include <fstream>
 #include <iterator>
 #include <system_error>
@@ -17,6 +18,31 @@ namespace easypad
             {
                 error = "无法打开文件进行读取。";
                 return false;
+            }
+
+            // 已知文件大小时一次性读入（避免 istreambuf_iterator 逐字符拷贝）；大小未知时退回迭代器读取。
+            std::error_code sizeError;
+            const std::uintmax_t fileSize = std::filesystem::file_size(path, sizeError);
+            if (!sizeError)
+            {
+                if (fileSize > static_cast<std::uintmax_t>(std::string().max_size()))
+                {
+                    error = "文件过大，无法读入内存。";
+                    return false;
+                }
+                bytes.resize(static_cast<std::size_t>(fileSize));
+                if (fileSize > 0)
+                {
+                    stream.read(bytes.data(), static_cast<std::streamsize>(fileSize));
+                    const std::streamsize got = stream.gcount();
+                    bytes.resize(static_cast<std::size_t>(got));
+                }
+                if (stream.bad())
+                {
+                    error = "读取文件时发生 I/O 错误。";
+                    return false;
+                }
+                return true;
             }
 
             bytes.assign(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());

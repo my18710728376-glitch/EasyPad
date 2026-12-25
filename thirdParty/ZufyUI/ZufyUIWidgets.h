@@ -8977,6 +8977,8 @@ namespace ZufyUI {
         float padBottom = 0.0f;
         float insetLeft = 4.0f;
         float insetRight = 4.0f;
+        /** @brief 右缘改为相对内容总宽而非扣除滚动条后的可见宽，使背景带不受滚动条出现与否影响。 */
+        bool alignRightToContent = false;
     };
 
     /** @brief 富文本表格的结构化单元格：界面按主题自行排版文字与背景。 */
@@ -9104,7 +9106,7 @@ namespace ZufyUI {
             vBar_ = std::make_shared<ScrollBar>(true);
             vBar_->SetParent(this); vBar_->SetBarWidth(barW_); vBar_->SetMinLength(20.0f); vBar_->SetHitExtra(4.0f);
             vBar_->SetColors(D2D1::ColorF(0.55f, 0.55f, 0.55f, 0.9f), D2D1::ColorF(0.35f, 0.35f, 0.35f, 1.0f), D2D1::ColorF(0, 0, 0, 0));
-            vBar_->ValueChanged = [this](float v, bool animate) { if (animate) targetScrollY_ = v; else { scrollY_ = targetScrollY_ = v; } RequestRepaint(); };
+            vBar_->ValueChanged = [this](float v, bool animate) { if (animate) targetScrollY_ = v; else { scrollY_ = targetScrollY_ = v; } RequestRepaint(); if (onUserScroll) onUserScroll(); };
             hBar_ = std::make_shared<ScrollBar>(false);
             hBar_->SetParent(this); hBar_->SetBarWidth(barW_); hBar_->SetMinLength(20.0f); hBar_->SetHitExtra(4.0f);
             hBar_->SetColors(D2D1::ColorF(0.55f, 0.55f, 0.55f, 0.9f), D2D1::ColorF(0.35f, 0.35f, 0.35f, 1.0f), D2D1::ColorF(0, 0, 0, 0));
@@ -9222,6 +9224,7 @@ namespace ZufyUI {
             for (const RichTableGrid& g : grids_) resetGridLines(g);
             for (const RichTableGrid& g : grids) resetGridLines(g);
             grids_ = std::move(grids);
+            tableMeasureCache_.clear();
             hoverTableId_ = -1;
             hoverAppendAxis_ = -1;
             tableSelection_ = TableSelection{};
@@ -9232,7 +9235,58 @@ namespace ZufyUI {
             InvalidateLayout();
             RequestRepaint();
         }
-        void ClearRichText() { if (!rich_.empty()) { auto _rg = GuardRender(); rich_.clear(); bands_.clear(); grids_.clear(); hoverTableId_ = -1; hoverAppendAxis_ = -1; tableSelection_ = TableSelection{}; tableDragging_ = false; dragging_ = false; dragArm_ = false; dragMoved_ = false; RebuildLines(); InvalidateMetrics(); RequestRepaint(); } }
+        void ClearRichText() { if (!rich_.empty()) { auto _rg = GuardRender(); rich_.clear(); bands_.clear(); grids_.clear(); tableMeasureCache_.clear(); hoverTableId_ = -1; hoverAppendAxis_ = -1; tableSelection_ = TableSelection{}; tableDragging_ = false; dragging_ = false; dragArm_ = false; dragMoved_ = false; RebuildLines(); InvalidateMetrics(); RequestRepaint(); } }
+        /**
+         * @brief 追加一批富文本行（懒加载分块预览用），只重建新增行的度量。
+         * @param lines 追加的行（每行若干 Run）；bands / grids / minHeights 中的行号相对本次追加的首行。
+         * @details 前缀行的行高与位置保持不变，因此大文档逐块追加时不会每次整篇重排。
+         */
+        void AppendRichLines(const std::vector<std::vector<TextRun>>& lines,
+            const std::vector<RichLineBand>& bands = {},
+            const std::vector<RichTableGrid>& grids = {},
+            const std::vector<float>& minHeights = {}) {
+            if (lines.empty()) return;
+            auto _rg = GuardRender();
+            const int oldCount = (int)rich_.size();
+            if (oldCount == 0) {
+                text_.clear();
+                lineOffsets_.clear();
+                lineCache_.clear();
+                bands_.clear();
+                grids_.clear();
+                richLineMinHeights_.clear();
+                tableMeasureCache_.clear();
+            }
+            if (lineOffsets_.empty()) lineOffsets_.push_back(0);
+            for (size_t i = 0; i < lines.size(); ++i) {
+                if (oldCount + (int)i > 0) {
+                    if (text_.empty() || text_.back() != L'\n') text_ += L'\n';
+                    lineOffsets_.push_back((int)text_.size());
+                }
+                for (const TextRun& run : lines[i]) text_ += run.text;
+            }
+            rich_.insert(rich_.end(), lines.begin(), lines.end());
+            lineCache_.resize(lineOffsets_.size());
+            if (!minHeights.empty()) {
+                if ((int)richLineMinHeights_.size() < oldCount) richLineMinHeights_.resize((size_t)oldCount, 0.0f);
+                richLineMinHeights_.insert(richLineMinHeights_.end(), minHeights.begin(), minHeights.end());
+            }
+            for (RichLineBand band : bands) {
+                band.firstLine += oldCount;
+                band.lastLine += oldCount;
+                bands_.push_back(band);
+            }
+            for (RichTableGrid grid : grids) {
+                grid.firstLine += oldCount;
+                grids_.push_back(std::move(grid));
+            }
+            readOnly_ = true;
+            dragging_ = false; dragArm_ = false; dragMoved_ = false; tableDragging_ = false;
+            metricsDirty_ = true;
+            metricsAppendFrom_ = oldCount;   // 前缀 [0, oldCount) 的度量保持有效
+            InvalidateLayout();
+            RequestRepaint();
+        }
         bool IsRich() const { return !rich_.empty(); }
 
         // ---------- 光标 / 选择（字符索引）----------
@@ -9398,6 +9452,8 @@ namespace ZufyUI {
         }
         /** @brief 当前内容的最大纵向滚动偏移（内容高度 - 视口高度）。 */
         float GetMaxScrollOffsetY() const { return maxScrollY_; }
+        /** @brief 滚动位置变化（滚轮 / 滚动条）后触发：供懒加载预览按需追加后续分块。 */
+        std::function<void()> onUserScroll;
         /** @brief 滚轮一格的纵向滚动距离，与 OnMouseWheel 的步长保持一致。 */
         /** @brief 滚轮一格的纵向滚动距离：约 4 行，兼顾长文档浏览效率与跟手性。 */
         float GetWheelScrollStep() { return LineH() * 4.0f; }
@@ -9664,8 +9720,9 @@ namespace ZufyUI {
                     const float top = originY + lineY_[first] - band.padTop;
                     const float bottom = originY + lineY_[last + 1] + band.padBottom;
                     if (bottom < viewTop || top > viewBottom) continue;
+                    const float rightW = band.alignRightToContent ? arrangedRect_.width : ViewW();
                     const D2D1_RECT_F r = D2D1::RectF(box.left + gutter + band.insetLeft, top,
-                        box.left + ViewW() - band.insetRight, bottom);
+                        box.left + rightW - band.insetRight, bottom);
                     const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(r, band.radius, band.radius);
                     if (band.fill.a > 0) {
                         ID2D1SolidColorBrush* br = BrushFor(rt, Argba(band.fill));
@@ -10182,6 +10239,7 @@ namespace ZufyUI {
                 }
             }
             RequestRepaint();
+            if (onUserScroll) onUserScroll();
             return true;
         }
         // 只读富文本不显示光标，也不启动光标闪烁动画；否则预览获得焦点后会持续触发主窗动画，
@@ -10238,7 +10296,7 @@ namespace ZufyUI {
             if (hBar_) hBar_->ReleaseDeviceResources();
             UIElement::ReleaseDeviceResources();
         }
-        void OnFontChanged() override { spaceW_ = 0; lineSpacingH_ = 0; fontLineHCache_.clear(); gridCellWidthCache_.clear(); InvalidateMetrics(); InvalidateLayout(); }
+        void OnFontChanged() override { spaceW_ = 0; lineSpacingH_ = 0; fontLineHCache_.clear(); gridCellWidthCache_.clear(); tableMeasureCache_.clear(); InvalidateMetrics(); InvalidateLayout(); }
 
         void OnKeyDown(WPARAM key, LPARAM) override {
             bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
@@ -10346,7 +10404,7 @@ namespace ZufyUI {
             if (emptyH_ <= 0) emptyH_ = baseFont_.size * 1.35f;
             return emptyH_;
         }
-        void InvalidateMetrics() { metricsDirty_ = true; }
+        void InvalidateMetrics() { metricsDirty_ = true; metricsAppendFrom_ = -1; }
         void ClearLineLayouts() { for (auto& e : lineCache_) { e.layout.Reset(); e.height = 0; e.width = 0; e.rowH = 0; } }
         // 依据当前内容尺寸更新滚动条（可见性 + 范围）。Arrange 与 Draw 都要调，否则内容变了但不改尺寸时滚动条不更新。
         void SyncBars(const Rect& r) {
@@ -11158,38 +11216,112 @@ namespace ZufyUI {
             rowH = lh;
             return lh;
         }
+        // 结构化表格行高缓存：内容/列宽/视口不变时直接复用，避免每次重建度量都重测所有表格
+        // （大文档上表格可达数千个，逐次重测会把每次滚动/追加拖到数百毫秒）。
+        struct TableMeasureCache {
+            bool valid = false;
+            int firstLine = -1, rowCount = 0;
+            size_t cellsSize = 0, columnCellsSize = 0;
+            int columnCellsBack = 0, prefixChars = 0, headerRows = 0;
+            float originX = 0, viewW = 0, arrangedX = 0, cellW = 0, ratio = 0;
+            float paddingX = 0, paddingY = 0, rowMinHeight = 0, bodyFontSize = 0, headerFontSize = 0;
+            bool interactive = false;
+            std::vector<float> rowHeights;
+        };
+        std::vector<TableMeasureCache> tableMeasureCache_;
+        bool TableMeasureCacheValid(const TableMeasureCache& c, const RichTableGrid& g,
+            float originX, float cellW) const {
+            return c.valid && c.firstLine == g.firstLine && c.rowCount == g.rowCount
+                && c.cellsSize == g.cells.size() && c.columnCellsSize == g.columnCells.size()
+                && c.columnCellsBack == g.columnCells.back() && c.prefixChars == g.prefixChars
+                && c.headerRows == g.headerRows && c.originX == originX
+                && c.viewW == ViewW() && c.arrangedX == arrangedRect_.x && c.cellW == cellW
+                && c.ratio == g.tableWidthRatio && c.paddingX == g.cellPaddingX
+                && c.paddingY == g.cellPaddingY && c.rowMinHeight == g.rowMinHeight
+                && c.bodyFontSize == g.bodyFont.size && c.headerFontSize == g.headerFont.size
+                && c.interactive == g.interactive;
+        }
+        void EnsureTableMeasures(float tableOriginX) {
+            if (tableMeasureCache_.size() != grids_.size()) {
+                tableMeasureCache_.resize(grids_.size());
+            }
+            for (size_t gi = 0; gi < grids_.size(); ++gi) {
+                const RichTableGrid& g = grids_[gi];
+                TableMeasureCache& cache = tableMeasureCache_[gi];
+                if (g.cells.empty() || g.rowCount <= 0 || g.columnCells.size() < 2) {
+                    cache.valid = false;
+                    continue;
+                }
+                const float cellW = GridCellWidth(g);
+                if (TableMeasureCacheValid(cache, g, tableOriginX, cellW)) continue;
+                std::vector<float> xs;
+                if (!BuildTableColumnBoundaries(g, tableOriginX, xs)) {
+                    cache.valid = false;
+                    continue;
+                }
+                cache.rowHeights.assign((size_t)g.rowCount, g.rowMinHeight);
+                for (int r = 0; r < g.rowCount; ++r) {
+                    cache.rowHeights[(size_t)r] = StructuredTableRowHeight(g, r, xs);
+                }
+                cache.valid = true;
+                cache.firstLine = g.firstLine;
+                cache.rowCount = g.rowCount;
+                cache.cellsSize = g.cells.size();
+                cache.columnCellsSize = g.columnCells.size();
+                cache.columnCellsBack = g.columnCells.back();
+                cache.prefixChars = g.prefixChars;
+                cache.headerRows = g.headerRows;
+                cache.originX = tableOriginX;
+                cache.viewW = ViewW();
+                cache.arrangedX = arrangedRect_.x;
+                cache.cellW = cellW;
+                cache.ratio = g.tableWidthRatio;
+                cache.paddingX = g.cellPaddingX;
+                cache.paddingY = g.cellPaddingY;
+                cache.rowMinHeight = g.rowMinHeight;
+                cache.bodyFontSize = g.bodyFont.size;
+                cache.headerFontSize = g.headerFont.size;
+                cache.interactive = g.interactive;
+            }
+        }
         void EnsureMetrics() {
             if (lineCache_.size() != lineOffsets_.size()) metricsDirty_ = true;   // 尺寸不同步 → 强制重建
             if (!metricsDirty_) return;
             metricsDirty_ = false;
             if (lineCache_.size() != lineOffsets_.size()) lineCache_.resize(lineOffsets_.size());
-            int n = LineCount();
-            lineY_.assign(n + 1, 0.0f); lineH_.assign(n, 0.0f);
-            float y = 0, maxW = 0;
+            const int n = LineCount();
+            // 追加式重建：前缀行（[0, from)）的行高与位置已经算好，只需从 from 继续累加。
+            int from = 0;
+            if (metricsAppendFrom_ > 0 && metricsAppendFrom_ <= n
+                && (int)lineY_.size() == metricsAppendFrom_ + 1
+                && (int)lineH_.size() == metricsAppendFrom_) {
+                from = metricsAppendFrom_;
+            }
+            metricsAppendFrom_ = -1;
+            if (from == 0) { lineY_.assign(n + 1, 0.0f); lineH_.assign(n, 0.0f); }
+            else { lineY_.resize(n + 1); lineH_.resize(n); }
+            float y = from > 0 ? lineY_[from] : 0.0f;
+            float maxW = from > 0 ? contentW_ : 0.0f;
             const bool lazyRichLines = !rich_.empty() && (int)rich_.size() == n
                 && wrapMode_ == WrapMode::NoWrap;
 
-            // 预测量结构化表格的行高：按实际列宽测量单元格换行后的文本高度。
+            // 预测量结构化表格的行高：按实际列宽测量单元格换行后的文本高度（结果按表格缓存）。
             const float tableOriginX = arrangedRect_.x + GutterWidth() + 4.0f - scrollX_;
-            struct TableMeasure {
-                const RichTableGrid* grid = nullptr;
-                std::vector<float> rowHeights;
-            };
-            std::vector<TableMeasure> tableMeasures;
-            for (const RichTableGrid& g : grids_) {
-                if (g.cells.empty() || g.rowCount <= 0) continue;
-                std::vector<float> xs;
-                if (!BuildTableColumnBoundaries(g, tableOriginX, xs)) continue;
-                TableMeasure measure;
-                measure.grid = &g;
-                measure.rowHeights.assign((size_t)g.rowCount, g.rowMinHeight);
+            EnsureTableMeasures(tableOriginX);
+            // 行 -> 表格索引映射：避免逐行遍历全部表格（大文档上为 O(行数 × 表格数)）。
+            if ((int)lineGridIdx_.size() < n) lineGridIdx_.assign(n, -1);
+            else std::fill(lineGridIdx_.begin(), lineGridIdx_.begin() + n, -1);
+            for (size_t gi = 0; gi < grids_.size(); ++gi) {
+                const RichTableGrid& g = grids_[gi];
+                if (g.cells.empty() || g.rowCount <= 0 || gi >= tableMeasureCache_.size()
+                    || !tableMeasureCache_[gi].valid) continue;
                 for (int r = 0; r < g.rowCount; ++r) {
-                    measure.rowHeights[(size_t)r] = StructuredTableRowHeight(g, r, xs);
+                    const int l = g.firstLine + r;
+                    if (l >= 0 && l < n) lineGridIdx_[(size_t)l] = (int)gi;
                 }
-                tableMeasures.push_back(std::move(measure));
             }
 
-            for (int l = 0; l < n; ++l) {
+            for (int l = from; l < n; ++l) {
                 lineY_[l] = y;
                 if (lazyRichLines && !lineCache_[l].layout && CanEstimateRichLine(l)) {
                     float rowH = LineH();
@@ -11202,11 +11334,12 @@ namespace ZufyUI {
                 float h = lineCache_[l].height;
                 if (l < (int)richLineMinHeights_.size()) h = max(h, richLineMinHeights_[(size_t)l]);
                 // 结构化表格行按主题行高（含换行内容）排版；文字由单元格渲染器垂直居中
-                for (const TableMeasure& measure : tableMeasures) {
-                    const RichTableGrid& g = *measure.grid;
-                    if (l >= g.firstLine && l < g.firstLine + g.rowCount) {
-                        h = max(h, measure.rowHeights[(size_t)(l - g.firstLine)]);
-                        break;
+                const int gi = lineGridIdx_[(size_t)l];
+                if (gi >= 0 && gi < (int)tableMeasureCache_.size()) {
+                    const TableMeasureCache& cache = tableMeasureCache_[(size_t)gi];
+                    const int row = l - cache.firstLine;
+                    if (row >= 0 && row < (int)cache.rowHeights.size()) {
+                        h = max(h, cache.rowHeights[(size_t)row]);
                     }
                 }
                 lineH_[l] = h; y += h;
@@ -11429,6 +11562,8 @@ namespace ZufyUI {
         std::vector<FontLineHCacheEntry> fontLineHCache_;
         struct GridCellWidthCacheEntry { FontSpec font; float width = 0.0f; };
         std::vector<GridCellWidthCacheEntry> gridCellWidthCache_;
+        std::vector<int> lineGridIdx_;          // 行 -> 结构化表格索引（EnsureMetrics 复用缓冲）
+        int metricsAppendFrom_ = -1;            // >=0 表示仅需从该行起增量重建度量
         float lineSpacingH_ = 0;
         float lineSpacingScale_ = 1.0f;
         float barW_ = 10.0f;
