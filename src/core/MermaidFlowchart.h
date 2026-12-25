@@ -48,17 +48,28 @@ namespace easypad
         bool directed = true;
     };
 
+    /** @brief Mermaid 子图（subgraph）：分组标题与包含的节点索引。 */
+    struct MermaidSubgraph
+    {
+        std::string id;
+        std::wstring title;
+        int parent = -1;
+        std::vector<int> nodes;
+    };
+
     struct MermaidFlowchart
     {
         MermaidDirection direction = MermaidDirection::TD;
         std::vector<MermaidNode> nodes;
         std::vector<MermaidEdge> edges;
+        std::vector<MermaidSubgraph> subgraphs;
     };
 
     /**
      * @brief 解析 Mermaid flowchart / graph 文本。
      * @details 支持 TD/TB/LR/RL/BT 方向、矩形 / 圆角 / 体育场 / 菱形 / 圆形节点、
-     *          实线 / 虚线 / 粗线连线（可带标签），以及节点链式连线；子图与样式指令忽略。
+     *          实线 / 虚线 / 粗线连线（可带标签）、节点链式连线与 subgraph 分组；
+     *          style/classDef/click 等纯样式指令忽略，不影响图结构解析。
      * @return 至少解析出一个节点时返回 true。
      */
     bool parseMermaidFlowchart(const std::string& source, MermaidFlowchart& out);
@@ -81,12 +92,24 @@ namespace easypad
         float labelY = 0.0f;
     };
 
+    /** @brief 子图分组框在布局坐标系中的矩形与标题。 */
+    struct MermaidLayoutSubgraph
+    {
+        int index = 0;
+        std::wstring title;
+        float x = 0.0f;
+        float y = 0.0f;
+        float width = 0.0f;
+        float height = 0.0f;
+    };
+
     struct MermaidLayout
     {
         float width = 0.0f;
         float height = 0.0f;
         std::vector<MermaidLayoutNode> nodes;
         std::vector<MermaidLayoutEdge> edges;
+        std::vector<MermaidLayoutSubgraph> subgraphs;
     };
 
     /**

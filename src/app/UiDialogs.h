@@ -74,6 +74,7 @@ namespace easypad
         bool matchCase = false;
         bool wholeWord = false;   /**< 全字匹配：不命中更长的单词组合。 */
         bool newlineMode = false;
+        bool useRegex = false;    /**< 正则表达式模式（ECMAScript）。 */
         bool global = false;      /**< 在全部已打开文件中搜索。 */
     };
 
@@ -223,4 +224,21 @@ namespace easypad
 
     /** @brief 批量关闭标签确认对话框，逐项列出会被关闭的未保存文件，选择是否保存修改。 */
     ExitChoice ShowCloseTabsDialog(ZufyUI::Window& owner, const std::vector<UnsavedFileEntry>& unsavedFiles);
+
+    /** @brief 命令面板条目（来源：ExtensionRegistry::Commands()）。 */
+    struct CommandPaletteEntry
+    {
+        std::string id;
+        std::wstring title;
+        std::wstring category;
+        std::wstring shortcut;
+    };
+
+    /**
+     * @brief 命令面板：支持按标题/分类/命令 id 过滤，点击或 Enter 执行首项，Esc 取消。
+     * @details 对话框关闭后通过 onExecute 回调返回选中的命令 id。
+     */
+    void ShowCommandPaletteDialog(ZufyUI::Window& owner,
+        const std::vector<CommandPaletteEntry>& entries,
+        const std::function<void(const std::string&)>& onExecute);
 }

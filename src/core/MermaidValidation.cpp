@@ -51,17 +51,92 @@ namespace easypad
                 || text[length] == '\r';
         }
 
+        void blankLineRange(std::string& text, std::size_t start, std::size_t end)
+        {
+            for (std::size_t i = start; i < end && i < text.size(); ++i)
+            {
+                if (text[i] != '\n' && text[i] != '\r')
+                {
+                    text[i] = ' ';
+                }
+            }
+        }
+
+        /** @brief 将 YAML front-matter 与 %% 注释行替换为空格，保持行号与原字符偏移不变。 */
+        std::string sanitizeMermaidForValidation(const std::string& source)
+        {
+            std::string cleaned = source;
+            std::vector<std::pair<std::size_t, std::size_t>> lines;
+            std::size_t pos = 0;
+            while (pos <= source.size())
+            {
+                const std::size_t newline = source.find('\n', pos);
+                const std::size_t end = newline == std::string::npos ? source.size() : newline;
+                lines.push_back({ pos, end });
+                if (newline == std::string::npos)
+                {
+                    break;
+                }
+                pos = newline + 1;
+            }
+            auto trimmedLine = [&source](std::size_t start, std::size_t end)
+            {
+                return trimText(source.substr(start, end - start));
+            };
+            std::size_t firstContent = lines.size();
+            for (std::size_t i = 0; i < lines.size(); ++i)
+            {
+                if (!trimmedLine(lines[i].first, lines[i].second).empty())
+                {
+                    firstContent = i;
+                    break;
+                }
+            }
+            std::size_t commentStart = 0;
+            if (firstContent < lines.size() && trimmedLine(lines[firstContent].first, lines[firstContent].second) == "---")
+            {
+                blankLineRange(cleaned, lines[firstContent].first, lines[firstContent].second);
+                for (std::size_t i = firstContent + 1; i < lines.size(); ++i)
+                {
+                    const std::string lineText = trimmedLine(lines[i].first, lines[i].second);
+                    blankLineRange(cleaned, lines[i].first, lines[i].second);
+                    if (lineText == "---" || lineText == "...")
+                    {
+                        commentStart = i + 1;
+                        break;
+                    }
+                    commentStart = i + 1;
+                }
+            }
+            for (std::size_t i = commentStart; i < lines.size(); ++i)
+            {
+                const std::string lineText = trimmedLine(lines[i].first, lines[i].second);
+                if (lineText.rfind("%%", 0) == 0)
+                {
+                    blankLineRange(cleaned, lines[i].first, lines[i].second);
+                }
+            }
+            return cleaned;
+        }
+
         bool validateBrackets(const std::string& source, std::wstring& message)
         {
             std::vector<std::pair<char, int>> stack;
             bool inQuote = false;
             int quoteLine = 1;
             int line = 1;
-            for (const char ch : source)
+            for (std::size_t i = 0; i < source.size(); ++i)
             {
+                const char ch = source[i];
                 if (ch == '\n')
                 {
                     ++line;
+                    continue;
+                }
+                if (ch == '\\' && i + 1 < source.size() && source[i + 1] != '\n')
+                {
+                    // 跳过转义字符，避免 \" 或 \[ 被误当作定界符。
+                    ++i;
                     continue;
                 }
                 if (ch == '"')
@@ -113,13 +188,14 @@ namespace easypad
     MermaidValidationResult validateMermaidSource(const std::string& source)
     {
         MermaidValidationResult result;
+        const std::string cleaned = sanitizeMermaidForValidation(source);
         std::size_t pos = 0;
         int lineNumber = 0;
         std::string firstLine;
-        while (pos <= source.size())
+        while (pos <= cleaned.size())
         {
-            const std::size_t newline = source.find('\n', pos);
-            const std::string line = trimText(source.substr(pos,
+            const std::size_t newline = cleaned.find('\n', pos);
+            const std::string line = trimText(cleaned.substr(pos,
                 newline == std::string::npos ? std::string::npos : newline - pos));
             ++lineNumber;
             if (!line.empty() && line.rfind("%%", 0) != 0)
@@ -153,7 +229,7 @@ namespace easypad
             return result;
         }
 
-        if (!validateBrackets(source, result.message))
+        if (!validateBrackets(cleaned, result.message))
         {
             return result;
         }
@@ -161,7 +237,7 @@ namespace easypad
         if (result.flowchart)
         {
             MermaidFlowchart chart;
-            if (!parseMermaidFlowchart(source, chart) || chart.nodes.empty())
+            if (!parseMermaidFlowchart(cleaned, chart) || chart.nodes.empty())
             {
                 result.message = L"未找到有效节点或连线，请检查节点括号与箭头语法"
                     L"（例如 A[开始] --> B{判断}）。";
@@ -171,7 +247,7 @@ namespace easypad
         else
         {
             MermaidSequence sequence;
-            if (!parseMermaidSequence(source, sequence) || sequence.participants.empty())
+            if (!parseMermaidSequence(cleaned, sequence) || sequence.participants.empty())
             {
                 result.message = L"未找到有效参与者或消息，请检查 participant 声明与消息箭头"
                     L"（例如 participant U as 用户 / U->>E: 消息）。";

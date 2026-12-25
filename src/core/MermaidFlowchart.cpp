@@ -151,8 +151,20 @@ namespace easypad
                         continue;
                     }
                     const std::string lower = lowerCopy(statement);
-                    if (lower.rfind("subgraph", 0) == 0 || lower == "end"
-                        || lower.rfind("direction ", 0) == 0
+                    if (startsWithWord(statement, "subgraph"))
+                    {
+                        parseSubgraph(statement);
+                        continue;
+                    }
+                    if (lower == "end")
+                    {
+                        if (!subgraphStack_.empty())
+                        {
+                            subgraphStack_.pop_back();
+                        }
+                        continue;
+                    }
+                    if (lower.rfind("direction ", 0) == 0
                         || lower.rfind("style ", 0) == 0 || lower.rfind("classdef ", 0) == 0
                         || lower.rfind("class ", 0) == 0 || lower.rfind("linkstyle", 0) == 0
                         || lower.rfind("click ", 0) == 0)
@@ -212,19 +224,87 @@ namespace easypad
                 }
             }
 
+            void registerInSubgraphs(int nodeIndexValue)
+            {
+                for (const int sgIndex : subgraphStack_)
+                {
+                    if (sgIndex < 0 || sgIndex >= static_cast<int>(chart_.subgraphs.size()))
+                    {
+                        continue;
+                    }
+                    std::vector<int>& members = chart_.subgraphs[static_cast<std::size_t>(sgIndex)].nodes;
+                    if (std::find(members.begin(), members.end(), nodeIndexValue) == members.end())
+                    {
+                        members.push_back(nodeIndexValue);
+                    }
+                }
+            }
+
+            void parseSubgraph(const std::string& statement)
+            {
+                if (statement.size() < 8)
+                {
+                    return;
+                }
+                const std::string rest = trimCopy(statement.substr(8));
+                MermaidSubgraph subgraph;
+                subgraph.parent = subgraphStack_.empty() ? -1 : subgraphStack_.back();
+                const std::size_t open = rest.find('[');
+                if (open != std::string::npos)
+                {
+                    const std::size_t close = rest.rfind(']');
+                    if (close != std::string::npos && close > open)
+                    {
+                        subgraph.id = trimCopy(rest.substr(0, open));
+                        subgraph.title = cleanLabel(rest.substr(open + 1, close - open - 1));
+                    }
+                    else
+                    {
+                        subgraph.id = trimCopy(rest.substr(0, open));
+                    }
+                }
+                else
+                {
+                    std::string value = rest;
+                    if (value.size() >= 2 && value.front() == '"' && value.back() == '"')
+                    {
+                        subgraph.title = cleanLabel(value);
+                        value = trimCopy(value.substr(1, value.size() - 2));
+                    }
+                    else if (!value.empty())
+                    {
+                        subgraph.title = text::utf8ToWide(value);
+                    }
+                    subgraph.id = value;
+                }
+                if (subgraph.id.empty())
+                {
+                    subgraph.id = "subgraph-" + std::to_string(chart_.subgraphs.size());
+                }
+                if (subgraph.title.empty())
+                {
+                    subgraph.title = text::utf8ToWide(subgraph.id);
+                }
+                const int index = static_cast<int>(chart_.subgraphs.size());
+                chart_.subgraphs.push_back(std::move(subgraph));
+                subgraphStack_.push_back(index);
+            }
+
             int addNode(const std::string& id, const std::wstring& label, bool hasLabel,
                 MermaidNodeShape shape)
             {
                 const auto found = nodeIndex_.find(id);
                 if (found != nodeIndex_.end())
                 {
-                    MermaidNode& node = chart_.nodes[static_cast<std::size_t>(found->second)];
+                    const int existing = found->second;
+                    MermaidNode& node = chart_.nodes[static_cast<std::size_t>(existing)];
                     if (hasLabel && !label.empty())
                     {
                         node.label = label;
                         node.shape = shape;
                     }
-                    return found->second;
+                    registerInSubgraphs(existing);
+                    return existing;
                 }
                 MermaidNode node;
                 node.id = id;
@@ -233,6 +313,7 @@ namespace easypad
                 const int index = static_cast<int>(chart_.nodes.size());
                 chart_.nodes.push_back(std::move(node));
                 nodeIndex_[id] = index;
+                registerInSubgraphs(index);
                 return index;
             }
 
@@ -529,6 +610,7 @@ namespace easypad
 
             MermaidFlowchart& chart_;
             std::unordered_map<std::string, int> nodeIndex_;
+            std::vector<int> subgraphStack_;
         };
 
         float ApproximateTextWidth(const std::wstring& text, float fontSize)
@@ -872,6 +954,112 @@ namespace easypad
             }
             layout.edges.push_back(result);
         }
+
+        // 子图分组框：按成员节点包围盒生成，顶部预留标题区域，并归一化到非负坐标。
+        std::vector<MermaidLayoutSubgraph> subLayouts;
+        const float subPadX = 18.0f;
+        const float subPadBottom = 16.0f;
+        const float subTitleHeight = fontSize * 1.55f + 10.0f;
+        for (std::size_t s = 0; s < chart.subgraphs.size(); ++s)
+        {
+            const MermaidSubgraph& subgraph = chart.subgraphs[s];
+            if (subgraph.nodes.empty())
+            {
+                continue;
+            }
+            bool hasAny = false;
+            float minX = 0.0f;
+            float minY = 0.0f;
+            float maxX = 0.0f;
+            float maxY = 0.0f;
+            for (const int nodeIndexValue : subgraph.nodes)
+            {
+                if (nodeIndexValue < 0 || nodeIndexValue >= nodeCount)
+                {
+                    continue;
+                }
+                const MermaidLayoutNode& geom = placed[static_cast<std::size_t>(nodeIndexValue)];
+                if (!hasAny)
+                {
+                    minX = geom.x;
+                    minY = geom.y;
+                    maxX = geom.x + geom.width;
+                    maxY = geom.y + geom.height;
+                    hasAny = true;
+                }
+                else
+                {
+                    minX = std::min(minX, geom.x);
+                    minY = std::min(minY, geom.y);
+                    maxX = std::max(maxX, geom.x + geom.width);
+                    maxY = std::max(maxY, geom.y + geom.height);
+                }
+            }
+            if (!hasAny)
+            {
+                continue;
+            }
+            MermaidLayoutSubgraph subLayout;
+            subLayout.index = static_cast<int>(s);
+            subLayout.title = subgraph.title;
+            subLayout.x = minX - subPadX;
+            subLayout.y = minY - subTitleHeight;
+            subLayout.width = (maxX - minX) + subPadX * 2.0f;
+            subLayout.height = (maxY - minY) + subTitleHeight + subPadBottom;
+            subLayouts.push_back(std::move(subLayout));
+        }
+
+        if (!subLayouts.empty())
+        {
+            float minX = 0.0f;
+            float minY = 0.0f;
+            for (const MermaidLayoutNode& node : placed)
+            {
+                minX = std::min(minX, node.x);
+                minY = std::min(minY, node.y);
+            }
+            for (const MermaidLayoutSubgraph& subLayout : subLayouts)
+            {
+                minX = std::min(minX, subLayout.x);
+                minY = std::min(minY, subLayout.y);
+            }
+            const float shiftX = minX < 0.0f ? -minX : 0.0f;
+            const float shiftY = minY < 0.0f ? -minY : 0.0f;
+            if (shiftX > 0.0f || shiftY > 0.0f)
+            {
+                for (MermaidLayoutNode& node : placed)
+                {
+                    node.x += shiftX;
+                    node.y += shiftY;
+                }
+                for (MermaidLayoutEdge& edge : layout.edges)
+                {
+                    edge.x1 += shiftX;
+                    edge.y1 += shiftY;
+                    edge.x2 += shiftX;
+                    edge.y2 += shiftY;
+                    edge.labelX += shiftX;
+                    edge.labelY += shiftY;
+                }
+                for (MermaidLayoutSubgraph& subLayout : subLayouts)
+                {
+                    subLayout.x += shiftX;
+                    subLayout.y += shiftY;
+                }
+                totalWidth += shiftX;
+                totalHeight += shiftY;
+            }
+            for (const MermaidLayoutSubgraph& subLayout : subLayouts)
+            {
+                totalWidth = std::max(totalWidth, subLayout.x + subLayout.width);
+                totalHeight = std::max(totalHeight, subLayout.y + subLayout.height);
+            }
+            totalWidth += 6.0f;
+            totalHeight += 6.0f;
+        }
+        layout.width = totalWidth;
+        layout.height = totalHeight;
+        layout.subgraphs = std::move(subLayouts);
         return layout;
     }
 }

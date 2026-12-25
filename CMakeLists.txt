@@ -56,6 +56,9 @@ add_library(easypad_core STATIC
     src/core/SyntaxHighlight.cpp
     src/core/FunctionListService.cpp
     src/core/ThemeConfig.cpp
+    src/core/ExtensionRegistry.cpp
+    src/core/ObservationMetrics.cpp
+    src/core/HtmlExport.cpp
 )
 target_include_directories(easypad_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src

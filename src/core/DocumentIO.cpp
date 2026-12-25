@@ -5,6 +5,11 @@
 #include <iterator>
 #include <system_error>
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
 #include "TextUtils.h"
 
 namespace easypad
@@ -120,10 +125,9 @@ namespace easypad
             bytes += eolText;
             break;
         case TextEncoding::UTF16_LE:
-            bytes = text::utf8ToUtf16(text::normalizeToLf(eolText), true, true);
-            break;
         case TextEncoding::UTF16_BE:
-            bytes = text::utf8ToUtf16(text::normalizeToLf(eolText), false, true);
+            // 直接转码已转换的 eolText，不能再 normalizeToLf，否则 UTF-16 文件的 CRLF 会被静默写成 LF。
+            bytes = text::utf8ToUtf16(eolText, encoding == TextEncoding::UTF16_LE, true);
             break;
         case TextEncoding::UTF8:
         default:
@@ -131,16 +135,39 @@ namespace easypad
             break;
         }
 
-        std::ofstream stream(path, std::ios::binary | std::ios::trunc);
-        if (!stream)
+        // 原子保存：先写同目录临时文件并刷新，再用 MoveFileExW 替换目标文件；
+        // 写入失败、磁盘满或进程中断时原文件保持完整，清理临时文件并返回错误。
+        std::filesystem::path tempPath = path;
+        tempPath += L".easypad.tmp";
         {
-            error = "无法创建或写入目标文件。";
-            return false;
+            std::ofstream stream(tempPath, std::ios::binary | std::ios::trunc);
+            if (!stream)
+            {
+                error = "无法创建或写入目标文件。";
+                return false;
+            }
+            stream.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+            stream.flush();
+            if (!stream.good())
+            {
+                stream.close();
+                std::error_code cleanup;
+                std::filesystem::remove(tempPath, cleanup);
+                error = "写入文件时发生 I/O 错误。";
+                return false;
+            }
         }
-        stream.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-        if (!stream)
+        if (!MoveFileExW(tempPath.c_str(), path.c_str(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
         {
-            error = "写入文件时发生 I/O 错误。";
+            const DWORD lastError = GetLastError();
+            std::error_code cleanup;
+            std::filesystem::remove(tempPath, cleanup);
+            error = "无法创建或写入目标文件。";
+            if (lastError == ERROR_SHARING_VIOLATION || lastError == ERROR_ACCESS_DENIED)
+            {
+                error = "目标文件被占用或不可写，已保留原文件。";
+            }
             return false;
         }
         return true;

@@ -19,7 +19,11 @@
 #include "core/FunctionListService.h"
 #include "ZufyUITableSelection.h"
 #include "core/DiffService.h"
+#include "core/DocumentIO.h"
+#include "core/ExtensionRegistry.h"
+#include "core/HtmlExport.h"
 #include "core/InstanceIpc.h"
+#include "core/ObservationMetrics.h"
 #include "core/JsonService.h"
 #include "core/MarkdownInsertService.h"
 #include "core/MarkdownListService.h"
@@ -1730,6 +1734,49 @@ TEST_CASE("插入服务：生成与解析 Markdown 表格", "[insert]")
 
     ParsedTable none;
     REQUIRE_FALSE(parseMarkdownTableAt("普通段落，没有表格。", 0, none));
+}
+
+TEST_CASE("插入服务：CSV/TSV 与 Markdown 表格互转", "[insert]")
+{
+    using namespace easypad;
+
+    const std::string csv =
+        "名称,数量,备注\n"
+        "\"苹果, 红\",3,\"含 \"\"引号\"\"\"\n"
+        "\n"
+        "香蕉,5,普通\n";
+    const std::string table = parseDelimitedToMarkdownTable(csv);
+    ParsedTable parsed;
+    REQUIRE(parseMarkdownTableAt(table, table.find("苹果"), parsed));
+    REQUIRE(parsed.rows.size() == 3);
+    CHECK(parsed.rows[0][0] == "名称");
+    CHECK(parsed.rows[0][1] == "数量");
+    CHECK(parsed.rows[0][2] == "备注");
+    CHECK(parsed.rows[1][0] == "苹果, 红");
+    CHECK(parsed.rows[1][1] == "3");
+    CHECK(parsed.rows[1][2] == "含 \"引号\"");
+    CHECK(parsed.rows[2][0] == "香蕉");
+
+    const std::string exported = formatTableAsDelimited(parsed.rows, ',', "\r\n");
+    CHECK(exported.find("\"苹果, 红\",3,\"含 \"\"引号\"\"\"") != std::string::npos);
+    CHECK(exported.find("\r\n") != std::string::npos);
+
+    const std::string tsv = "A\tB\n1\t2\n";
+    const std::string tsvTable = parseDelimitedToMarkdownTable(tsv);
+    ParsedTable tsvParsed;
+    REQUIRE(parseMarkdownTableAt(tsvTable, tsvTable.find("| 1"), tsvParsed));
+    CHECK(tsvParsed.rows.size() == 2);
+    CHECK(tsvParsed.rows[0][0] == "A");
+    CHECK(tsvParsed.rows[0][1] == "B");
+    CHECK(tsvParsed.rows[1][1] == "2");
+    const std::string tsvBack = formatTableAsDelimited(tsvParsed.rows, '\t', "\n");
+    CHECK(tsvBack == "A\tB\n1\t2");
+
+    const std::string pipeCsv = "a|b,c\n1,2\n";
+    const std::string pipeTable = parseDelimitedToMarkdownTable(pipeCsv);
+    CHECK(pipeTable.find("a\\|b") != std::string::npos);
+    CHECK(parseDelimitedToMarkdownTable("  \n\t\n").empty());
+    CHECK(formatTableAsDelimited({}).empty());
 }
 
 TEST_CASE("插入服务：围栏代码块与缩进风格", "[insert]")
@@ -4459,6 +4506,60 @@ TEST_CASE("Mermaid：流程图解析、布局与预览独立开关", "[markdown]
     CHECK(plain.find(L"flowchart TD") != std::wstring::npos);
 }
 
+TEST_CASE("Mermaid 子图：解析分组框、布局包围盒与校验器注释/front-matter", "[markdown][mermaid]")
+{
+    using namespace easypad;
+
+    const std::string source =
+        "flowchart TD\n"
+        "  Start([开始]) --> A[初始化]\n"
+        "  subgraph Core [核心处理]\n"
+        "    direction TB\n"
+        "    A --> B[执行]\n"
+        "    B --> C[汇总]\n"
+        "  end\n"
+        "  C --> End([结束])\n";
+    MermaidFlowchart chart;
+    REQUIRE(parseMermaidFlowchart(source, chart));
+    REQUIRE(chart.subgraphs.size() == 1);
+    CHECK(chart.subgraphs[0].id == "Core");
+    CHECK(chart.subgraphs[0].title == L"核心处理");
+    REQUIRE(chart.subgraphs[0].nodes.size() == 3);
+
+    const MermaidLayout layout = layoutMermaidFlowchart(chart, 520.0f, 14.0f);
+    REQUIRE(layout.subgraphs.size() == 1);
+    const MermaidLayoutSubgraph& sub = layout.subgraphs[0];
+    CHECK(sub.title == L"核心处理");
+    CHECK(sub.x >= 0.0f);
+    CHECK(sub.y >= 0.0f);
+    CHECK(sub.width > 0.0f);
+    CHECK(sub.height > 0.0f);
+    CHECK(sub.x + sub.width <= layout.width + 0.01f);
+    CHECK(sub.y + sub.height <= layout.height + 0.01f);
+    for (const int nodeIndex : chart.subgraphs[0].nodes)
+    {
+        const MermaidLayoutNode& node = layout.nodes[static_cast<std::size_t>(nodeIndex)];
+        CHECK(node.x >= sub.x);
+        CHECK(node.y >= sub.y);
+        CHECK(node.x + node.width <= sub.x + sub.width + 0.01f);
+        CHECK(node.y + node.height <= sub.y + sub.height + 0.01f);
+    }
+
+    const MermaidValidationResult commentQuote = validateMermaidSource(
+        "flowchart TD\n    %% 注释包含 \" 引号\n    A --> B\n");
+    CHECK(commentQuote.valid);
+    const MermaidValidationResult commentBrackets = validateMermaidSource(
+        "flowchart TD\n    %% 注释 ( [ {\n    A[开始] --> B{判断}\n");
+    CHECK(commentBrackets.valid);
+    const MermaidValidationResult frontMatter = validateMermaidSource(
+        "---\nconfig:\n  theme: dark\n---\nflowchart TD\n    A --> B\n");
+    CHECK(frontMatter.valid);
+    const MermaidValidationResult realBroken = validateMermaidSource(
+        "flowchart TD\n    A[\"未闭合] --> B\n");
+    CHECK_FALSE(realBroken.valid);
+    CHECK(realBroken.message.find(L"引号未闭合") != std::wstring::npos);
+}
+
 TEST_CASE("Markdown 渲染选项：默认全部启用并可独立持久化", "[settings][markdown]")
 {
     using namespace easypad;
@@ -5554,4 +5655,311 @@ TEST_CASE("Markdown 分块：10MB 文档分块覆盖连续且流式渲染与整�
     }
     INFO("first mismatch at non-blank line " << firstMismatch);
     CHECK(mismatches == 0);
+}
+
+TEST_CASE("扩展注册中心：校验、去重、能力查询与 JSON 快照", "[extension]")
+{
+    using namespace easypad;
+
+    ExtensionRegistry& registry = ExtensionRegistry::Instance();
+    registry.Clear();
+    CHECK(IsValidExtensionId("vendor.math-pack"));
+    CHECK(IsValidExtensionId("easypad.core_v2"));
+    CHECK_FALSE(IsValidExtensionId(""));
+    CHECK_FALSE(IsValidExtensionId("含中文"));
+    CHECK_FALSE(IsValidExtensionId("has space"));
+    CHECK(IsValidExtensionVersion("1.0.0"));
+    CHECK_FALSE(IsValidExtensionVersion("1.0"));
+    CHECK_FALSE(IsValidExtensionVersion("v1.0.0"));
+
+    ExtensionDescriptor first;
+    first.id = "vendor.math-pack";
+    first.name = "数学扩展包";
+    first.version = "1.2.0";
+    first.description = "扩展块级公式环境";
+    first.capabilities = { extension::kCapabilityMarkdownBlock, extension::kCapabilityMarkdownBlock };
+    std::string error;
+    CHECK(registry.RegisterExtension(first, &error));
+    CHECK(first.capabilities.size() == 2);   // 传入副本不受去重影响
+    const ExtensionDescriptor* stored = registry.FindExtension("vendor.math-pack");
+    REQUIRE(stored != nullptr);
+    CHECK(stored->capabilities.size() == 1);
+    CHECK_FALSE(registry.RegisterExtension(first, &error));
+    CHECK(error.find("已存在") != std::string::npos);
+
+    ExtensionDescriptor invalid = first;
+    invalid.id = "bad id";
+    CHECK_FALSE(registry.RegisterExtension(invalid, &error));
+    invalid.id = "vendor.bad-version";
+    invalid.version = "1.0";
+    CHECK_FALSE(registry.RegisterExtension(invalid, &error));
+
+    ExtensionDescriptor second;
+    second.id = "vendor.export-html";
+    second.version = "1.0.0";
+    second.capabilities = { extension::kCapabilityExport };
+    CHECK(registry.RegisterExtension(second));
+    const auto markdownExtensions =
+        registry.ExtensionsWithCapability(extension::kCapabilityMarkdownBlock);
+    REQUIRE(markdownExtensions.size() == 1);
+    CHECK(markdownExtensions[0].id == "vendor.math-pack");
+    const auto exports = registry.ExtensionsWithCapability(extension::kCapabilityExport);
+    REQUIRE(exports.size() == 1);
+    CHECK(exports[0].id == "vendor.export-html");
+
+    CommandDescriptor command{ "vendor.math.insertMatrix", "插入矩阵", "Markdown", "", true };
+    CHECK(registry.RegisterCommand(command));
+    CHECK_FALSE(registry.RegisterCommand(command));
+    REQUIRE(registry.FindCommand("vendor.math.insertMatrix") != nullptr);
+    CHECK(registry.Commands().size() == 1);
+    const std::string json = registry.ToJson();
+    CHECK(json.find("\"schemaVersion\": 1") != std::string::npos);
+    CHECK(json.find("vendor.math-pack") != std::string::npos);
+    CHECK(json.find("vendor.math.insertMatrix") != std::string::npos);
+    CHECK(registry.UnregisterCommand("vendor.math.insertMatrix"));
+    CHECK(registry.UnregisterExtension("vendor.math-pack"));
+    CHECK(registry.FindExtension("vendor.math-pack") == nullptr);
+    registry.Clear();
+}
+
+TEST_CASE("观察指标：计数、JSON 导出与原子写盘", "[metrics]")
+{
+    using namespace easypad;
+
+    ObservationMetrics& metrics = ObservationMetrics::Instance();
+    metrics.Reset();
+    metrics.RecordAppStart();
+    metrics.RecordDocumentOpened();
+    metrics.RecordDocumentOpened();
+    metrics.RecordDocumentSaved(12.5, true);
+    metrics.RecordDocumentSaved(4.0, false);
+    metrics.RecordPreviewBuild(8.0);
+    metrics.RecordCommand("builtin.file.save");
+    metrics.RecordRemoteImageRetry();
+    const ObservationSnapshot snapshot = metrics.Snapshot();
+    CHECK(snapshot.appStarts == 1);
+    CHECK(snapshot.documentsOpened == 2);
+    CHECK(snapshot.documentsSaved == 1);
+    CHECK(snapshot.saveFailures == 1);
+    CHECK(snapshot.previewBuilds == 1);
+    CHECK(snapshot.commandsExecuted == 1);
+    CHECK(snapshot.remoteImageRetries == 1);
+    CHECK(snapshot.totalSaveMs == 12.5);
+    CHECK(snapshot.totalPreviewBuildMs == 8.0);
+    CHECK(snapshot.lastCommandId == "builtin.file.save");
+
+    const std::filesystem::path output = std::filesystem::temp_directory_path()
+        / L"easypad-metrics-test" / L"metrics.json";
+    std::error_code ignored;
+    std::filesystem::remove_all(output.parent_path(), ignored);
+    std::string error;
+    REQUIRE(metrics.SaveToFile(output, &error));
+    std::ifstream in(output, std::ios::binary);
+    const std::string written((std::istreambuf_iterator<char>(in)),
+        std::istreambuf_iterator<char>());
+    CHECK(written.find("\"documentsSaved\": 1") != std::string::npos);
+    CHECK(written.find("builtin.file.save") != std::string::npos);
+    CHECK(written.find("AUTO-SAVE") == std::string::npos);   // 不含文档内容
+    metrics.Reset();
+    CHECK(metrics.Snapshot().appStarts == 0);
+    std::filesystem::remove_all(output.parent_path(), ignored);
+}
+
+TEST_CASE("文档 I/O：UTF-8/UTF-16 编码与 LF/CRLF 保存往返及原子替换清理", "[documentio]")
+{
+    using namespace easypad;
+
+    const std::filesystem::path dir = TestTempRoot() / "easypad-documentio-roundtrip";
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+    std::filesystem::create_directories(dir, ignored);
+    const std::string logical = "line1\nline2\n中文第三行\n";
+
+    struct Case
+    {
+        const char* name;
+        TextEncoding encoding;
+        EolStyle eol;
+        bool utf16;
+        bool littleEndian;
+    };
+    const Case cases[] = {
+        { "utf8_lf", TextEncoding::UTF8, EolStyle::LF, false, true },
+        { "utf8_crlf", TextEncoding::UTF8, EolStyle::CRLF, false, true },
+        { "utf8bom_crlf", TextEncoding::UTF8_BOM, EolStyle::CRLF, false, true },
+        { "utf16le_lf", TextEncoding::UTF16_LE, EolStyle::LF, true, true },
+        { "utf16le_crlf", TextEncoding::UTF16_LE, EolStyle::CRLF, true, true },
+        { "utf16be_crlf", TextEncoding::UTF16_BE, EolStyle::CRLF, true, false },
+    };
+    for (const Case& item : cases)
+    {
+        const std::string eolText = text::convertEol(logical, item.eol);
+        std::string raw;
+        if (item.utf16)
+        {
+            raw = text::utf8ToUtf16(eolText, item.littleEndian, true);
+        }
+        else if (item.encoding == TextEncoding::UTF8_BOM)
+        {
+            raw = std::string("\xEF\xBB\xBF", 3) + eolText;
+        }
+        else
+        {
+            raw = eolText;
+        }
+        const std::filesystem::path input = dir / (std::string(item.name) + "_in.txt");
+        {
+            std::ofstream out(input, std::ios::binary | std::ios::trunc);
+            out.write(raw.data(), static_cast<std::streamsize>(raw.size()));
+        }
+        DecodedText first;
+        std::string error;
+        REQUIRE(loadTextFile(input, first, error));
+        CHECK(first.encoding == item.encoding);
+        CHECK(first.eol == item.eol);
+        CHECK(first.text == logical);
+
+        const std::filesystem::path output = dir / (std::string(item.name) + "_out.txt");
+        // 先写一次目标已存在的情况，再覆盖写一次，验证临时文件替换路径。
+        REQUIRE(saveTextFile(output, first.text, first.encoding, first.eol, error));
+        REQUIRE(saveTextFile(output, first.text, first.encoding, first.eol, error));
+        CHECK_FALSE(std::filesystem::exists(output.wstring() + L".easypad.tmp"));
+
+        DecodedText second;
+        REQUIRE(loadTextFile(output, second, error));
+        CHECK(second.encoding == item.encoding);
+        CHECK(second.eol == item.eol);
+        CHECK(second.text == logical);
+
+        std::ifstream in(output, std::ios::binary);
+        const std::string saved((std::istreambuf_iterator<char>(in)),
+            std::istreambuf_iterator<char>());
+        if (item.utf16)
+        {
+            const std::string crlf = item.littleEndian
+                ? std::string("\r\0\n\0", 4) : std::string("\0\r\0\n", 4);
+            const std::string lf = item.littleEndian
+                ? std::string("\n\0", 2) : std::string("\0\n", 2);
+            int crlfCount = 0;
+            const int lfCount = [&saved, &lf]()
+            {
+                int count = 0;
+                for (std::size_t pos = 0; (pos = saved.find(lf, pos)) != std::string::npos;
+                    pos += lf.size())
+                {
+                    ++count;
+                }
+                return count;
+            }();
+            for (std::size_t pos = 0; (pos = saved.find(crlf, pos)) != std::string::npos;
+                pos += crlf.size())
+            {
+                ++crlfCount;
+            }
+            if (item.eol == EolStyle::CRLF)
+            {
+                CHECK(crlfCount == 3);
+                CHECK(lfCount == 3);
+            }
+            else
+            {
+                CHECK(crlfCount == 0);
+                CHECK(lfCount == 3);
+            }
+        }
+        else
+        {
+            CHECK(saved == (item.encoding == TextEncoding::UTF8_BOM
+                ? std::string("\xEF\xBB\xBF", 3) : std::string()) + eolText);
+        }
+    }
+    std::filesystem::remove_all(dir, ignored);
+}
+
+TEST_CASE("正则查找：合法性校验、匹配选项与分组替换", "[search]")
+{
+    using namespace easypad;
+
+    std::string error;
+    CHECK(text::isValidRegex("\\d+"));
+    CHECK_FALSE(text::isValidRegex("(", &error));
+    CHECK_FALSE(error.empty());
+
+    const std::string text = "foo123 bar456 FOO789";
+    const auto insensitive = text::findAllMatches(text, "foo\\d+", false, false, true);
+    REQUIRE(insensitive.size() == 2);
+    CHECK(text.substr(insensitive[0].first, insensitive[0].second - insensitive[0].first) == "foo123");
+    CHECK(text.substr(insensitive[1].first, insensitive[1].second - insensitive[1].first) == "FOO789");
+    const auto sensitive = text::findAllMatches(text, "foo\\d+", true, false, true);
+    REQUIRE(sensitive.size() == 1);
+    CHECK(text.substr(sensitive[0].first, sensitive[0].second - sensitive[0].first) == "foo123");
+
+    const std::string replaced = text::replaceAllMatches(text, "(foo)(\\d+)", "$2-$1",
+        false, false, true);
+    CHECK(replaced == "123-foo bar456 789-FOO");
+
+    const auto digits = text::findAllMatches(text, "\\d+", true, false, true);
+    REQUIRE(digits.size() == 3);
+    const auto whole = text::findAllMatches("10 20 30", "\\d+", true, true, true);
+    REQUIRE(whole.size() == 3);
+    CHECK(text::findAllMatches(text, "\\d+", true, true, true).empty());   // foo123 中的 123 不是全字
+    CHECK(text::findAllMatches("abc abc", "abc", true, true, true).size() == 2);
+    CHECK(text::findAllMatches("xabc abc", "abc", true, true, true).size() == 1);
+    CHECK(text::findAllMatches("aaaa", "aa", true, false).size() == 2);
+    CHECK(text::findAllMatches("abc", "", true, false, true).empty());
+    CHECK(text::findAllMatches("abc", "x*", true, false, true).empty());
+    CHECK(text::replaceAllMatches("a1b2", "(\\d)", "[$1]", true, false, true) == "a[1]b[2]");
+}
+
+TEST_CASE("HTML 导出：语义结构、表格、图片与文本转义", "[export]")
+{
+    using namespace easypad;
+
+    const std::string markdown =
+        "# 导出标题\n\n"
+        "**粗体** *斜体* ~~删除~~ `code` [链接](https://example.com) "
+        "[危险](javascript:alert(1)) <script>alert(1)</script>\n\n"
+        "- 列表项一\n- 列表项二\n\n"
+        "> 引用内容\n\n"
+        "```cpp\nint x = 1;\n```\n\n"
+        "| 名称 | 数量 |\n| :--- | ---: |\n| 苹果 | 3 |\n\n"
+        "---\n\n"
+        "![示例图](https://example.com/a.png \"图片标题\")\n\n"
+        "$$\n\\frac{1}{2}\n$$\n\n"
+        "```mermaid\nflowchart TD\n    A --> B\n```\n";
+    const std::string html = exportMarkdownToHtml(markdown);
+    CHECK(html.find("<!DOCTYPE html>") == 0);
+    CHECK(html.find("<meta charset=\"utf-8\">") != std::string::npos);
+    CHECK(html.find("<title>导出标题</title>") != std::string::npos);
+    CHECK(html.find("<h1>导出标题</h1>") != std::string::npos);
+    CHECK(html.find("<strong>粗体</strong>") != std::string::npos);
+    CHECK(html.find("<em>斜体</em>") != std::string::npos);
+    CHECK(html.find("<del>删除</del>") != std::string::npos);
+    CHECK(html.find("<code>code</code>") != std::string::npos);
+    CHECK(html.find("<a href=\"https://example.com\">链接</a>") != std::string::npos);
+    CHECK(html.find("href=\"javascript:") == std::string::npos);
+    CHECK(html.find("<script>alert(1)</script>") == std::string::npos);
+    CHECK(html.find("&lt;script&gt;alert(1)&lt;/script&gt;") != std::string::npos);
+    CHECK(html.find("<div class=\"list-item\"") != std::string::npos);
+    CHECK(html.find("<blockquote>引用内容</blockquote>") != std::string::npos);
+    CHECK(html.find("<pre><code>") != std::string::npos);
+    CHECK(html.find("int x = 1;") != std::string::npos);
+    CHECK(html.find("<table>") != std::string::npos);
+    CHECK(html.find("<th style=\"text-align:left\">名称</th>") != std::string::npos);
+    CHECK(html.find("<td style=\"text-align:right\">3</td>") != std::string::npos);
+    CHECK(html.find("<hr>") != std::string::npos);
+    CHECK(html.find("<img src=\"https://example.com/a.png\" alt=\"示例图\" title=\"图片标题\">")
+        != std::string::npos);
+    CHECK(html.find("class=\"math-block\"") != std::string::npos);
+    CHECK(html.find("class=\"mermaid-source\"") != std::string::npos);
+    CHECK(html.find("flowchart TD") != std::string::npos);
+    CHECK(html.find("<footer>由 EasyPad 导出</footer>") != std::string::npos);
+    HtmlExportOptions options;
+    options.title = "自定义标题";
+    options.dark = true;
+    options.includeFooter = false;
+    const std::string darkHtml = exportMarkdownToHtml("普通段落", options);
+    CHECK(darkHtml.find("<title>自定义标题</title>") != std::string::npos);
+    CHECK(darkHtml.find("color-scheme:dark") != std::string::npos);
+    CHECK(darkHtml.find("<footer>") == std::string::npos);
 }

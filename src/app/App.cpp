@@ -25,6 +25,9 @@
 #include "Scintilla.h"
 
 #include "core/DocumentIO.h"
+#include "core/ExtensionRegistry.h"
+#include "core/HtmlExport.h"
+#include "core/ObservationMetrics.h"
 #include "core/InstanceIpc.h"
 #include "core/JsonService.h"
 #include "core/MarkdownAssets.h"
@@ -1055,6 +1058,8 @@ namespace easypad
         constexpr UINT kRemoteImageMessage = WM_APP + 104;
         /** @brief 点击预览对象后延迟聚焦内联源码编辑框，避免被 ZufyUI 鼠标按下的默认聚焦覆盖。 */
         constexpr UINT kFocusInlineEditorMessage = WM_APP + 105;
+        /** @brief 主窗口重新激活后延迟检查当前文档是否被外部程序修改。 */
+        constexpr UINT kExternalChangeCheckMessage = WM_APP + 106;
 
         /** @brief 下载远程图片的文件大小上限（字节），防止异常响应占满内存。 */
         constexpr std::size_t kRemoteImageMaxBytes = 32u * 1024u * 1024u;
@@ -1581,6 +1586,7 @@ namespace easypad
             editorOptions.matchCase = options.matchCase;
             editorOptions.wholeWord = options.wholeWord;
             editorOptions.newlineMode = options.newlineMode;
+            editorOptions.useRegex = options.useRegex;
             return editorOptions;
         }
 
@@ -2610,6 +2616,8 @@ namespace easypad
         {
             bool done = false;
             std::vector<unsigned char> bytes;
+            int failedAttempts = 0;
+            std::chrono::steady_clock::time_point retryAfter{};
         };
 
         std::mutex& RemoteImageMutex()
@@ -2651,6 +2659,27 @@ namespace easypad
             }
             CloseClipboard();
             return copied;
+        }
+
+        /** @brief 读取剪贴板中的 Unicode 文本；无文本或打开失败时返回 false。 */
+        bool ReadTextFromClipboard(std::wstring& text)
+        {
+            text.clear();
+            if (!OpenClipboard(nullptr))
+            {
+                return false;
+            }
+            HANDLE handle = GetClipboardData(CF_UNICODETEXT);
+            if (handle != nullptr)
+            {
+                if (const wchar_t* data = static_cast<const wchar_t*>(GlobalLock(handle)))
+                {
+                    text = data;
+                    GlobalUnlock(handle);
+                }
+            }
+            CloseClipboard();
+            return handle != nullptr;
         }
 
         /** @brief 解码路径中的百分号转义（%20 等），非法转义原样保留。 */
@@ -2779,9 +2808,17 @@ namespace easypad
         {
             {
                 std::lock_guard<std::mutex> lock(RemoteImageMutex());
-                if (RemoteImageEntries().find(url) != RemoteImageEntries().end())
+                auto& entries = RemoteImageEntries();
+                const auto existing = entries.find(url);
+                if (existing != entries.end())
                 {
-                    return;
+                    const bool canRetry = existing->second.done && existing->second.bytes.empty()
+                        && std::chrono::steady_clock::now() >= existing->second.retryAfter;
+                    if (!canRetry)
+                    {
+                        return;
+                    }
+                    entries.erase(existing);
                 }
                 RemoteImageEntries().emplace(url, RemoteImageEntry{});
             }
@@ -2793,6 +2830,12 @@ namespace easypad
                     RemoteImageEntry& entry = RemoteImageEntries()[url];
                     entry.bytes = std::move(bytes);
                     entry.done = true;
+                    if (entry.bytes.empty())
+                    {
+                        entry.failedAttempts = std::min(entry.failedAttempts + 1, 4);
+                        entry.retryAfter = std::chrono::steady_clock::now()
+                            + std::chrono::seconds(3 * entry.failedAttempts);
+                    }
                 }
                 if (notifyWindow != nullptr)
                 {
@@ -5226,12 +5269,68 @@ namespace easypad
             return 1;
         }
 
+        // 第四阶段观察与扩展基础：启动计数 + 注册内置扩展/命令描述（幂等）。
+        ObservationMetrics::Instance().RecordAppStart();
+        {
+            ExtensionRegistry& registry = ExtensionRegistry::Instance();
+            if (registry.Extensions().empty())
+            {
+                ExtensionDescriptor core;
+                core.id = "easypad.core";
+                core.name = "EasyPad 核心功能";
+                core.version = "2.5.1";
+                core.description = "内置 Markdown/Mermaid/数学公式/表格/JSON/YAML 与导出能力";
+                core.capabilities = {
+                    extension::kCapabilityDocumentFormat,
+                    extension::kCapabilityMarkdownBlock,
+                    extension::kCapabilityExport,
+                    extension::kCapabilityCommand,
+                };
+                registry.RegisterExtension(std::move(core));
+                const CommandDescriptor builtins[] = {
+                    { "builtin.file.save", "保存当前文档", "文件", "Ctrl+S", true },
+                    { "builtin.file.saveAs", "另存为", "文件", "Ctrl+Shift+S", true },
+                    { "builtin.file.reload", "从磁盘重新加载", "文件", "F5", true },
+                    { "builtin.file.encoding.utf8", "编码：UTF-8", "文件", "", true },
+                    { "builtin.file.encoding.utf8bom", "编码：UTF-8 BOM", "文件", "", true },
+                    { "builtin.file.encoding.utf16le", "编码：UTF-16 LE", "文件", "", true },
+                    { "builtin.file.encoding.utf16be", "编码：UTF-16 BE", "文件", "", true },
+                    { "builtin.file.eol.lf", "换行符：LF (Unix)", "文件", "", true },
+                    { "builtin.file.eol.crlf", "换行符：CRLF (Windows)", "文件", "", true },
+                    { "builtin.edit.find", "查找", "编辑", "Ctrl+F", true },
+                    { "builtin.edit.replace", "替换", "编辑", "Ctrl+H", true },
+                    { "builtin.edit.duplicateLine", "复制当前行", "编辑", "Ctrl+D", true },
+                    { "builtin.edit.deleteLine", "删除当前行", "编辑", "", true },
+                    { "builtin.edit.moveLineUp", "上移当前行", "编辑", "Alt+↑", true },
+                    { "builtin.edit.moveLineDown", "下移当前行", "编辑", "Alt+↓", true },
+                    { "builtin.edit.toggleComment", "切换行注释", "编辑", "Alt+C", true },
+                    { "builtin.format.json", "格式化 JSON / YAML", "格式", "Ctrl+Shift+F", true },
+                    { "builtin.validate.data", "校验 JSON / YAML", "格式", "Ctrl+Shift+K", true },
+                    { "builtin.table.pasteCsv", "从剪贴板粘贴为表格", "格式", "", true },
+                    { "builtin.table.copyCsv", "复制当前表格为 CSV", "格式", "", true },
+                    { "builtin.export.bundle", "导出文档包", "文件", "", true },
+                    { "builtin.export.html", "导出为 HTML", "文件", "", true },
+                    { "builtin.view.preview", "切换预览模式", "视图", "Ctrl+Shift+V", true },
+                    { "builtin.view.commandPalette", "命令面板", "视图", "Ctrl+Shift+P", true },
+                };
+                for (const CommandDescriptor& command : builtins)
+                {
+                    registry.RegisterCommand(command);
+                }
+            }
+        }
+
         OpenPaths(startupFiles);
 
         // 显示前把窗口居中到主显示器工作区；每次启动都显式计算，不沿用上次位置。
         CenterMainWindow(window_.GetHwnd());
         window_.Show();
         window_.Run();
+        if (wchar_t appData[MAX_PATH] = {}; GetEnvironmentVariableW(L"APPDATA", appData, MAX_PATH) > 0)
+        {
+            ObservationMetrics::Instance().SaveToFile(
+                std::filesystem::path(appData) / L"EasyPad" / L"metrics.json");
+        }
         editor_.reset();
         return 0;
     }
@@ -5310,6 +5409,16 @@ namespace easypad
                 {
                     window_.FocusElement(inlineSourceEdit_.get());
                 }
+                return true;
+            }
+            if (message == WM_ACTIVATE && LOWORD(wParam) != WA_INACTIVE)
+            {
+                // 窗口重新获得焦点：延迟投递检查消息，避免打断系统激活流程，也不在激活回调里弹模态框。
+                PostMessageW(window_.GetHwnd(), kExternalChangeCheckMessage, 0, 0);
+            }
+            if (message == kExternalChangeCheckMessage)
+            {
+                CheckActiveDocumentExternalChange();
                 return true;
             }
             if (message == kActivateTabMessage)
@@ -5440,6 +5549,12 @@ namespace easypad
             const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
             const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            if (vk == VK_F5 && !ctrl && !alt && !shift)
+            {
+                // 全局 F5：无论焦点在编辑器还是预览区，都按磁盘最新内容重新加载当前文档。
+                ReloadDocumentFromDisk(activeIndex_, true);
+                return true;
+            }
             if (!ctrl || alt)
             {
                 return false;
@@ -5521,6 +5636,11 @@ namespace easypad
             if (vk == 'H' && !shift)
             {
                 ShowReplace();
+                return true;
+            }
+            if (vk == 'P' && shift)
+            {
+                ShowCommandPalette();
                 return true;
             }
             return false;
@@ -5766,6 +5886,12 @@ namespace easypad
         {
             NewDocument(TextLanguage::MARKDOWN);
         }
+        else if (!SupportsMarkdownEditing(ActiveDocument()->language))
+        {
+            ShowMessage(L"插入图片", L"拖入图片并插入引用仅支持 Markdown 与纯文本文档。",
+                ZufyUI::MessageBox::Icon::Info);
+            return;
+        }
 
         // 拖到哪插到哪：窗口客户区 DIP 落点换算成屏幕坐标，落在编辑器内时把光标移过去。
         HWND sciHwnd = editor_->GetWindowHandle();
@@ -5864,10 +5990,26 @@ namespace easypad
         fileMenu->AddSeparator();
         fileMenu->AddItem(L"保存              Ctrl+S", [this]() { SaveActiveDocument(false); });
         fileMenu->AddItem(L"另存为…           Ctrl+Shift+S", [this]() { SaveActiveDocument(true); });
+        {
+            auto encodingMenu = std::make_shared<ZufyUI::Menu>();
+            encodingMenu->AddItem(L"UTF-8", [this]() { ConvertActiveEncoding(TextEncoding::UTF8); });
+            encodingMenu->AddItem(L"UTF-8 BOM", [this]() { ConvertActiveEncoding(TextEncoding::UTF8_BOM); });
+            encodingMenu->AddItem(L"UTF-16 LE", [this]() { ConvertActiveEncoding(TextEncoding::UTF16_LE); });
+            encodingMenu->AddItem(L"UTF-16 BE", [this]() { ConvertActiveEncoding(TextEncoding::UTF16_BE); });
+            fileMenu->AddSubmenu(L"编码", encodingMenu);
+            auto eolMenu = std::make_shared<ZufyUI::Menu>();
+            eolMenu->AddItem(L"LF (Unix)", [this]() { ConvertActiveEol(EolStyle::LF); });
+            eolMenu->AddItem(L"CRLF (Windows)", [this]() { ConvertActiveEol(EolStyle::CRLF); });
+            fileMenu->AddSubmenu(L"换行符", eolMenu);
+        }
+        fileMenu->AddItem(L"从磁盘重新加载    F5",
+            [this]() { ReloadDocumentFromDisk(activeIndex_, true); });
+        fileMenu->AddSeparator();
         fileMenu->AddItem(L"导出文档包…", [this]() { ExportDocumentBundle(); });
         fileMenu->AddSeparator();
         fileMenu->AddItem(L"打印…             Ctrl+P", [this]() { PrintActiveDocument(); });
         fileMenu->AddItem(L"导出为 PDF…", [this]() { ExportActivePdf(); });
+        fileMenu->AddItem(L"导出为 HTML…", [this]() { ExportActiveDocumentAsHtml(); });
         fileMenu->AddSeparator();
         fileMenu->AddItem(L"关闭当前标签      Ctrl+W",
             [this]() { RequestCloseDocument(activeIndex_); });
@@ -5884,6 +6026,12 @@ namespace easypad
         editMenu->AddItem(L"粘贴              Ctrl+V", [this]() { if (editor_) editor_->Paste(); });
         editMenu->AddItem(L"全选              Ctrl+A", [this]() { if (editor_) editor_->SelectAll(); });
         editMenu->AddSeparator();
+        editMenu->AddItem(L"复制当前行          Ctrl+D", [this]() { if (editor_) editor_->DuplicateLine(); });
+        editMenu->AddItem(L"删除当前行", [this]() { if (editor_) editor_->DeleteLine(); });
+        editMenu->AddItem(L"上移当前行          Alt+↑", [this]() { if (editor_) editor_->MoveLine(true); });
+        editMenu->AddItem(L"下移当前行          Alt+↓", [this]() { if (editor_) editor_->MoveLine(false); });
+        editMenu->AddItem(L"切换行注释          Alt+C", [this]() { if (editor_) editor_->ToggleLineComment(); });
+        editMenu->AddSeparator();
         editMenu->AddItem(L"查找…             Ctrl+F", [this]() { ShowFind(); });
         editMenu->AddItem(L"替换…             Ctrl+H", [this]() { ShowReplace(); });
         menuBar_->AddMenu(L"编辑(E)", editMenu);
@@ -5894,13 +6042,54 @@ namespace easypad
             [this]() { ValidateData(true, true, true); });
         formatMenu->AddSeparator();
         {
+            const auto ensureMarkdownEditing = [this]() -> bool
+            {
+                const TextDocument* document = ActiveDocument();
+                if (document != nullptr && SupportsMarkdownEditing(document->language))
+                {
+                    return true;
+                }
+                ShowMessage(L"Markdown 列表", L"列表操作仅支持 Markdown 与纯文本文档。",
+                    ZufyUI::MessageBox::Icon::Info);
+                return false;
+            };
             auto listMenu = std::make_shared<ZufyUI::Menu>();
-            listMenu->AddItem(L"有序列表", [this]() { if (editor_) editor_->ApplyListCommand(MarkdownListKind::ORDERED); });
-            listMenu->AddItem(L"无序列表", [this]() { if (editor_) editor_->ApplyListCommand(MarkdownListKind::BULLET); });
-            listMenu->AddItem(L"任务列表", [this]() { if (editor_) editor_->ApplyListCommand(MarkdownListKind::TASK); });
+            listMenu->AddItem(L"有序列表", [this, ensureMarkdownEditing]()
+            {
+                if (editor_ && ensureMarkdownEditing())
+                {
+                    editor_->ApplyListCommand(MarkdownListKind::ORDERED);
+                }
+            });
+            listMenu->AddItem(L"无序列表", [this, ensureMarkdownEditing]()
+            {
+                if (editor_ && ensureMarkdownEditing())
+                {
+                    editor_->ApplyListCommand(MarkdownListKind::BULLET);
+                }
+            });
+            listMenu->AddItem(L"任务列表", [this, ensureMarkdownEditing]()
+            {
+                if (editor_ && ensureMarkdownEditing())
+                {
+                    editor_->ApplyListCommand(MarkdownListKind::TASK);
+                }
+            });
             listMenu->AddSeparator();
-            listMenu->AddItem(L"增加缩进", [this]() { if (editor_) editor_->IndentSelection(true); });
-            listMenu->AddItem(L"减少缩进", [this]() { if (editor_) editor_->IndentSelection(false); });
+            listMenu->AddItem(L"增加缩进", [this, ensureMarkdownEditing]()
+            {
+                if (editor_ && ensureMarkdownEditing())
+                {
+                    editor_->IndentSelection(true);
+                }
+            });
+            listMenu->AddItem(L"减少缩进", [this, ensureMarkdownEditing]()
+            {
+                if (editor_ && ensureMarkdownEditing())
+                {
+                    editor_->IndentSelection(false);
+                }
+            });
             formatMenu->AddSubmenu(L"Markdown 列表", listMenu);
         }
         {
@@ -5927,6 +6116,11 @@ namespace easypad
             alignMenu->AddItem(L"居中对齐", [this]() { TableSetAllAlignment(TableAlignment::CENTER); });
             alignMenu->AddItem(L"右对齐", [this]() { TableSetAllAlignment(TableAlignment::RIGHT); });
             tableMenu->AddSubmenu(L"整表对齐", alignMenu);
+            tableMenu->AddSeparator();
+            tableMenu->AddItem(L"从剪贴板粘贴为表格 (CSV/TSV)",
+                [this]() { PasteClipboardAsMarkdownTable(); });
+            tableMenu->AddItem(L"复制当前表格为 CSV",
+                [this]() { CopyCurrentTableAsCsv(); });
             formatMenu->AddSubmenu(L"Markdown 表格", tableMenu);
         }
         {
@@ -5936,9 +6130,74 @@ namespace easypad
             viewMenu->AddItem(L"仅预览", [this]() { SetViewMode(2); });
             formatMenu->AddSubmenu(L"Markdown 视图", viewMenu);
         }
+        {
+            const auto insertSnippet = [this](const std::string& snippet)
+            {
+                if (!CanInsertMarkdownBlock() || !editor_)
+                {
+                    ShowMessage(L"插入片段", L"Markdown 片段模板仅支持 Markdown 与纯文本文档。",
+                        ZufyUI::MessageBox::Icon::Info);
+                    return;
+                }
+                const std::string eol = CurrentEol();
+                std::string converted = snippet;
+                std::size_t pos = 0;
+                while (pos < converted.size())
+                {
+                    const std::size_t found = converted.find('\n', pos);
+                    if (found == std::string::npos)
+                    {
+                        break;
+                    }
+                    converted.replace(found, 1, eol);
+                    pos = found + eol.size();
+                }
+                const std::size_t start = editor_->GetSelectionStart();
+                const std::size_t end = editor_->GetSelectionEnd();
+                const std::string text = editor_->GetText();
+                const bool atLineStart = start == 0 || text[start - 1] == '\n';
+                const bool endsWithEol = converted.size() >= eol.size()
+                    && converted.compare(converted.size() - eol.size(), eol.size(), eol) == 0;
+                std::string insertion;
+                if (!atLineStart)
+                {
+                    insertion += eol;
+                }
+                insertion += converted;
+                if (!endsWithEol)
+                {
+                    insertion += eol;
+                }
+                editor_->ReplaceTextRange(start, end, insertion);
+                const std::size_t caret = start + insertion.size();
+                editor_->SelectRange(caret, caret);
+                PostMessageW(window_.GetHwnd(), kFocusEditorMessage, 0, 0);
+            };
+            auto snippetMenu = std::make_shared<ZufyUI::Menu>();
+            snippetMenu->AddItem(L"行内分式公式",
+                [insertSnippet]() { insertSnippet(R"($\frac{a}{b}$)"); });
+            snippetMenu->AddItem(L"块级积分公式",
+                [insertSnippet]() { insertSnippet("$$\n\\int_{a}^{b} f(x) \\, dx = F(b) - F(a)\n$$"); });
+            snippetMenu->AddItem(L"三阶矩阵 (bmatrix)",
+                [insertSnippet]() { insertSnippet(
+                    "$$\n\\mathbf{A} = \\begin{bmatrix}\n1 & 2 & 3 \\\\\n4 & 5 & 6 \\\\\n7 & 8 & 9\n\\end{bmatrix}\n$$"); });
+            snippetMenu->AddItem(L"Mermaid 流程图（含子图）",
+                [insertSnippet]() { insertSnippet(
+                    "```mermaid\nflowchart TD\n    A[开始] --> B{是否通过}\n    B -->|是| C[结束]\n"
+                    "    B -->|否| D[调整参数]\n    subgraph Core [核心处理]\n        D --> A\n    end\n```"); });
+            snippetMenu->AddItem(L"Mermaid 时序图",
+                [insertSnippet]() { insertSnippet(
+                    "```mermaid\nsequenceDiagram\n    participant U as 用户\n    participant E as 编辑器\n"
+                    "    U->>E: 输入内容\n    E-->>U: 实时预览\n```"); });
+            snippetMenu->AddItem(L"任务清单模板",
+                [insertSnippet]() { insertSnippet("- [ ] 待办事项\n- [x] 已完成事项"); });
+            formatMenu->AddSubmenu(L"插入片段模板", snippetMenu);
+        }
         menuBar_->AddMenu(L"格式(O)", formatMenu);
 
         auto viewMenu = std::make_shared<ZufyUI::Menu>();
+        viewMenu->AddItem(L"命令面板…        Ctrl+Shift+P", [this]() { ShowCommandPalette(); });
+        viewMenu->AddSeparator();
         recentSidebarMenuItem_ = std::make_shared<ZufyUI::MenuItem>();
         recentSidebarMenuItem_->type = ZufyUI::MenuItem::Type::Normal;
         recentSidebarMenuItem_->text = L"显示最近文件侧边栏        Ctrl+Shift+L";
@@ -7272,7 +7531,8 @@ namespace easypad
                 continue;
             }
             const auto matches = text::findAllMatches(document.text, needle,
-                globalSearchOptions_.matchCase, globalSearchOptions_.wholeWord);
+                globalSearchOptions_.matchCase, globalSearchOptions_.wholeWord,
+                globalSearchOptions_.useRegex);
             for (const auto& match : matches)
             {
                 const TextPosition position = text::positionAt(document.text, match.first);
@@ -7694,6 +7954,7 @@ namespace easypad
 
         sessionWriter_.Submit(std::move(state));
         lastSessionSave_ = std::chrono::steady_clock::now();
+        pendingSessionFlush_ = false;
     }
 
     bool App::RestoreSession()
@@ -7716,6 +7977,8 @@ namespace easypad
             document.language = saved.language;
             document.encoding = saved.encoding;
             document.eol = saved.eol;
+            document.savedEncoding = document.encoding;
+            document.savedEol = document.eol;
             document.text = saved.text;
             document.caret = saved.caret;
             document.tabColor = saved.tabColor;
@@ -7731,10 +7994,15 @@ namespace easypad
                 std::string loadError;
                 if (loadTextFile(std::filesystem::path(document.path), decoded, loadError))
                 {
-                    // 以磁盘真实内容为准：一致即无未保存修改，忽略会话中可能过期的脏标记。
+                    // 以磁盘真实内容、编码与换行为基线：一致即无未保存修改，忽略会话中可能过期的脏标记。
+                    document.encoding = decoded.encoding;
+                    document.eol = decoded.eol;
+                    document.savedEncoding = decoded.encoding;
+                    document.savedEol = decoded.eol;
                     document.savedText = decoded.text;
                     document.hasSavedText = true;
                     document.dirty = !text::sameTextIgnoringEol(document.text, decoded.text);
+                    RefreshDocumentDiskState(document);
                 }
                 else
                 {
@@ -7742,6 +8010,8 @@ namespace easypad
                     document.path.clear();
                     document.hasSavedText = false;
                     document.dirty = true;
+                    document.savedEncoding = document.encoding;
+                    document.savedEol = document.eol;
                 }
             }
             else
@@ -7852,6 +8122,8 @@ namespace easypad
         document.language = language;
         document.encoding = TextEncoding::UTF8;
         document.eol = EolStyle::CRLF;
+        document.savedEncoding = document.encoding;
+        document.savedEol = document.eol;
         document.viewMode = language == TextLanguage::MARKDOWN ? 2 : 0;
         document.savedText.clear();
         document.hasSavedText = true;
@@ -7905,11 +8177,14 @@ namespace easypad
         document.language = LanguageOfPath(path);
         document.encoding = decoded.encoding;
         document.eol = decoded.eol;
+        document.savedEncoding = document.encoding;
+        document.savedEol = document.eol;
         document.text = std::move(decoded.text);
         document.savedText = document.text;
         document.hasSavedText = true;
         document.dirty = false;
         document.viewMode = document.language == TextLanguage::MARKDOWN ? 2 : 0;
+        RefreshDocumentDiskState(document);
 
         documents_.push_back(std::move(document));
         const int index = static_cast<int>(documents_.size()) - 1;
@@ -8029,8 +8304,11 @@ namespace easypad
         document.name = FileNameOf(newPath);
         document.savedText = document.text;
         document.hasSavedText = true;
+        document.savedEncoding = document.encoding;
+        document.savedEol = document.eol;
         document.dirty = false;
         document.editedInSession = false;
+        RefreshDocumentDiskState(document);
         RecordRecentFile(newPath);
 
         RefreshTabStrip();
@@ -8051,6 +8329,286 @@ namespace easypad
             }
         }
         return true;
+    }
+
+    void App::RefreshDocumentDiskState(TextDocument& document)
+    {
+        document.diskStateKnown = false;
+        if (document.path.empty())
+        {
+            return;
+        }
+        const std::filesystem::path diskPath(document.path);
+        std::error_code ec;
+        const std::filesystem::file_time_type writeTime =
+            std::filesystem::last_write_time(diskPath, ec);
+        if (ec)
+        {
+            return;
+        }
+        const std::uintmax_t size = std::filesystem::file_size(diskPath, ec);
+        if (ec)
+        {
+            return;
+        }
+        document.diskWriteTime = writeTime;
+        document.diskSize = size;
+        document.diskStateKnown = true;
+    }
+
+    void App::CheckActiveDocumentExternalChange()
+    {
+        if (externalChangePromptActive_ || inlineEdit_.active)
+        {
+            return;
+        }
+        const int index = activeIndex_;
+        if (index < 0 || index >= static_cast<int>(documents_.size()))
+        {
+            return;
+        }
+        TextDocument& document = documents_[index];
+        if (document.path.empty() || !document.diskStateKnown)
+        {
+            return;
+        }
+        const std::filesystem::path diskPath(document.path);
+        std::error_code ec;
+        const std::filesystem::file_time_type writeTime =
+            std::filesystem::last_write_time(diskPath, ec);
+        if (ec)
+        {
+            // 文件已被删除或暂时不可访问：不打断当前编辑，用户可按 F5 手动重试。
+            return;
+        }
+        const std::uintmax_t size = std::filesystem::file_size(diskPath, ec);
+        if (ec)
+        {
+            return;
+        }
+        if (writeTime == document.diskWriteTime && size == document.diskSize)
+        {
+            return;
+        }
+
+        // 先记录新的磁盘状态：无论用户是否重载，都不对同一次外部修改反复弹窗。
+        document.diskWriteTime = writeTime;
+        document.diskSize = size;
+
+        const std::string currentText = (index == activeIndex_ && editor_)
+            ? editor_->GetText() : document.text;
+        const bool contentDirty = document.hasSavedText
+            ? !text::sameTextIgnoringEol(currentText, document.savedText) : document.dirty;
+        const bool hasUnsaved = contentDirty || document.encoding != document.savedEncoding
+            || document.eol != document.savedEol;
+
+        std::wstring message = L"文件已被其他程序修改：\n" + document.path
+            + L"\n\n是否从磁盘重新加载最新内容？";
+        if (hasUnsaved)
+        {
+            message += L"\n当前文档有未保存的修改，重新加载会丢弃这些修改。";
+        }
+        externalChangePromptActive_ = true;
+        const ZufyUI::FastButton answer = ShowMessage(L"文件已在外部修改", message,
+            ZufyUI::MessageBox::Icon::Warning,
+            ZufyUI::FastButton::Yes | ZufyUI::FastButton::No);
+        externalChangePromptActive_ = false;
+        if (ZufyUI::HasFlag(answer, ZufyUI::FastButton::Yes))
+        {
+            // 提示中已说明未保存修改会被丢弃，这里不再二次确认。
+            ReloadDocumentFromDisk(index, false);
+        }
+    }
+
+    void App::ReloadDocumentFromDisk(int index, bool confirm)
+    {
+        if (index < 0 || index >= static_cast<int>(documents_.size()))
+        {
+            return;
+        }
+        if (inlineEdit_.active)
+        {
+            FinishInlineObjectEdit();
+        }
+        TextDocument& document = documents_[index];
+        if (document.path.empty())
+        {
+            ShowMessage(L"从磁盘重新加载", L"当前文档尚未保存到磁盘，没有可重新加载的文件。",
+                ZufyUI::MessageBox::Icon::Info);
+            return;
+        }
+        if (index == activeIndex_ && editor_)
+        {
+            document.text = editor_->GetText();
+            document.caret = editor_->GetCursorPosition();
+        }
+        const bool contentDirty = document.hasSavedText
+            ? !text::sameTextIgnoringEol(document.text, document.savedText) : document.dirty;
+        const bool hasUnsaved = contentDirty || document.encoding != document.savedEncoding
+            || document.eol != document.savedEol;
+        if (confirm && hasUnsaved)
+        {
+            const ZufyUI::FastButton answer = ShowMessage(L"从磁盘重新加载",
+                L"当前文档有未保存的修改，重新加载将丢弃这些修改。\n\n是否继续？",
+                ZufyUI::MessageBox::Icon::Warning,
+                ZufyUI::FastButton::Yes | ZufyUI::FastButton::No);
+            if (!ZufyUI::HasFlag(answer, ZufyUI::FastButton::Yes))
+            {
+                return;
+            }
+        }
+
+        DecodedText decoded;
+        std::string error;
+        if (!loadTextFile(std::filesystem::path(document.path), decoded, error))
+        {
+            ShowMessage(L"重新加载失败", Utf8ToWide(error) + L"\n\n" + document.path,
+                ZufyUI::MessageBox::Icon::Error);
+            return;
+        }
+
+        // 以磁盘真实内容、编码与换行重建文档基线；光标尽量保留，超出新内容时收到末尾。
+        document.text = std::move(decoded.text);
+        document.encoding = decoded.encoding;
+        document.eol = decoded.eol;
+        document.savedEncoding = decoded.encoding;
+        document.savedEol = decoded.eol;
+        document.savedText = document.text;
+        document.hasSavedText = true;
+        document.dirty = false;
+        document.editedInSession = false;
+        document.issues.clear();
+        document.caret = std::min(document.caret, document.text.size());
+        RefreshDocumentDiskState(document);
+
+        if (index == activeIndex_ && editor_)
+        {
+            // 强制刷新当前标签：重建编辑区文本、撤销栈与相关面板状态。
+            ActivateDocument(index, true);
+            if (document.language == TextLanguage::JSON || document.language == TextLanguage::YAML)
+            {
+                ValidateData(false, false, false);
+            }
+            editor_->ArmContentTimer(120);
+        }
+        else
+        {
+            RefreshTabStrip();
+            UpdateWindowTitle();
+            UpdateStatus();
+        }
+    }
+
+    void App::ConvertActiveEncoding(TextEncoding encoding)
+    {
+        TextDocument* document = ActiveDocument();
+        if (document == nullptr || document->encoding == encoding)
+        {
+            return;
+        }
+        if (inlineEdit_.active)
+        {
+            FinishInlineObjectEdit();
+        }
+        if (editor_)
+        {
+            document->text = editor_->GetText();
+            document->caret = editor_->GetCursorPosition();
+        }
+        document->encoding = encoding;
+        // 切换保存编码属于文件格式变更：内容未改动也视为未保存，下次保存按新编码写盘。
+        RefreshDocumentDirty(activeIndex_);
+        if (document->dirty)
+        {
+            document->editedInSession = true;
+        }
+        RefreshTabStrip();
+        UpdateWindowTitle();
+        UpdateStatus();
+        if (editor_)
+        {
+            editor_->ArmContentTimer(90);
+        }
+    }
+
+    void App::ConvertActiveEol(EolStyle eol)
+    {
+        TextDocument* document = ActiveDocument();
+        if (document == nullptr || document->eol == eol)
+        {
+            return;
+        }
+        if (inlineEdit_.active)
+        {
+            FinishInlineObjectEdit();
+        }
+        if (editor_)
+        {
+            document->text = editor_->GetText();
+            document->caret = editor_->GetCursorPosition();
+        }
+        document->eol = eol;
+        // 切换换行风格属于文件格式变更：内容未改动也视为未保存，下次保存按新换行写盘。
+        RefreshDocumentDirty(activeIndex_);
+        if (document->dirty)
+        {
+            document->editedInSession = true;
+        }
+        RefreshTabStrip();
+        UpdateWindowTitle();
+        UpdateStatus();
+        if (editor_)
+        {
+            editor_->ArmContentTimer(90);
+        }
+    }
+
+    void App::ExportActiveDocumentAsHtml()
+    {
+        TextDocument* document = ActiveDocument();
+        if (document == nullptr || editor_ == nullptr)
+        {
+            return;
+        }
+        const std::string markdown = editor_->GetText();
+        HtmlExportOptions exportOptions;
+        std::wstring title = document->name;
+        const std::size_t dot = title.rfind(L'.');
+        if (dot != std::wstring::npos && dot > 0)
+        {
+            title.resize(dot);
+        }
+        exportOptions.title = text::wideToUtf8(title);
+
+        ZufyUI::FileDialogOptions saveOptions;
+        saveOptions.title = L"导出为 HTML";
+        saveOptions.save = true;
+        saveOptions.addAllFiles = false;
+        saveOptions.defaultFileName = (title.empty() ? std::wstring(L"EasyPad 文档") : title) + L".html";
+        saveOptions.defaultExtension = L"html";
+        ZufyUI::FileFilter filter;
+        filter.label = L"HTML 网页文件";
+        filter.patterns = { L"*.html", L"*.htm" };
+        saveOptions.filters = { filter };
+        if (!document->path.empty())
+        {
+            saveOptions.initialDir = ParentPathOf(document->path);
+        }
+        const std::optional<std::wstring> picked =
+            ZufyUI::FileDialog::SaveOne(window_.GetHwnd(), saveOptions);
+        if (!picked.has_value() || picked->empty())
+        {
+            return;
+        }
+        const std::string html = exportMarkdownToHtml(markdown, exportOptions);
+        std::string error;
+        if (!saveTextFile(std::filesystem::path(*picked), html, TextEncoding::UTF8,
+                EolStyle::LF, error))
+        {
+            ShowMessage(L"导出 HTML 失败", Utf8ToWide(error), ZufyUI::MessageBox::Icon::Error);
+            return;
+        }
+        ShowMessage(L"导出为 HTML", L"已导出：\n" + *picked, ZufyUI::MessageBox::Icon::Info);
     }
 
     void App::ExportDocumentBundle()
@@ -8316,7 +8874,9 @@ namespace easypad
         }
         if (document.hasSavedText)
         {
-            document.dirty = !text::sameTextIgnoringEol(document.text, document.savedText);
+            document.dirty = !text::sameTextIgnoringEol(document.text, document.savedText)
+                || document.encoding != document.savedEncoding
+                || document.eol != document.savedEol;
         }
         return document.dirty;
     }
@@ -8690,6 +9250,12 @@ namespace easypad
                 + " bytes=" + std::to_string(document.text.size())
                 + " ui_ms=" + std::to_string(uiMs)
                 + " snapshot_ms=" + std::to_string(snapshotMs) + "\n").c_str());
+        }
+        // 标签切换后同样检查目标文件是否被外部修改：延迟到当前输入派发结束后处理，
+        // 避免在标签按钮回调内直接弹模态框干扰 ZufyUI 的悬停/焦点状态。
+        if (HWND hwnd = window_.GetHwnd())
+        {
+            PostMessageW(hwnd, kExternalChangeCheckMessage, 0, 0);
         }
     }
 
@@ -9275,6 +9841,7 @@ namespace easypad
         {
             previewNeedsRefresh_ = true;
         }
+        pendingSessionFlush_ = true;
         if (editor_)
         {
             document->caret = editor_->GetCursorPosition();
@@ -9302,11 +9869,14 @@ namespace easypad
 
         document->text = editor_->GetText();
         document->caret = editor_->GetCursorPosition();
-        // 内容稳定后按保存基线校正脏状态：撤销回原样 / 写回相同文本时不再误标为已修改。
+        // 内容稳定后按保存基线校正脏状态：撤销回原样 / 写回相同文本时不再误标为已修改；
+        // 内容与基线一致但编码或换行已切换时仍视为未保存。
         const bool wasDirty = document->dirty;
         if (document->hasSavedText)
         {
-            document->dirty = !text::sameTextIgnoringEol(document->text, document->savedText);
+            document->dirty = !text::sameTextIgnoringEol(document->text, document->savedText)
+                || document->encoding != document->savedEncoding
+                || document->eol != document->savedEol;
         }
         if (wasDirty != document->dirty)
         {
@@ -9321,11 +9891,19 @@ namespace easypad
             RefreshGlobalSearchResults();
         }
 
-        // 崩溃容错：编辑过程中最多每 2 秒静默持久化一次会话。
+        // 崩溃容错：编辑过程中最多每 2 秒静默持久化一次会话；
+        // 若本次内容变动落在节流窗口内，按剩余时间补排一次延迟快照，避免崩溃时丢失最后输入。
         const auto now = std::chrono::steady_clock::now();
-        if (now - lastSessionSave_ >= std::chrono::seconds(2))
+        const auto sinceLastSave = now - lastSessionSave_;
+        if (sinceLastSave >= std::chrono::seconds(2))
         {
             SaveSession();
+        }
+        else if (pendingSessionFlush_ && editor_)
+        {
+            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::seconds(2) - sinceLastSave).count();
+            editor_->ArmContentTimer(static_cast<int>(std::clamp<long long>(remaining, 50, 2000)));
         }
 
         // 分屏 / 仅预览模式下，左侧内容稳定后自动重建右侧，无需手动触发。
@@ -10564,33 +11142,45 @@ namespace easypad
             const auto found = previewImageCache_.find(cacheKey);
             if (found != previewImageCache_.end())
             {
-                return found->second;
+                if (found->second)
+                {
+                    return found->second;
+                }
+                previewImageCache_.erase(found);
             }
             std::vector<unsigned char> bytes;
             bool ready = false;
+            bool needRequest = false;
             {
                 std::lock_guard<std::mutex> lock(RemoteImageMutex());
-                const auto& entries = RemoteImageEntries();
+                auto& entries = RemoteImageEntries();
                 const auto entry = entries.find(url);
-                if (entry != entries.end() && entry->second.done)
+                if (entry == entries.end())
                 {
-                    bytes = entry->second.bytes;
-                    ready = true;
+                    needRequest = true;
+                }
+                else if (entry->second.done)
+                {
+                    if (!entry->second.bytes.empty())
+                    {
+                        bytes = entry->second.bytes;
+                        ready = true;
+                    }
+                    else if (std::chrono::steady_clock::now() >= entry->second.retryAfter)
+                    {
+                        entries.erase(entry);
+                        needRequest = true;
+                    }
                 }
             }
             if (!ready)
             {
-                // 后台下载期间返回空，预览回退显示替代文本；完成后由消息触发重建。
-                RequestRemoteImage(url, window_.GetHwnd());
-                return {};
-            }
-            if (bytes.empty())
-            {
-                if (previewImageCache_.size() >= 64)
+                // 后台下载期间或失败退避窗口内返回空，预览回退显示替代文本；
+                // 到重试时间后再次发起后台下载，恢复网络后可自动显示图片。
+                if (needRequest)
                 {
-                    previewImageCache_.clear();
+                    RequestRemoteImage(url, window_.GetHwnd());
                 }
-                previewImageCache_[cacheKey] = nullptr;
                 return {};
             }
             if (previewImageCache_.size() >= 64)
@@ -11718,7 +12308,9 @@ namespace easypad
                 const float quoteRightReserve = line.quoteDepth > 0
                     ? kQuoteOuterInset + kQuoteInnerPadX
                     : 0.0f;
-                const float availableWidth = arrangedWidth - 16.0f
+                // 预留 20px（而非 16px）：预览纵向滚动条为浮层，TextEdit 仍按其宽度计算横向溢出阈值，
+                // 多留 4px 可避免贴边折行的正文误触发底部横向滚动条。
+                const float availableWidth = arrangedWidth - 20.0f
                     - codeCardRightReserve - quoteRightReserve;
                 const bool allowListIndent = line.style != PreviewLineStyle::CODE
                     && line.style != PreviewLineStyle::MATH_DISPLAY;
@@ -11934,6 +12526,14 @@ namespace easypad
                 }
             }
         }
+
+        // 块级公式在主循环内入列、行内公式在循环后追加，合并后须按行号重排：
+        // DrawEmbedded 依赖行号升序做二分裁剪，乱序会让首屏后续行内公式被提前截断而漏绘。
+        std::stable_sort(embeddedMath.begin(), embeddedMath.end(),
+            [](const PreviewEmbeddedMath& a, const PreviewEmbeddedMath& b)
+            {
+                return a.line < b.line;
+            });
 
         // 列表符号占位：仅对真正含符号的预览行测量 Run 宽度，并缓存符号宽度供每帧绘制复用。
         for (int lineIndex = 0; lineIndex < static_cast<int>(lines.size()); ++lineIndex)
@@ -12305,6 +12905,7 @@ namespace easypad
         }
         out.tables = model.tables;
         out.embeddedCheckboxes = std::move(embeddedCheckboxes);
+        out.horizontalRuleLines = std::move(horizontalRuleLines);
         out.lineMinHeights = std::move(lineMinHeights);
         out.bands = std::move(bands);
         out.grids = std::move(grids);
@@ -14053,6 +14654,76 @@ namespace easypad
         PostMessageW(window_.GetHwnd(), kFocusEditorMessage, 0, 0);
     }
 
+    void App::PasteClipboardAsMarkdownTable()
+    {
+        if (!CanInsertMarkdownBlock() || !editor_)
+        {
+            ShowMessage(L"粘贴为表格", L"表格粘贴仅支持 Markdown 与纯文本文档。",
+                ZufyUI::MessageBox::Icon::Info);
+            return;
+        }
+        std::wstring clipboard;
+        if (!ReadTextFromClipboard(clipboard))
+        {
+            ShowMessage(L"粘贴为表格", L"剪贴板中没有可用的文本内容。",
+                ZufyUI::MessageBox::Icon::Info);
+            return;
+        }
+        const std::string eol = CurrentEol();
+        const std::string table = parseDelimitedToMarkdownTable(text::wideToUtf8(clipboard), eol);
+        if (table.empty())
+        {
+            ShowMessage(L"粘贴为表格", L"剪贴板中没有可转换为表格的 CSV / TSV 文本。",
+                ZufyUI::MessageBox::Icon::Info);
+            return;
+        }
+        const std::size_t selectionStart = editor_->GetSelectionStart();
+        const std::size_t selectionEnd = editor_->GetSelectionEnd();
+        const std::string text = editor_->GetText();
+        const bool atLineStart = selectionStart == 0 || text[selectionStart - 1] == '\n';
+        std::string insertion;
+        if (!atLineStart)
+        {
+            insertion += eol;
+        }
+        insertion += table;
+        insertion += eol;
+        editor_->ReplaceTextRange(selectionStart, selectionEnd, insertion);
+        const std::size_t caret = selectionStart + insertion.size();
+        editor_->SelectRange(caret, caret);
+        PostMessageW(window_.GetHwnd(), kFocusEditorMessage, 0, 0);
+    }
+
+    void App::CopyCurrentTableAsCsv()
+    {
+        if (!CanInsertMarkdownBlock() || !editor_)
+        {
+            ShowMessage(L"复制表格", L"仅 Markdown 与纯文本文档支持表格复制。",
+                ZufyUI::MessageBox::Icon::Info);
+            return;
+        }
+        const std::string text = editor_->GetText();
+        ParsedTable table;
+        if (!parseMarkdownTableAt(text, editor_->GetSelectionStart(), table))
+        {
+            ShowMessage(L"复制表格", L"请先将光标放在 Markdown 表格内。",
+                ZufyUI::MessageBox::Icon::Info);
+            return;
+        }
+        const std::string csv = formatTableAsDelimited(table.rows, ',', "\r\n");
+        if (csv.empty() || !CopyTextToClipboard(text::utf8ToWide(csv)))
+        {
+            ShowMessage(L"复制表格", L"复制表格到剪贴板失败。",
+                ZufyUI::MessageBox::Icon::Warning);
+            return;
+        }
+        ShowMessage(L"复制表格",
+            L"已复制当前表格为 CSV（" + std::to_wstring(table.rows.size()) + L" 行 × "
+                + std::to_wstring(table.alignments.empty() ? 0 : table.alignments.size())
+                + L" 列）。",
+            ZufyUI::MessageBox::Icon::Info);
+    }
+
     void App::ApplyMarkdownSourceEdit(std::size_t from, std::size_t to,
         const std::string& replacement)
     {
@@ -14823,6 +15494,13 @@ namespace easypad
         const bool shift = (modifiers & SCMOD_SHIFT) != 0;
         const bool alt = (modifiers & SCMOD_ALT) != 0;
 
+        // F5 必须先于字母键归一化判断：VK_F5(0x74) 落在 'a'..'z' 区间，归一化后会被误当成 'T'。
+        if (!ctrl && !alt && !shift && key == VK_F5)
+        {
+            ReloadDocumentFromDisk(activeIndex_, true);
+            return true;
+        }
+
         int keyCode = key;
         if (keyCode >= 'a' && keyCode <= 'z')
         {
@@ -14834,6 +15512,30 @@ namespace easypad
         const bool markdownEditing = activeDocument != nullptr
             && SupportsMarkdownEditing(activeDocument->language);
 
+        if (ctrl && !alt && !shift && keyCode == 'D')
+        {
+            if (editor_)
+            {
+                editor_->DuplicateLine();
+            }
+            return true;
+        }
+        if (alt && !ctrl && !shift && keyCode == 'C')
+        {
+            if (editor_)
+            {
+                editor_->ToggleLineComment();
+            }
+            return true;
+        }
+        if (alt && !ctrl && !shift && (keyCode == VK_UP || keyCode == VK_DOWN))
+        {
+            if (editor_)
+            {
+                editor_->MoveLine(keyCode == VK_UP);
+            }
+            return true;
+        }
         if (ctrl && !alt && keyCode == 'S')
         {
             SaveActiveDocument(shift);
@@ -14913,6 +15615,11 @@ namespace easypad
         if (ctrl && !alt && !shift && keyCode == 'H')
         {
             ShowReplace();
+            return true;
+        }
+        if (ctrl && shift && !alt && keyCode == 'P')
+        {
+            ShowCommandPalette();
             return true;
         }
         if (ctrl && !alt && !shift && keyCode == 'P')
@@ -15053,6 +15760,140 @@ namespace easypad
     void App::ShowShortcuts()
     {
         ShowShortcutsDialog(window_);
+    }
+
+    void App::ShowCommandPalette()
+    {
+        std::vector<CommandPaletteEntry> entries;
+        for (const CommandDescriptor& command : ExtensionRegistry::Instance().Commands())
+        {
+            if (!command.enabled)
+            {
+                continue;
+            }
+            CommandPaletteEntry entry;
+            entry.id = command.id;
+            entry.title = Utf8ToWide(command.title);
+            entry.category = Utf8ToWide(command.category);
+            entry.shortcut = Utf8ToWide(command.shortcut);
+            entries.push_back(std::move(entry));
+        }
+        ShowCommandPaletteDialog(window_, entries, [this](const std::string& id)
+        {
+            ObservationMetrics::Instance().RecordCommand(id);
+            if (id == "builtin.file.save")
+            {
+                SaveActiveDocument(false);
+            }
+            else if (id == "builtin.file.saveAs")
+            {
+                SaveActiveDocument(true);
+            }
+            else if (id == "builtin.file.reload")
+            {
+                ReloadDocumentFromDisk(activeIndex_, true);
+            }
+            else if (id == "builtin.file.encoding.utf8")
+            {
+                ConvertActiveEncoding(TextEncoding::UTF8);
+            }
+            else if (id == "builtin.file.encoding.utf8bom")
+            {
+                ConvertActiveEncoding(TextEncoding::UTF8_BOM);
+            }
+            else if (id == "builtin.file.encoding.utf16le")
+            {
+                ConvertActiveEncoding(TextEncoding::UTF16_LE);
+            }
+            else if (id == "builtin.file.encoding.utf16be")
+            {
+                ConvertActiveEncoding(TextEncoding::UTF16_BE);
+            }
+            else if (id == "builtin.file.eol.lf")
+            {
+                ConvertActiveEol(EolStyle::LF);
+            }
+            else if (id == "builtin.file.eol.crlf")
+            {
+                ConvertActiveEol(EolStyle::CRLF);
+            }
+            else if (id == "builtin.edit.find")
+            {
+                ShowFind();
+            }
+            else if (id == "builtin.edit.replace")
+            {
+                ShowReplace();
+            }
+            else if (id == "builtin.edit.duplicateLine")
+            {
+                if (editor_)
+                {
+                    editor_->DuplicateLine();
+                }
+            }
+            else if (id == "builtin.edit.deleteLine")
+            {
+                if (editor_)
+                {
+                    editor_->DeleteLine();
+                }
+            }
+            else if (id == "builtin.edit.moveLineUp")
+            {
+                if (editor_)
+                {
+                    editor_->MoveLine(true);
+                }
+            }
+            else if (id == "builtin.edit.moveLineDown")
+            {
+                if (editor_)
+                {
+                    editor_->MoveLine(false);
+                }
+            }
+            else if (id == "builtin.edit.toggleComment")
+            {
+                if (editor_)
+                {
+                    editor_->ToggleLineComment();
+                }
+            }
+            else if (id == "builtin.format.json")
+            {
+                FormatActiveDocument();
+            }
+            else if (id == "builtin.validate.data")
+            {
+                ValidateData(true, true, true);
+            }
+            else if (id == "builtin.table.pasteCsv")
+            {
+                PasteClipboardAsMarkdownTable();
+            }
+            else if (id == "builtin.table.copyCsv")
+            {
+                CopyCurrentTableAsCsv();
+            }
+            else if (id == "builtin.export.bundle")
+            {
+                ExportDocumentBundle();
+            }
+            else if (id == "builtin.export.html")
+            {
+                ExportActiveDocumentAsHtml();
+            }
+            else if (id == "builtin.view.preview")
+            {
+                CycleViewMode();
+            }
+            else if (id == "builtin.view.commandPalette")
+            {
+                ShowCommandPalette();
+            }
+        });
+        PostMessageW(window_.GetHwnd(), kFocusEditorMessage, 0, 0);
     }
 
     void App::ShowDiffWindow()
@@ -15296,13 +16137,15 @@ namespace easypad
                     else
                     {
                         const int matches = static_cast<int>(text::findAllMatches(
-                            document.text, needle, options.matchCase, options.wholeWord).size());
+                            document.text, needle, options.matchCase, options.wholeWord,
+                            options.useRegex).size());
                         if (matches == 0)
                         {
                             continue;
                         }
                         document.text = text::replaceAllMatches(document.text, needle,
-                            replacementText, options.matchCase, options.wholeWord);
+                            replacementText, options.matchCase, options.wholeWord,
+                            options.useRegex);
                         total += matches;
                         document.dirty = true;
                         document.editedInSession = true;
@@ -15368,7 +16211,7 @@ namespace easypad
                 text = &activeText;
             }
             total += static_cast<int>(text::findAllMatches(
-                *text, needle, options.matchCase, options.wholeWord).size());
+                *text, needle, options.matchCase, options.wholeWord, options.useRegex).size());
         }
         if (editor_)
         {
@@ -15418,7 +16261,7 @@ namespace easypad
         {
             const int index = (startIndex + offset + count) % count;
             if (text::findAllMatches(documents_[index].text, needle,
-                options.matchCase, options.wholeWord).empty())
+                options.matchCase, options.wholeWord, options.useRegex).empty())
             {
                 continue;
             }

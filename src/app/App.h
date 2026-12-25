@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -79,9 +80,16 @@ namespace easypad
             /** @brief 最近一次打开/保存时的内容基线：用于按真实内容判断是否存在未保存修改。 */
             std::string savedText;
             bool hasSavedText = false;
+            /** @brief 最近一次打开/保存/重载时磁盘上的编码与换行基线：用于判断格式切换是否尚未保存。 */
+            TextEncoding savedEncoding = TextEncoding::UTF8;
+            EolStyle savedEol = EolStyle::CRLF;
             int viewMode = 0;   // 0 = 编辑，1 = 分屏，2 = 预览
             std::size_t caret = 0;
             uint32_t tabColor = 0;  // 0xRRGGBB 标签颜色，0 = 跟随主题默认
+            /** @brief 打开/保存/重载时记录的磁盘状态，用于检测外部程序对文件的修改。 */
+            std::filesystem::file_time_type diskWriteTime{};
+            std::uintmax_t diskSize = 0;
+            bool diskStateKnown = false;
             std::vector<TextIssue> issues;
         };
 
@@ -104,6 +112,18 @@ namespace easypad
         bool SaveDocument(int index, bool saveAs);
         /** @brief 导出文档包：复制当前文档与引用的图片（本地复制、远程下载）到目标目录，引用改写为相对路径。 */
         void ExportDocumentBundle();
+        /** @brief 将当前文档导出为独立单文件 HTML（复用预览解析模型，全部文本转义）。 */
+        void ExportActiveDocumentAsHtml();
+        /** @brief 记录文档对应的磁盘修改时间与大小（打开/保存/重载后调用）。 */
+        void RefreshDocumentDiskState(TextDocument& document);
+        /** @brief 主窗口重新获得焦点时检查当前文档是否被外部修改并提示重新加载。 */
+        void CheckActiveDocumentExternalChange();
+        /** @brief 从磁盘重新读取指定文档；confirm=true 时若存在未保存修改先确认。 */
+        void ReloadDocumentFromDisk(int index, bool confirm);
+        /** @brief 切换当前文档保存编码（下次保存生效并标记未保存）。 */
+        void ConvertActiveEncoding(TextEncoding encoding);
+        /** @brief 切换当前文档保存换行风格（下次保存生效并标记未保存）。 */
+        void ConvertActiveEol(EolStyle eol);
         /** @brief 用当前内容与保存基线比对，刷新真实脏状态并返回是否确有未保存修改。 */
         bool RefreshDocumentDirty(int index);
         bool RequestCloseDocument(int index);
@@ -372,6 +392,10 @@ namespace easypad
         void TableMergeCells();
         void TableSplitCell();
         void TableSetAllAlignment(TableAlignment alignment);
+        /** @brief 将剪贴板中的 CSV / TSV 文本转换并插入为 Markdown 表格。 */
+        void PasteClipboardAsMarkdownTable();
+        /** @brief 将光标所在 Markdown 表格复制为 CSV 文本到剪贴板。 */
+        void CopyCurrentTableAsCsv();
         std::string CurrentEol() const;
 
         void ApplyThemeById(const std::string& id, bool save);
@@ -399,6 +423,8 @@ namespace easypad
 
         void ShowAbout();
         void ShowShortcuts();
+        /** @brief 打开命令面板：列出 ExtensionRegistry 中已注册命令并支持模糊过滤执行。 */
+        void ShowCommandPalette();
         /** @brief 打开文档对比窗口：左右分屏、同步滚动并高亮行级/字符级差异。 */
         void ShowDiffWindow();
         /** @brief 打开选项卡式查找/替换对话框（Ctrl+F，默认「查找」页）。 */
@@ -683,6 +709,10 @@ namespace easypad
         std::wstring lastFindQuery_;
         std::wstring lastReplaceText_;
         SearchOptions lastSearchOptions_;
+        /** @brief 内容变动后尚有未写入会话快照的修改：用于在 2 秒节流窗口结束时延迟补写。 */
+        bool pendingSessionFlush_ = false;
+        /** @brief 外部修改提示框是否正在显示：防止模态框内的窗口激活消息再次触发检查。 */
+        bool externalChangePromptActive_ = false;
         ThemeSystem themeSystem_;
         /** @brief 上次确认的打印设置（初始为推荐默认：A4、常规边距、页眉文档名、页码开启）。 */
         PrintPageSettings printSettings_;

@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <regex>
 #include <utility>
 #include <vector>
 
@@ -1831,6 +1832,206 @@ namespace easypad
         }
     }
 
+    void EditorHost::DuplicateLine()
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+        SendMessageW(sciWindow_, SCI_LINEDUPLICATE, 0, 0);
+        FocusEditor();
+    }
+
+    void EditorHost::DeleteLine()
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+        SendMessageW(sciWindow_, SCI_LINEDELETE, 0, 0);
+        FocusEditor();
+    }
+
+    void EditorHost::MoveLine(bool up)
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+        SendMessageW(sciWindow_, up ? SCI_MOVESELECTEDLINESUP : SCI_MOVESELECTEDLINESDOWN, 0, 0);
+        FocusEditor();
+    }
+
+    void EditorHost::ToggleLineComment()
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return;
+        }
+        std::string prefix;
+        switch (language_)
+        {
+        case TextLanguage::CPP:
+        case TextLanguage::C:
+        case TextLanguage::JAVA:
+        case TextLanguage::JAVASCRIPT:
+        case TextLanguage::TYPESCRIPT:
+        case TextLanguage::CSHARP:
+        case TextLanguage::GO:
+        case TextLanguage::RUST:
+        case TextLanguage::SWIFT:
+        case TextLanguage::KOTLIN:
+        case TextLanguage::OBJECTIVE_C:
+        case TextLanguage::PHP:
+        case TextLanguage::D:
+        case TextLanguage::JSON5:
+        case TextLanguage::CSS:
+        case TextLanguage::SCSS:
+            prefix = "//";
+            break;
+        case TextLanguage::PYTHON:
+        case TextLanguage::RUBY:
+        case TextLanguage::PERL:
+        case TextLanguage::SHELL:
+        case TextLanguage::POWERSHELL:
+        case TextLanguage::YAML:
+        case TextLanguage::INI:
+        case TextLanguage::PROPERTIES:
+        case TextLanguage::MAKEFILE:
+        case TextLanguage::CMAKE:
+        case TextLanguage::AUTOIT:
+        case TextLanguage::NSIS:
+            prefix = "#";
+            break;
+        case TextLanguage::SQL:
+        case TextLanguage::MSSQL:
+            prefix = "--";
+            break;
+        case TextLanguage::PASCAL_LANG:
+        case TextLanguage::VB:
+        case TextLanguage::VBSCRIPT:
+        case TextLanguage::ASP:
+            prefix = "'";
+            break;
+        default:
+            prefix.clear();
+            break;
+        }
+        if (prefix.empty())
+        {
+            return;
+        }
+
+        const std::size_t selectionStart = GetSelectionStart();
+        const std::size_t selectionEnd = GetSelectionEnd();
+        const int firstLine = static_cast<int>(SendMessageW(sciWindow_, SCI_LINEFROMPOSITION,
+            selectionStart, 0));
+        int lastLine = static_cast<int>(SendMessageW(sciWindow_, SCI_LINEFROMPOSITION,
+            selectionEnd, 0));
+        const std::size_t lastLineStart = static_cast<std::size_t>(SendMessageW(sciWindow_,
+            SCI_POSITIONFROMLINE, lastLine, 0));
+        if (selectionEnd > selectionStart && lastLine > firstLine && selectionEnd == lastLineStart)
+        {
+            --lastLine;
+        }
+
+        struct LineEdit
+        {
+            std::size_t position = 0;
+            std::size_t length = 0;
+            std::string replacement;
+            std::size_t firstNonWhitespace = 0;
+        };
+        std::vector<LineEdit> edits;
+        bool allCommented = true;
+        for (int line = firstLine; line <= lastLine; ++line)
+        {
+            const std::size_t lineStart = static_cast<std::size_t>(SendMessageW(sciWindow_,
+                SCI_POSITIONFROMLINE, line, 0));
+            const std::size_t lineEnd = static_cast<std::size_t>(SendMessageW(sciWindow_,
+                SCI_GETLINEENDPOSITION, line, 0));
+            if (lineEnd <= lineStart)
+            {
+                continue;
+            }
+            const std::string text = GetRange(lineStart, lineEnd);
+            std::size_t indent = 0;
+            while (indent < text.size() && (text[indent] == ' ' || text[indent] == '\t'))
+            {
+                ++indent;
+            }
+            if (indent >= text.size())
+            {
+                continue;   // 空行不加注释，也不影响 allCommented 判定
+            }
+            LineEdit edit;
+            edit.position = lineStart + indent;
+            edit.firstNonWhitespace = indent;
+            if (text.compare(indent, prefix.size(), prefix) == 0)
+            {
+                edit.length = prefix.size();
+                if (indent + prefix.size() < text.size() && text[indent + prefix.size()] == ' ')
+                {
+                    ++edit.length;
+                }
+            }
+            else
+            {
+                allCommented = false;
+            }
+            edits.push_back(edit);
+        }
+        if (edits.empty())
+        {
+            return;
+        }
+        for (LineEdit& edit : edits)
+        {
+            if (allCommented)
+            {
+                edit.replacement.clear();
+            }
+            else
+            {
+                edit.length = 0;
+                edit.replacement = prefix + " ";
+            }
+        }
+
+        const auto shifted = [&edits](std::size_t position)
+        {
+            std::ptrdiff_t delta = 0;
+            for (const LineEdit& edit : edits)
+            {
+                if (edit.position >= position)
+                {
+                    break;
+                }
+                if (edit.replacement.empty())
+                {
+                    delta -= static_cast<std::ptrdiff_t>(edit.length);
+                }
+                else
+                {
+                    delta += static_cast<std::ptrdiff_t>(edit.replacement.size());
+                }
+            }
+            return static_cast<std::size_t>(std::max<std::ptrdiff_t>(
+                0, static_cast<std::ptrdiff_t>(position) + delta));
+        };
+        const std::size_t newStart = shifted(selectionStart);
+        const std::size_t newEnd = shifted(selectionEnd);
+
+        SendMessageW(sciWindow_, SCI_BEGINUNDOACTION, 0, 0);
+        for (auto it = edits.rbegin(); it != edits.rend(); ++it)
+        {
+            ReplaceRange(it->position, it->position + it->length, it->replacement);
+        }
+        SendMessageW(sciWindow_, SCI_ENDUNDOACTION, 0, 0);
+        SelectRange(newStart, newEnd);
+        FocusEditor();
+    }
+
     void EditorHost::ApplyListCommand(MarkdownListKind kind)
     {
         if (sciWindow_ == nullptr)
@@ -2285,6 +2486,24 @@ namespace easypad
         {
             return 0;
         }
+        if (options.useRegex)
+        {
+            const std::string text = GetText();
+            const auto matches = text::findAllMatches(text, needle, options.matchCase,
+                options.wholeWord, true);
+            if (matches.empty())
+            {
+                return 0;
+            }
+            SendMessageW(sciWindow_, SCI_SETINDICATORCURRENT, 2, 0);
+            for (const auto& match : matches)
+            {
+                SendMessageW(sciWindow_, SCI_INDICATORFILLRANGE,
+                    static_cast<WPARAM>(match.first),
+                    static_cast<sptr_t>(match.second - match.first));
+            }
+            return static_cast<int>(matches.size());
+        }
 
         const std::size_t length = static_cast<std::size_t>(
             SendMessageW(sciWindow_, SCI_GETLENGTH, 0, 0));
@@ -2332,6 +2551,28 @@ namespace easypad
         if (needle.empty())
         {
             return false;
+        }
+        if (options.useRegex)
+        {
+            const std::string text = GetText();
+            const auto matches = text::findAllMatches(text, needle, options.matchCase,
+                options.wholeWord, true);
+            if (matches.empty())
+            {
+                return false;
+            }
+            const std::size_t caret = static_cast<std::size_t>(
+                SendMessageW(sciWindow_, SCI_GETSELECTIONEND, 0, 0));
+            const auto chosen = std::find_if(matches.begin(), matches.end(),
+                [caret](const std::pair<std::size_t, std::size_t>& match)
+                {
+                    return match.first >= caret;
+                });
+            const auto& target = chosen != matches.end() ? *chosen : matches.front();
+            SendMessageW(sciWindow_, SCI_SETSEL, static_cast<WPARAM>(target.first),
+                static_cast<sptr_t>(target.second));
+            SendMessageW(sciWindow_, SCI_SCROLLCARET, 0, 0);
+            return true;
         }
 
         const std::size_t length = static_cast<std::size_t>(
@@ -2389,6 +2630,51 @@ namespace easypad
         {
             return 0;
         }
+        if (options.useRegex)
+        {
+            try
+            {
+                const auto flags = std::regex::ECMAScript
+                    | (options.matchCase ? std::regex::flag_type{} : std::regex::icase);
+                const std::regex compiled(needle, flags);
+                std::size_t start = static_cast<std::size_t>(
+                    SendMessageW(sciWindow_, SCI_GETSELECTIONSTART, 0, 0));
+                std::size_t end = static_cast<std::size_t>(
+                    SendMessageW(sciWindow_, SCI_GETSELECTIONEND, 0, 0));
+                std::string selected = GetRange(start, end);
+                bool selectionMatches = std::regex_match(selected, compiled)
+                    && (!options.wholeWord || IsWholeWordMatchAt(start, end));
+                if (!selectionMatches)
+                {
+                    if (!FindNext(query, options))
+                    {
+                        return 0;
+                    }
+                    start = static_cast<std::size_t>(
+                        SendMessageW(sciWindow_, SCI_GETSELECTIONSTART, 0, 0));
+                    end = static_cast<std::size_t>(
+                        SendMessageW(sciWindow_, SCI_GETSELECTIONEND, 0, 0));
+                    selected = GetRange(start, end);
+                    if (!std::regex_match(selected, compiled))
+                    {
+                        return 0;
+                    }
+                }
+                const std::string replaced = std::regex_replace(selected, compiled, replacement);
+                SendMessageW(sciWindow_, SCI_BEGINUNDOACTION, 0, 0);
+                ReplaceRange(start, end, replaced);
+                SendMessageW(sciWindow_, SCI_SETSEL, static_cast<WPARAM>(start),
+                    static_cast<sptr_t>(start + replaced.size()));
+                SendMessageW(sciWindow_, SCI_ENDUNDOACTION, 0, 0);
+                HighlightMatches(query, options);
+                FocusEditor();
+                return 1;
+            }
+            catch (const std::regex_error&)
+            {
+                return 0;
+            }
+        }
 
         std::size_t start = static_cast<std::size_t>(
             SendMessageW(sciWindow_, SCI_GETSELECTIONSTART, 0, 0));
@@ -2432,6 +2718,24 @@ namespace easypad
         if (needle.empty())
         {
             return 0;
+        }
+        if (options.useRegex)
+        {
+            const std::string text = GetText();
+            const auto matches = text::findAllMatches(text, needle, options.matchCase,
+                options.wholeWord, true);
+            if (matches.empty())
+            {
+                return 0;
+            }
+            const std::string replaced = text::replaceAllMatches(text, needle, replacement,
+                options.matchCase, options.wholeWord, true);
+            SendMessageW(sciWindow_, SCI_BEGINUNDOACTION, 0, 0);
+            ReplaceRange(0, text.size(), replaced);
+            SendMessageW(sciWindow_, SCI_ENDUNDOACTION, 0, 0);
+            HighlightMatches(query, options);
+            FocusEditor();
+            return static_cast<int>(matches.size());
         }
 
         const std::size_t length = static_cast<std::size_t>(

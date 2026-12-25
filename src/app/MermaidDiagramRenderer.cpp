@@ -165,6 +165,37 @@ namespace easypad
         rt->GetFactory(factory.GetAddressOf());
         dashStyle = CreateDashStyle(factory.Get());
 
+        // 子图分组框绘制在最底层：淡色圆角底 + 细边框 + 顶部居中标题。
+        if (!layout.subgraphs.empty())
+        {
+            ID2D1SolidColorBrush* subFill = EnsureBrush(rt, fillBrush,
+                ZufyUI::Color::Lerp(surface, accent, 0.045f));
+            ID2D1SolidColorBrush* subBorder = EnsureBrush(rt, lineBrush,
+                ZufyUI::Color::Lerp(border, accent, 0.32f));
+            const ZufyUI::FontSpec titleFont = MakeDiagramFont(13.0f);
+            for (const MermaidLayoutSubgraph& sub : layout.subgraphs)
+            {
+                const D2D1_ROUNDED_RECT box = D2D1::RoundedRect(
+                    D2D1::RectF(originX + sub.x, originY + sub.y,
+                        originX + sub.x + sub.width, originY + sub.y + sub.height),
+                    10.0f, 10.0f);
+                if (subFill)
+                {
+                    rt->FillRoundedRectangle(box, subFill);
+                }
+                if (subBorder)
+                {
+                    rt->DrawRoundedRectangle(box, subBorder, 1.4f);
+                }
+                if (!sub.title.empty())
+                {
+                    DrawTextInRect(rt, sub.title, titleFont, textColor,
+                        ZufyUI::Rect(originX + sub.x + 8.0f, originY + sub.y + 4.0f,
+                            std::max(1.0f, sub.width - 16.0f), 22.0f));
+                }
+            }
+        }
+
         ID2D1SolidColorBrush* edgeBrush = EnsureBrush(rt, lineBrush, edgeColor);
         if (edgeBrush)
         {

@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cwchar>
+#include <cwctype>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -528,14 +529,16 @@ namespace easypad
         std::shared_ptr<ZufyUI::RowBox> MakeSearchOptionsRow(
             const SearchCheck& matchCase,
             const SearchCheck& wholeWord,
+            const SearchCheck& regexMode,
             const SearchCheck& newlineMode)
         {
             auto row = std::make_shared<ZufyUI::RowBox>();
             row->SetHeight(20.0f);
-            row->SetSpacing(20.0f);
+            row->SetSpacing(16.0f);
             row->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
             row->AddChild(matchCase.row);
             row->AddChild(wholeWord.row);
+            row->AddChild(regexMode.row);
             row->AddChild(newlineMode.row);
             return row;
         }
@@ -1015,6 +1018,7 @@ namespace easypad
             { L"格式化数据", { L"Ctrl", L"Shift", L"F" } },
             { L"校验数据", { L"Ctrl", L"Shift", L"K" } },
             { L"显示快捷键", { L"Ctrl", L"/" } },
+            { L"从磁盘重新加载", { L"F5" } },
             { L"退出程序", { L"Alt", L"F4" } }
         };
 
@@ -1189,9 +1193,10 @@ namespace easypad
 
             auto matchCase = MakeSearchCheckBox(L"区分大小写", host.initialOptions.matchCase);
             auto wholeWord = MakeSearchCheckBox(L"全字匹配", host.initialOptions.wholeWord);
+            auto regexMode = MakeSearchCheckBox(L"正则表达式", host.initialOptions.useRegex);
             auto newlineMode = MakeSearchCheckBox(L"换行匹配（\\n）",
                 host.initialOptions.newlineMode);
-            pane.root->AddChild(MakeSearchOptionsRow(matchCase, wholeWord, newlineMode));
+            pane.root->AddChild(MakeSearchOptionsRow(matchCase, wholeWord, regexMode, newlineMode));
 
             auto advancedPanel = MakeAdvancedPanel();
             auto advancedButton = MakeAdvancedToggle(advancedPanel);
@@ -1225,11 +1230,12 @@ namespace easypad
             footer->AddChild(nextButton);
             pane.root->AddChild(footer);
 
-            auto readOptions = [matchCase, wholeWord, newlineMode, scopeCombo]()
+            auto readOptions = [matchCase, wholeWord, regexMode, newlineMode, scopeCombo]()
             {
                 SearchOptions options;
                 options.matchCase = matchCase.check->IsChecked();
                 options.wholeWord = wholeWord.check->IsChecked();
+                options.useRegex = regexMode.check->IsChecked();
                 options.newlineMode = newlineMode.check->IsChecked();
                 options.global = scopeCombo->GetSelectedIndex() == 1;
                 return options;
@@ -1245,6 +1251,15 @@ namespace easypad
                     return;
                 }
                 const SearchOptions options = readOptions();
+                if (options.useRegex)
+                {
+                    std::string regexError;
+                    if (!text::isValidRegex(text::wideToUtf8(query), &regexError))
+                    {
+                        status->SetText(L"正则表达式无效：" + text::utf8ToWide(regexError));
+                        return;
+                    }
+                }
                 const int count = host.countAll ? host.countAll(query, options) : 0;
                 status->SetText((options.global
                     ? std::wstring(L"全部已打开文件 · ")
@@ -1316,6 +1331,7 @@ namespace easypad
                 [nextButton]() { nextButton->Clicked.Fire(); });
             matchCase.check->Connect(matchCase.check->Toggled, [refresh](bool) { refresh(); });
             wholeWord.check->Connect(wholeWord.check->Toggled, [refresh](bool) { refresh(); });
+            regexMode.check->Connect(regexMode.check->Toggled, [refresh](bool) { refresh(); });
             newlineMode.check->Connect(newlineMode.check->Toggled, [refresh](bool) { refresh(); });
             scopeCombo->Connect(scopeCombo->SelectionChanged, [refresh](int) { refresh(); });
             return pane;
@@ -1340,9 +1356,10 @@ namespace easypad
 
             auto matchCase = MakeSearchCheckBox(L"区分大小写", host.initialOptions.matchCase);
             auto wholeWord = MakeSearchCheckBox(L"全字匹配", host.initialOptions.wholeWord);
+            auto regexMode = MakeSearchCheckBox(L"正则表达式", host.initialOptions.useRegex);
             auto newlineMode = MakeSearchCheckBox(L"换行匹配（\\n）",
                 host.initialOptions.newlineMode);
-            pane.root->AddChild(MakeSearchOptionsRow(matchCase, wholeWord, newlineMode));
+            pane.root->AddChild(MakeSearchOptionsRow(matchCase, wholeWord, regexMode, newlineMode));
 
             auto advancedPanel = MakeAdvancedPanel();
             auto advancedButton = MakeAdvancedToggle(advancedPanel);
@@ -1376,11 +1393,12 @@ namespace easypad
             footer->AddChild(nextButton);
             pane.root->AddChild(footer);
 
-            auto readOptions = [matchCase, wholeWord, newlineMode, scopeCombo]()
+            auto readOptions = [matchCase, wholeWord, regexMode, newlineMode, scopeCombo]()
             {
                 SearchOptions options;
                 options.matchCase = matchCase.check->IsChecked();
                 options.wholeWord = wholeWord.check->IsChecked();
+                options.useRegex = regexMode.check->IsChecked();
                 options.newlineMode = newlineMode.check->IsChecked();
                 options.global = scopeCombo->GetSelectedIndex() == 1;
                 return options;
@@ -1397,6 +1415,15 @@ namespace easypad
                     return;
                 }
                 const SearchOptions options = readOptions();
+                if (options.useRegex)
+                {
+                    std::string regexError;
+                    if (!text::isValidRegex(text::wideToUtf8(query), &regexError))
+                    {
+                        status->SetText(L"正则表达式无效：" + text::utf8ToWide(regexError));
+                        return;
+                    }
+                }
                 const int count = host.countAll ? host.countAll(query, options) : 0;
                 status->SetText((options.global
                     ? std::wstring(L"全部已打开文件 · ")
@@ -1460,6 +1487,7 @@ namespace easypad
                 [nextButton]() { nextButton->Clicked.Fire(); });
             matchCase.check->Connect(matchCase.check->Toggled, [refresh](bool) { refresh(); });
             wholeWord.check->Connect(wholeWord.check->Toggled, [refresh](bool) { refresh(); });
+            regexMode.check->Connect(regexMode.check->Toggled, [refresh](bool) { refresh(); });
             newlineMode.check->Connect(newlineMode.check->Toggled, [refresh](bool) { refresh(); });
             scopeCombo->Connect(scopeCombo->SelectionChanged, [refresh](int) { refresh(); });
             return pane;
@@ -3555,5 +3583,118 @@ namespace easypad
         root->AddChild(footer);
 
         RunDialog(dialog, owner);
+    }
+
+    void ShowCommandPaletteDialog(ZufyUI::Window& owner,
+        const std::vector<CommandPaletteEntry>& entries,
+        const std::function<void(const std::string&)>& onExecute)
+    {
+        auto dialog = CreateModalWindow(owner, 580, 470, L"命令面板");
+        if (!dialog)
+        {
+            return;
+        }
+        auto root = dialog->GetRootColumnBox();
+        root->SetSpacing(10.0f);
+
+        auto field = MakeSearchField(L"输入命令名称、分类或 id 进行过滤…", L"");
+        root->AddChild(field.card);
+
+        auto scroll = std::make_shared<ZufyUI::ScrollViewer>();
+        scroll->SetVerticalStretchWeight(1.0f);
+        scroll->SetVerticalScrollEnabled(true);
+        scroll->SetHorizontalScrollEnabled(false);
+        auto list = std::make_shared<ZufyUI::ColumnBox>();
+        list->SetSpacing(6.0f);
+        scroll->SetContent(list);
+        root->AddChild(scroll);
+
+        auto hint = MakeLabel(L"↑↓ 浏览列表 · 点击或回车执行首个匹配 · Esc 取消",
+            10.5f, GetUiPalette().textSecondary);
+        root->AddChild(hint);
+
+        std::string chosen;
+        auto firstId = std::make_shared<std::string>();
+        auto refresh = [&]()
+        {
+            list->ClearChildren();
+            firstId->clear();
+            std::wstring query = field.box->GetText();
+            std::transform(query.begin(), query.end(), query.begin(),
+                [](wchar_t ch) { return static_cast<wchar_t>(std::towlower(ch)); });
+            int shown = 0;
+            for (const CommandPaletteEntry& entry : entries)
+            {
+                const std::wstring titleLower = [&entry]()
+                {
+                    std::wstring value = entry.title;
+                    std::transform(value.begin(), value.end(), value.begin(),
+                        [](wchar_t ch) { return static_cast<wchar_t>(std::towlower(ch)); });
+                    return value;
+                }();
+                const std::wstring categoryLower = [&entry]()
+                {
+                    std::wstring value = entry.category;
+                    std::transform(value.begin(), value.end(), value.begin(),
+                        [](wchar_t ch) { return static_cast<wchar_t>(std::towlower(ch)); });
+                    return value;
+                }();
+                std::wstring idWide = text::utf8ToWide(entry.id);
+                std::transform(idWide.begin(), idWide.end(), idWide.begin(),
+                    [](wchar_t ch) { return static_cast<wchar_t>(std::towlower(ch)); });
+                if (!query.empty() && titleLower.find(query) == std::wstring::npos
+                    && categoryLower.find(query) == std::wstring::npos
+                    && idWide.find(query) == std::wstring::npos)
+                {
+                    continue;
+                }
+                if (++shown > 60)
+                {
+                    break;
+                }
+                if (firstId->empty())
+                {
+                    *firstId = entry.id;
+                }
+                std::wstring label = entry.title;
+                if (!entry.category.empty())
+                {
+                    label += L"    · " + entry.category;
+                }
+                if (!entry.shortcut.empty())
+                {
+                    label += L"    " + entry.shortcut;
+                }
+                auto button = MakeGhostButton(label, 512.0f);
+                button->SetHeight(34.0f);
+                button->Connect(button->Clicked, [&chosen, dialog, entry]()
+                {
+                    chosen = entry.id;
+                    dialog->Close();
+                });
+                list->AddChild(button);
+            }
+            if (shown == 0)
+            {
+                list->AddChild(MakeLabel(L"没有匹配的命令", 12.0f, GetUiPalette().textSecondary));
+            }
+        };
+        field.box->Connect(field.box->TextChanged, [refresh](const std::wstring&) { refresh(); });
+        field.box->Connect(field.box->ReturnPressed, [&firstId, &chosen, dialog]()
+        {
+            if (!firstId->empty())
+            {
+                chosen = *firstId;
+                dialog->Close();
+            }
+        });
+        field.clear->Connect(field.clear->Clicked, [field]() { field.box->SetText(L""); });
+        refresh();
+
+        RunDialog(dialog, owner, field.box);
+        if (!chosen.empty() && onExecute)
+        {
+            onExecute(chosen);
+        }
     }
 }

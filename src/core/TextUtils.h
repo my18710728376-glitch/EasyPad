@@ -64,12 +64,15 @@ namespace easypad::text
     /** @brief [start, end) 处的匹配前后均不连接单词字符时返回 true（全字匹配）。 */
     bool isWholeWordMatch(const std::string& utf8Text, std::size_t start, std::size_t end);
 
-    /** @brief 收集全部匹配区间；支持区分大小写与全字匹配。 */
+    /** @brief 校验 ECMAScript 正则表达式是否合法；失败时可选返回错误描述。 */
+    bool isValidRegex(const std::string& pattern, std::string* error = nullptr);
+
+    /** @brief 收集全部匹配区间；支持区分大小写、全字匹配与正则模式（useRegex=true）。 */
     std::vector<std::pair<std::size_t, std::size_t>> findAllMatches(
         const std::string& utf8Text, const std::string& query,
-        bool matchCase, bool wholeWord);
+        bool matchCase, bool wholeWord, bool useRegex = false);
 
-    /** @brief 替换全部匹配并返回新文本；匹配规则与 findAllMatches 一致。 */
+    /** @brief 替换全部匹配并返回新文本；正则模式替换串支持 $1..$9 / $& / $$。 */
     std::string replaceAllMatches(const std::string& utf8Text, const std::string& query,
-        const std::string& replacement, bool matchCase, bool wholeWord);
+        const std::string& replacement, bool matchCase, bool wholeWord, bool useRegex = false);
 }

@@ -654,7 +654,16 @@ namespace easypad
                 {
                     return MakeSpace(fontSize * 1.6f);
                 }
-                if (name == L"begin" || name == L"end")
+                if (name == L"begin")
+                {
+                    const std::wstring env = parseRawGroup();
+                    if (env.empty())
+                    {
+                        return {};
+                    }
+                    return parseEnvironment(env, fontSize, displayStyle);
+                }
+                if (name == L"end")
                 {
                     parseRawGroup();
                     return {};
@@ -682,6 +691,405 @@ namespace easypad
                     return box;
                 }
                 return MakeText(name, fontSize, false);
+            }
+
+            static bool TryParseEnvCommandAt(const std::wstring& text, std::size_t at,
+                bool& isBegin, std::wstring& envName, std::size_t& after)
+            {
+                if (at >= text.size() || text[at] != L'\\')
+                {
+                    return false;
+                }
+                std::size_t p = at + 1;
+                if (p + 5 <= text.size() && text.compare(p, 5, L"begin") == 0)
+                {
+                    isBegin = true;
+                    p += 5;
+                }
+                else if (p + 3 <= text.size() && text.compare(p, 3, L"end") == 0)
+                {
+                    isBegin = false;
+                    p += 3;
+                }
+                else
+                {
+                    return false;
+                }
+                if (p >= text.size() || text[p] != L'{')
+                {
+                    return false;
+                }
+                ++p;
+                std::wstring name;
+                while (p < text.size() && text[p] != L'}')
+                {
+                    name.push_back(text[p++]);
+                }
+                if (p >= text.size() || text[p] != L'}')
+                {
+                    return false;
+                }
+                ++p;
+                envName = std::move(name);
+                after = p;
+                return true;
+            }
+
+            std::wstring extractEnvironmentContent(const std::wstring& env)
+            {
+                std::wstring content;
+                int depth = 1;
+                while (pos_ < source_.size())
+                {
+                    if (source_[pos_] == L'\\')
+                    {
+                        bool isBegin = false;
+                        std::wstring name;
+                        std::size_t after = 0;
+                        if (TryParseEnvCommandAt(source_, pos_, isBegin, name, after))
+                        {
+                            if (!isBegin && depth == 1 && name == env)
+                            {
+                                pos_ = after;
+                                return content;
+                            }
+                            if (isBegin)
+                            {
+                                ++depth;
+                            }
+                            else if (depth > 1)
+                            {
+                                --depth;
+                            }
+                            if (depth > 0)
+                            {
+                                content.append(source_, pos_, after - pos_);
+                            }
+                            pos_ = after;
+                            continue;
+                        }
+                    }
+                    content.push_back(source_[pos_++]);
+                }
+                return content;
+            }
+
+            static std::vector<std::wstring> SplitEnvTopLevel(const std::wstring& text, bool splitRows)
+            {
+                std::vector<std::wstring> parts(1);
+                int braceDepth = 0;
+                int nestedEnv = 0;
+                for (std::size_t i = 0; i < text.size();)
+                {
+                    const wchar_t ch = text[i];
+                    if (ch == L'\\')
+                    {
+                        if (splitRows && i + 1 < text.size() && text[i + 1] == L'\\'
+                            && braceDepth == 0 && nestedEnv == 0)
+                        {
+                            parts.emplace_back();
+                            i += 2;
+                            continue;
+                        }
+                        bool isBegin = false;
+                        std::wstring name;
+                        std::size_t after = 0;
+                        if (TryParseEnvCommandAt(text, i, isBegin, name, after))
+                        {
+                            if (isBegin)
+                            {
+                                ++nestedEnv;
+                            }
+                            else if (nestedEnv > 0)
+                            {
+                                --nestedEnv;
+                            }
+                            parts.back().append(text, i, after - i);
+                            i = after;
+                            continue;
+                        }
+                        parts.back().push_back(ch);
+                        if (i + 1 < text.size())
+                        {
+                            parts.back().push_back(text[i + 1]);
+                            i += 2;
+                        }
+                        else
+                        {
+                            ++i;
+                        }
+                        continue;
+                    }
+                    if (!splitRows && ch == L'&' && braceDepth == 0 && nestedEnv == 0)
+                    {
+                        parts.emplace_back();
+                        ++i;
+                        continue;
+                    }
+                    if (ch == L'{')
+                    {
+                        ++braceDepth;
+                    }
+                    else if (ch == L'}' && braceDepth > 0)
+                    {
+                        --braceDepth;
+                    }
+                    parts.back().push_back(ch);
+                    ++i;
+                }
+                return parts;
+            }
+
+            static bool IsEnvironmentWhitespace(wchar_t ch)
+            {
+                return ch == L' ' || ch == L'\t' || ch == L'\r' || ch == L'\n';
+            }
+
+            static std::wstring TrimEnvText(const std::wstring& text)
+            {
+                std::size_t b = 0;
+                std::size_t e = text.size();
+                while (b < e && IsEnvironmentWhitespace(text[b]))
+                {
+                    ++b;
+                }
+                while (e > b && IsEnvironmentWhitespace(text[e - 1]))
+                {
+                    --e;
+                }
+                return text.substr(b, e - b);
+            }
+
+            static std::wstring StripRowSpacing(std::wstring text)
+            {
+                text = TrimEnvText(text);
+                if (text.empty() || text[0] != L'[')
+                {
+                    return text;
+                }
+                const std::size_t close = text.find(L']');
+                if (close == std::wstring::npos || close <= 1 || close > 12)
+                {
+                    return text;
+                }
+                for (std::size_t i = 1; i < close; ++i)
+                {
+                    const wchar_t c = text[i];
+                    const bool allowed = (c >= L'0' && c <= L'9') || c == L'.' || c == L'-'
+                        || c == L'+' || c == L'p' || c == L't' || c == L'e' || c == L'm'
+                        || c == L'x' || c == L' ';
+                    if (!allowed)
+                    {
+                        return text;
+                    }
+                }
+                return TrimEnvText(text.substr(close + 1));
+            }
+
+            Box parseEnvironment(const std::wstring& env, float fontSize, bool displayStyle)
+            {
+                const std::wstring content = extractEnvironmentContent(env);
+                if (TrimEnvText(content).empty())
+                {
+                    return {};
+                }
+
+                const bool alignedEnv = env == L"aligned" || env == L"align" || env == L"align*"
+                    || env == L"alignedat" || env == L"split";
+                const bool casesEnv = env == L"cases" || env == L"dcases";
+
+                std::vector<std::vector<Box>> rows;
+                std::size_t maxCols = 0;
+                for (const std::wstring& rawRow : SplitEnvTopLevel(content, true))
+                {
+                    const std::wstring rowText = StripRowSpacing(rawRow);
+                    if (rowText.empty())
+                    {
+                        continue;
+                    }
+                    std::vector<Box> cells;
+                    for (const std::wstring& rawCell : SplitEnvTopLevel(rowText, false))
+                    {
+                        std::wstring cellText = TrimEnvText(rawCell);
+                        // 允许在单元格中省略 \hline 之类的表格线命令，不影响排版。
+                        while (cellText.rfind(L"\\hline", 0) == 0)
+                        {
+                            cellText = TrimEnvText(cellText.substr(6));
+                        }
+                        if (cellText.empty())
+                        {
+                            cells.emplace_back();
+                            continue;
+                        }
+                        MathParser cellParser(cellText, fontSize);
+                        cells.push_back(cellParser.parseRow(false, fontSize, displayStyle));
+                    }
+                    maxCols = std::max(maxCols, cells.size());
+                    rows.push_back(std::move(cells));
+                }
+                if (rows.empty() || maxCols == 0)
+                {
+                    return {};
+                }
+
+                std::vector<float> colWidths(maxCols, 0.0f);
+                std::vector<float> rowAscents(rows.size(), 0.0f);
+                std::vector<float> rowDescents(rows.size(), 0.0f);
+                for (std::size_t r = 0; r < rows.size(); ++r)
+                {
+                    for (std::size_t c = 0; c < rows[r].size(); ++c)
+                    {
+                        colWidths[c] = std::max(colWidths[c], rows[r][c].width);
+                        rowAscents[r] = std::max(rowAscents[r], rows[r][c].ascent);
+                        rowDescents[r] = std::max(rowDescents[r], rows[r][c].descent);
+                    }
+                    if (rowAscents[r] <= 0.0f)
+                    {
+                        rowAscents[r] = fontSize * 0.78f;
+                    }
+                    if (rowDescents[r] <= 0.0f)
+                    {
+                        rowDescents[r] = fontSize * 0.24f;
+                    }
+                }
+
+                const float colGap = alignedEnv ? fontSize * 0.28f
+                    : (casesEnv ? fontSize * 0.7f : fontSize * 0.85f);
+                const float rowGap = fontSize * 0.30f;
+                const float contentWidth = std::max(0.0f, static_cast<float>(maxCols - 1)) * colGap
+                    + [&colWidths]()
+                    {
+                        float sum = 0.0f;
+                        for (float w : colWidths)
+                        {
+                            sum += w;
+                        }
+                        return sum;
+                    }();
+
+                std::vector<float> colOffsets(maxCols, 0.0f);
+                for (std::size_t c = 1; c < maxCols; ++c)
+                {
+                    colOffsets[c] = colOffsets[c - 1] + colWidths[c - 1] + colGap;
+                }
+
+                const bool squareLeft = env == L"bmatrix" || env == L"Bmatrix";
+                const bool barLeft = env == L"vmatrix" || env == L"Vmatrix";
+                const bool parenLeft = env == L"pmatrix";
+                const bool hasLeftDelimiter = squareLeft || barLeft || parenLeft;
+                const bool hasRightDelimiter = hasLeftDelimiter;
+                const float delimWidth = (squareLeft || barLeft || parenLeft) ? fontSize * 0.42f : 0.0f;
+                const float contentX = hasLeftDelimiter ? delimWidth : 0.0f;
+
+                Box box;
+                box.width = contentWidth + (hasLeftDelimiter ? delimWidth : 0.0f)
+                    + (hasRightDelimiter ? delimWidth : 0.0f);
+
+                float totalHeight = 0.0f;
+                for (std::size_t r = 0; r < rows.size(); ++r)
+                {
+                    totalHeight += rowAscents[r] + rowDescents[r];
+                    if (r + 1 < rows.size())
+                    {
+                        totalHeight += rowGap;
+                    }
+                }
+                const float axis = fontSize * 0.28f;
+                box.ascent = totalHeight * 0.5f + axis;
+                box.descent = totalHeight * 0.5f - axis;
+                if (box.descent < fontSize * 0.12f)
+                {
+                    box.ascent += fontSize * 0.12f - box.descent;
+                    box.descent = fontSize * 0.12f;
+                }
+
+                const float top = -box.ascent;
+                float rowTop = top;
+                for (std::size_t r = 0; r < rows.size(); ++r)
+                {
+                    const float baselineY = rowTop + rowAscents[r];
+                    for (std::size_t c = 0; c < rows[r].size(); ++c)
+                    {
+                        const Box& cell = rows[r][c];
+                        if (cell.width <= 0.0f && cell.ops.empty())
+                        {
+                            continue;
+                        }
+                        float offset = 0.0f;
+                        if (alignedEnv)
+                        {
+                            offset = (c % 2 == 0) ? (colWidths[c] - cell.width) : 0.0f;
+                        }
+                        else if (casesEnv)
+                        {
+                            offset = 0.0f;
+                        }
+                        else
+                        {
+                            offset = (colWidths[c] - cell.width) * 0.5f;
+                        }
+                        AppendBox(box, cell, contentX + colOffsets[c] + offset, baselineY);
+                    }
+                    rowTop += rowAscents[r] + rowDescents[r] + rowGap;
+                }
+
+                const float thickness = std::max(1.0f, fontSize * 0.075f);
+                const auto addLine = [&box, thickness](float x1, float y1, float x2, float y2)
+                {
+                    MathDrawOp op;
+                    op.kind = MathDrawOp::Kind::LINE;
+                    op.x = x1;
+                    op.y = y1;
+                    op.x2 = x2;
+                    op.y2 = y2;
+                    op.thickness = thickness;
+                    box.ops.push_back(op);
+                };
+                const float bracketTop = -box.ascent + fontSize * 0.05f;
+                const float bracketBottom = box.descent - fontSize * 0.05f;
+                const float bracketHeight = std::max(1.0f, bracketBottom - bracketTop);
+                const float tick = fontSize * 0.26f;
+                if (squareLeft)
+                {
+                    const float lx = std::max(thickness * 0.5f, fontSize * 0.08f);
+                    addLine(lx, bracketTop, lx, bracketBottom);
+                    addLine(lx, bracketTop, lx + tick, bracketTop);
+                    addLine(lx, bracketBottom, lx + tick, bracketBottom);
+                    const float rx = box.width - lx;
+                    addLine(rx, bracketTop, rx, bracketBottom);
+                    addLine(rx - tick, bracketTop, rx, bracketTop);
+                    addLine(rx - tick, bracketBottom, rx, bracketBottom);
+                }
+                else if (barLeft)
+                {
+                    const float lx = fontSize * 0.14f;
+                    addLine(lx, bracketTop, lx, bracketBottom);
+                    const float rx = box.width - lx;
+                    addLine(rx, bracketTop, rx, bracketBottom);
+                }
+                else if (parenLeft)
+                {
+                    const float w = fontSize * 0.34f;
+                    const auto addParen = [&](bool mirror)
+                    {
+                        const auto px = [&](float v)
+                        {
+                            return mirror ? (box.width - v) : v;
+                        };
+                        const float x1 = px(w);
+                        const float x2 = px(w * 0.36f);
+                        const float x3 = px(w * 0.10f);
+                        const float x4 = px(w * 0.36f);
+                        const float x5 = px(w);
+                        addLine(x1, bracketTop, x2, bracketTop + bracketHeight * 0.24f);
+                        addLine(x2, bracketTop + bracketHeight * 0.24f, x3, bracketTop + bracketHeight * 0.5f);
+                        addLine(x3, bracketTop + bracketHeight * 0.5f, x4, bracketTop + bracketHeight * 0.76f);
+                        addLine(x4, bracketTop + bracketHeight * 0.76f, x5, bracketBottom);
+                    };
+                    addParen(false);
+                    addParen(true);
+                }
+                return box;
             }
 
             const std::wstring& source_;

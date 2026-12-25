@@ -106,6 +106,12 @@ namespace easypad
         void IndentSelection(bool increase);
         bool HandleListEnter();
         void IndentWithTab(bool backward);
+        /** @brief 当前行操作：复制/删除/上下移动（保持 Scintilla 原生撤销步骤）。 */
+        void DuplicateLine();
+        void DeleteLine();
+        void MoveLine(bool up);
+        /** @brief 切换选中行（或当前行）的行注释前缀，支持常见语言注释语法。 */
+        void ToggleLineComment();
 
         /** @brief 用成对标记包裹/取消包裹当前选区（如 **加粗**、*斜体*、`代码`）。 */
         void ToggleInlineWrap(const std::string& before, const std::string& after);
@@ -126,6 +132,7 @@ namespace easypad
             bool matchCase = false;
             bool wholeWord = false;     /**< 仅匹配前后不连接单词字符的独立片段。 */
             bool newlineMode = false;   /**< 将查询中的字面量 \n 解释为换行符。 */
+            bool useRegex = false;      /**< 将查询按 ECMAScript 正则表达式解析。 */
         };
 
         /** @brief 高亮全部匹配并返回数量；传入空查询时仅清除高亮。 */

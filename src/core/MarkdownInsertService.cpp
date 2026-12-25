@@ -476,6 +476,209 @@ namespace easypad
             static_cast<std::size_t>(columns), spec.alignment), eol);
     }
 
+    namespace
+    {
+        std::string TrimDelimitedCell(const std::string& value)
+        {
+            std::size_t first = 0;
+            std::size_t last = value.size();
+            while (first < last && (value[first] == ' ' || value[first] == '\t'))
+            {
+                ++first;
+            }
+            while (last > first && (value[last - 1] == ' ' || value[last - 1] == '\t'))
+            {
+                --last;
+            }
+            return value.substr(first, last - first);
+        }
+
+        void ReplaceAllInCell(std::string& text, const std::string& from, const std::string& to)
+        {
+            if (from.empty())
+            {
+                return;
+            }
+            std::size_t pos = 0;
+            while ((pos = text.find(from, pos)) != std::string::npos)
+            {
+                text.replace(pos, from.size(), to);
+                pos += to.size();
+            }
+        }
+
+        std::vector<std::vector<std::string>> ParseDelimitedRows(const std::string& text,
+            char delimiter)
+        {
+            std::vector<std::vector<std::string>> rows;
+            std::vector<std::string> row;
+            std::string cell;
+            bool inQuotes = false;
+            for (std::size_t i = 0; i < text.size(); ++i)
+            {
+                const char ch = text[i];
+                if (inQuotes)
+                {
+                    if (ch == '"')
+                    {
+                        if (i + 1 < text.size() && text[i + 1] == '"')
+                        {
+                            cell.push_back('"');
+                            ++i;
+                        }
+                        else
+                        {
+                            inQuotes = false;
+                        }
+                    }
+                    else
+                    {
+                        cell.push_back(ch);
+                    }
+                    continue;
+                }
+                if (ch == '"' && cell.empty())
+                {
+                    inQuotes = true;
+                    continue;
+                }
+                if (ch == delimiter)
+                {
+                    row.push_back(TrimDelimitedCell(cell));
+                    cell.clear();
+                    continue;
+                }
+                if (ch == '\r' || ch == '\n')
+                {
+                    if (ch == '\r' && i + 1 < text.size() && text[i + 1] == '\n')
+                    {
+                        ++i;
+                    }
+                    row.push_back(TrimDelimitedCell(cell));
+                    cell.clear();
+                    const bool emptyLine = row.size() == 1 && row.front().empty();
+                    if (!emptyLine)
+                    {
+                        rows.push_back(row);
+                    }
+                    row.clear();
+                    continue;
+                }
+                cell.push_back(ch);
+            }
+            if (!cell.empty() || !row.empty())
+            {
+                row.push_back(TrimDelimitedCell(cell));
+                const bool emptyLine = row.size() == 1 && row.front().empty();
+                if (!emptyLine)
+                {
+                    rows.push_back(row);
+                }
+            }
+            std::size_t maxColumns = 0;
+            for (const std::vector<std::string>& item : rows)
+            {
+                maxColumns = std::max(maxColumns, item.size());
+            }
+            for (std::vector<std::string>& item : rows)
+            {
+                item.resize(maxColumns);
+            }
+            return rows;
+        }
+    }
+
+    std::string parseDelimitedToMarkdownTable(const std::string& text, const std::string& eol)
+    {
+        if (text.find_first_not_of(" \t\r\n") == std::string::npos)
+        {
+            return {};
+        }
+        const char delimiter = text.find('\t') != std::string::npos ? '\t' : ',';
+        std::vector<std::vector<std::string>> rows = ParseDelimitedRows(text, delimiter);
+        if (rows.empty())
+        {
+            return {};
+        }
+        for (std::vector<std::string>& row : rows)
+        {
+            for (std::string& cell : row)
+            {
+                ReplaceAllInCell(cell, "\u2063", "");
+                ReplaceAllInCell(cell, "\u2062", "");
+                ReplaceAllInCell(cell, "\r\n", " ");
+                ReplaceAllInCell(cell, "\n", " ");
+                ReplaceAllInCell(cell, "\r", " ");
+                ReplaceAllInCell(cell, "|", "\\|");
+            }
+        }
+        const std::vector<TableAlignment> alignments(rows.front().size(), TableAlignment::DEFAULT);
+        return formatMarkdownTable(rows, alignments, eol);
+    }
+
+    std::string formatTableAsDelimited(const std::vector<std::vector<std::string>>& rows,
+        char delimiter, const std::string& eol)
+    {
+        if (rows.empty())
+        {
+            return {};
+        }
+        std::size_t columnCount = 0;
+        for (const std::vector<std::string>& row : rows)
+        {
+            columnCount = std::max(columnCount, row.size());
+        }
+        if (columnCount == 0)
+        {
+            return {};
+        }
+        std::string result;
+        for (std::size_t r = 0; r < rows.size(); ++r)
+        {
+            for (std::size_t c = 0; c < columnCount; ++c)
+            {
+                if (c > 0)
+                {
+                    result.push_back(delimiter);
+                }
+                std::string cell = c < rows[r].size() ? rows[r][c] : std::string();
+                ReplaceAllInCell(cell, "\u2063", "");
+                ReplaceAllInCell(cell, "\u2062", "");
+                ReplaceAllInCell(cell, "\r\n", " ");
+                ReplaceAllInCell(cell, "\n", " ");
+                ReplaceAllInCell(cell, "\r", " ");
+                const bool needQuote = cell.find(delimiter) != std::string::npos
+                    || cell.find('"') != std::string::npos;
+                if (needQuote)
+                {
+                    std::string escaped = "\"";
+                    for (const char ch : cell)
+                    {
+                        if (ch == '"')
+                        {
+                            escaped += "\"\"";
+                        }
+                        else
+                        {
+                            escaped.push_back(ch);
+                        }
+                    }
+                    escaped.push_back('"');
+                    result += escaped;
+                }
+                else
+                {
+                    result += cell;
+                }
+            }
+            if (r + 1 < rows.size())
+            {
+                result += eol;
+            }
+        }
+        return result;
+    }
+
     bool parseMarkdownTableAt(const std::string& text, std::size_t caret, ParsedTable& table)
     {
         table = ParsedTable{};

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <iomanip>
+#include <regex>
 #include <sstream>
 
 #include "SyntaxHighlight.h"
@@ -684,11 +685,63 @@ namespace easypad::text
         return true;
     }
 
+    bool isValidRegex(const std::string& pattern, std::string* error)
+    {
+        try
+        {
+            std::regex compiled(pattern, std::regex::ECMAScript);
+            (void)compiled;
+            return true;
+        }
+        catch (const std::regex_error& exception)
+        {
+            if (error != nullptr)
+            {
+                *error = exception.what();
+            }
+            return false;
+        }
+    }
+
     std::vector<std::pair<std::size_t, std::size_t>> findAllMatches(
-        const std::string& utf8Text, const std::string& query, bool matchCase, bool wholeWord)
+        const std::string& utf8Text, const std::string& query, bool matchCase, bool wholeWord,
+        bool useRegex)
     {
         std::vector<std::pair<std::size_t, std::size_t>> matches;
-        if (query.empty() || query.size() > utf8Text.size())
+        if (query.empty())
+        {
+            return matches;
+        }
+        if (useRegex)
+        {
+            try
+            {
+                const auto flags = std::regex::ECMAScript
+                    | (matchCase ? std::regex::flag_type{} : std::regex::icase);
+                std::regex compiled(query, flags);
+                for (std::sregex_iterator it(utf8Text.begin(), utf8Text.end(), compiled), end;
+                    it != end; ++it)
+                {
+                    const std::size_t start = static_cast<std::size_t>(it->position());
+                    const std::size_t length = static_cast<std::size_t>(it->length());
+                    if (length == 0)
+                    {
+                        continue;   // 跳过零宽匹配，避免替换/高亮死循环
+                    }
+                    const std::size_t finish = start + length;
+                    if (!wholeWord || isWholeWordMatch(utf8Text, start, finish))
+                    {
+                        matches.emplace_back(start, finish);
+                    }
+                }
+            }
+            catch (const std::regex_error&)
+            {
+                matches.clear();
+            }
+            return matches;
+        }
+        if (query.size() > utf8Text.size())
         {
             return matches;
         }
@@ -713,15 +766,38 @@ namespace easypad::text
     }
 
     std::string replaceAllMatches(const std::string& utf8Text, const std::string& query,
-        const std::string& replacement, bool matchCase, bool wholeWord)
+        const std::string& replacement, bool matchCase, bool wholeWord, bool useRegex)
     {
-        const auto matches = findAllMatches(utf8Text, query, matchCase, wholeWord);
+        const auto matches = findAllMatches(utf8Text, query, matchCase, wholeWord, useRegex);
         if (matches.empty())
         {
             return utf8Text;
         }
 
         std::string result = utf8Text;
+        if (useRegex)
+        {
+            try
+            {
+                const auto flags = std::regex::ECMAScript
+                    | (matchCase ? std::regex::flag_type{} : std::regex::icase);
+                std::regex compiled(query, flags);
+                for (std::size_t index = matches.size(); index-- > 0;)
+                {
+                    const std::size_t start = matches[index].first;
+                    const std::size_t length = matches[index].second - start;
+                    const std::string matched = result.substr(start, length);
+                    const std::string expanded = std::regex_replace(matched, compiled,
+                        replacement, std::regex_constants::format_first_only);
+                    result.replace(start, length, expanded);
+                }
+            }
+            catch (const std::regex_error&)
+            {
+                return utf8Text;
+            }
+            return result;
+        }
         for (std::size_t index = matches.size(); index-- > 0;)
         {
             result.replace(matches[index].first, matches[index].second - matches[index].first,

@@ -92,6 +92,22 @@ namespace easypad
     std::string formatMarkdownTable(const std::vector<std::vector<std::string>>& rows,
         const std::vector<TableAlignment>& alignments, const std::string& eol = "\n");
 
+    /**
+     * @brief 将 CSV / TSV 文本转换为规范 Markdown 表格。
+     * @details 自动识别制表符（TSV）或逗号（CSV）分隔，支持双引号包裹字段与 "" 转义；
+     *          单元格中的竖线会转义为 \|，换行折叠为空格，空行忽略。
+     * @return 解析成功返回 Markdown 表格文本；无有效数据时返回空字符串。
+     */
+    std::string parseDelimitedToMarkdownTable(const std::string& text, const std::string& eol = "\n");
+
+    /**
+     * @brief 将表格行数据导出为 CSV（','）或 TSV（'\t'）文本，自动按需加引号转义。
+     * @param rows 行数据（第一行通常为表头）；列数不一致时自动补空单元格。
+     * @param delimiter 分隔符，建议 ',' 或 '\t'。
+     */
+    std::string formatTableAsDelimited(const std::vector<std::vector<std::string>>& rows,
+        char delimiter = ',', const std::string& eol = "\r\n");
+
     /** @brief 从光标位置向上/向下识别 Markdown 表格，供行列编辑使用。 */
     bool parseMarkdownTableAt(const std::string& text, std::size_t caret, ParsedTable& table);
 
