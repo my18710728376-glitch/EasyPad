@@ -528,6 +528,15 @@ namespace easypad
         {
             std::vector<StyledRun> runs;
             const RunStyleSpec base = BaseStyleForLine(line.style);
+            bool checkedTaskLine = false;
+            for (const PreviewRun& run : line.runs)
+            {
+                if (run.style.taskCheckbox && run.style.taskChecked)
+                {
+                    checkedTaskLine = true;
+                    break;
+                }
+            }
             for (const PreviewRun& run : line.runs)
             {
                 if (run.text.empty())
@@ -601,6 +610,11 @@ namespace easypad
                 if (run.style.math)
                 {
                     spec.color = RgbOf(kTextColor);
+                }
+                if (checkedTaskLine && !run.style.taskCheckbox)
+                {
+                    // 已完成任务正文与预览一致置灰并保留删除线。
+                    spec.color = RgbOf(kSecondaryColor);
                 }
                 if (run.style.marker && line.style == PreviewLineStyle::LIST_ITEM
                     && run.text.find_first_of(L"\u2022\u25E6\u25AA") != std::wstring::npos)

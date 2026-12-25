@@ -9678,9 +9678,12 @@ namespace ZufyUI {
                     if (band.leftBar.a > 0) {
                         ID2D1SolidColorBrush* br = BrushFor(rt, Argba(band.leftBar));
                         if (br) {
-                            // 只保留圆角矩形的左缘描边，让引用线随圆角自然收口，而非一条直角直线。
-                            const D2D1_RECT_F barClip = D2D1::RectF(r.left - 1.0f, top - 1.0f,
-                                r.left + band.radius + band.leftBarWidth, bottom + 1.0f);
+                            // 只保留圆角矩形的左缘描边，让引用线随圆角自然收口，而非一条直角直线；
+                            // 裁剪范围需完整容纳描边半宽，避免引用线被切掉一半而变细变淡。
+                            const D2D1_RECT_F barClip = D2D1::RectF(
+                                r.left - band.leftBarWidth, top - band.leftBarWidth,
+                                r.left + band.radius + band.leftBarWidth,
+                                bottom + band.leftBarWidth);
                             rt->PushAxisAlignedClip(barClip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                             rt->DrawRoundedRectangle(rr, br, band.leftBarWidth);
                             rt->PopAxisAlignedClip();

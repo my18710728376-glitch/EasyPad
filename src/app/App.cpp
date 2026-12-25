@@ -2651,11 +2651,11 @@ namespace easypad
             {
                 return result;
             }
-            HINTERNET session = WinHttpOpen(L"EasyPad/2.4.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            HINTERNET session = WinHttpOpen(L"EasyPad/2.5.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                 WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
             if (session == nullptr)
             {
-                session = WinHttpOpen(L"EasyPad/2.4.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                session = WinHttpOpen(L"EasyPad/2.5.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
             }
             if (session == nullptr)
@@ -10369,6 +10369,7 @@ namespace easypad
             int blockId = -1;
             int firstLine = 0;
             int lastLine = 0;
+            int quoteDepth = 1;
         };
         std::vector<BlockBandRange> bandRanges;
         // 每条预览行在最终输出行中的首行索引（表格网格据此换算位置）
@@ -10784,12 +10785,7 @@ namespace easypad
                 lineColor = accentColor;
                 break;
             case PreviewLineStyle::QUOTE:
-                // 一级引用由背景带承载视觉层级，正文保持正常字色；嵌套引用仍保留强调斜体。
-                if (line.quoteDepth > 1)
-                {
-                    lineColor = accentColor;
-                    lineItalic = true;
-                }
+                // 一级与嵌套引用统一字色与字形，由背景带和左侧引用线承载引用样式。
                 break;
             case PreviewLineStyle::DETAILS_SUMMARY:
                 // <details><summary> 折叠块标题：小标题外观 + 折叠前缀标记
@@ -11265,37 +11261,48 @@ namespace easypad
             }
         }
 
-        // 引用块背景带：按 quoteId 合并连续输出行，使包裹线与底色覆盖引用全部内容。
+        // 引用块背景带：一级与嵌套引用共用主题配色。一级引用按 quoteId 覆盖整块背景与左侧引用线；
+        // 嵌套层级按深度单独生成内缩引用线，保留层级差异而不是把样式拉平。
         std::vector<BlockBandRange> quoteRanges;
-        for (std::size_t i = 0; i < model.lines.size(); ++i)
+        int maxQuoteDepth = 0;
+        for (const PreviewLine& line : model.lines)
         {
-            const int quoteId = model.lines[i].quoteId;
-            if (quoteId < 0 || firstOutputLine[i] < 0)
+            maxQuoteDepth = std::max(maxQuoteDepth, line.quoteDepth);
+        }
+        for (int depth = 1; depth <= maxQuoteDepth; ++depth)
+        {
+            for (std::size_t i = 0; i < model.lines.size(); ++i)
             {
-                continue;
-            }
-            const int first = firstOutputLine[i];
-            int last = static_cast<int>(lines.size()) - 1;
-            for (std::size_t j = i + 1; j < model.lines.size(); ++j)
-            {
-                if (firstOutputLine[j] >= 0)
+                const PreviewLine& modelLine = model.lines[i];
+                if (modelLine.quoteId < 0 || modelLine.quoteDepth < depth
+                    || firstOutputLine[i] < 0)
                 {
-                    last = firstOutputLine[j] - 1;
-                    break;
+                    continue;
                 }
-            }
-            if (last < first)
-            {
-                continue;
-            }
-            if (!quoteRanges.empty() && quoteRanges.back().blockId == quoteId
-                && quoteRanges.back().lastLine + 1 == first)
-            {
-                quoteRanges.back().lastLine = last;
-            }
-            else
-            {
-                quoteRanges.push_back({ quoteId, first, last });
+                const int first = firstOutputLine[i];
+                int last = static_cast<int>(lines.size()) - 1;
+                for (std::size_t j = i + 1; j < model.lines.size(); ++j)
+                {
+                    if (firstOutputLine[j] >= 0)
+                    {
+                        last = firstOutputLine[j] - 1;
+                        break;
+                    }
+                }
+                if (last < first)
+                {
+                    continue;
+                }
+                if (!quoteRanges.empty() && quoteRanges.back().blockId == modelLine.quoteId
+                    && quoteRanges.back().quoteDepth == depth
+                    && quoteRanges.back().lastLine + 1 == first)
+                {
+                    quoteRanges.back().lastLine = last;
+                }
+                else
+                {
+                    quoteRanges.push_back({ modelLine.quoteId, first, last, depth });
+                }
             }
         }
 
@@ -11563,6 +11570,12 @@ namespace easypad
 
         std::vector<ZufyUI::RichLineBand> bands;
         bands.reserve(bandRanges.size() + quoteRanges.size());
+        const float quoteSpaceWidth = MeasurePreviewSpaceWidth(bodyFont);
+        // 嵌套引用线相对上一级的内缩量与正文前缀保持一致（每层 5 个空格宽）；
+        // 背景带整体内缩半个线宽，避免外层裁剪吃掉引用线左半侧导致变细变淡。
+        const float quoteIndentStep = quoteSpaceWidth > 0.5f
+            ? quoteSpaceWidth * 5.0f : 21.0f;
+        const float quoteBandInset = 1.5f;
         for (const BlockBandRange& range : bandRanges)
         {
             ZufyUI::RichLineBand band;
@@ -11580,16 +11593,21 @@ namespace easypad
         }
         for (const BlockBandRange& range : quoteRanges)
         {
+            const bool nestedQuote = range.quoteDepth > 1;
             ZufyUI::RichLineBand band;
             band.firstLine = range.firstLine;
             band.lastLine = range.lastLine;
-            band.fill = quoteFill;
+            if (!nestedQuote)
+            {
+                band.fill = quoteFill;
+            }
             band.leftBar = quoteBar;
             band.leftBarWidth = 3.0f;
             band.radius = 4.0f;
             band.padTop = 6.0f;
             band.padBottom = 6.0f;
-            band.insetLeft = 0.0f;
+            band.insetLeft = quoteBandInset + (nestedQuote
+                ? quoteIndentStep * static_cast<float>(range.quoteDepth - 1) : 0.0f);
             band.insetRight = 12.0f;
             bands.push_back(std::move(band));
         }

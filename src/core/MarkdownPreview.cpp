@@ -2479,14 +2479,10 @@ namespace easypad
 
             std::wstring quotePrefix() const
             {
-                // 一级引用由界面绘制贯穿整块的左侧引用线与柔和底色，只在行首留出内边距；
-                // 嵌套引用再叠加窄竖条标记。
-                std::wstring result = L"    ";
-                for (int i = 1; i < quoteDepth_; ++i)
-                {
-                    result += L"\u258E ";
-                }
-                return result;
+                // 一级引用与嵌套引用共用同一主题样式（背景带与左侧引用线由界面统一绘制）；
+                // 每深入一层增加 5 个空格缩进，为嵌套引用自身的左侧引用线留出位置。
+                return spaces(quoteDepth_ <= 1
+                    ? 4 : 4 + static_cast<std::size_t>(quoteDepth_ - 1) * 5);
             }
 
             std::wstring listTextIndent() const
@@ -2599,9 +2595,9 @@ namespace easypad
                     PreviewInlineStyle checkStyle;
                     checkStyle.taskCheckbox = true;
                     checkStyle.taskChecked = pendingTaskChecked_;
-                    // 复选框由界面按固定尺寸矢量叠绘，占位符统一为五个空格（含方框右侧留白），
+                    // 复选框由界面按固定尺寸矢量叠绘，占位符统一为六个空格（16px 方框 + 与正文的清晰间隔），
                     // 避免勾选前后因 ☑/☐ 字体回退度量不同导致整行字号或行高变大。
-                    appendRun(L"     ", checkStyle);
+                    appendRun(spaces(6), checkStyle);
                     current_.taskMarkerOffset = pendingTaskOffset_;
                     pendingTaskCheckbox_ = false;
                     pendingTaskChecked_ = false;
@@ -2639,6 +2635,26 @@ namespace easypad
                     }
                 }
                 trimCurrentLine();
+                bool checkedTaskLine = false;
+                for (const PreviewRun& run : current_.runs)
+                {
+                    if (run.style.taskCheckbox && run.style.taskChecked)
+                    {
+                        checkedTaskLine = true;
+                        break;
+                    }
+                }
+                if (checkedTaskLine)
+                {
+                    // 已完成任务的正文统一加删除线，复选框与列表缩进标记本身保持不变。
+                    for (PreviewRun& run : current_.runs)
+                    {
+                        if (!run.style.taskCheckbox && !run.style.marker)
+                        {
+                            run.style.strikethrough = true;
+                        }
+                    }
+                }
                 bool collapsedMarkerOnly = inCollapsedContent_;
                 if (collapsedMarkerOnly)
                 {

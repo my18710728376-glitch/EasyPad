@@ -919,31 +919,50 @@ TEST_CASE("Markdown 预览：一级引用整块包裹与 details 偏移", "[mark
     const PreviewDocument document = buildMarkdownPreview(markdown);
     std::vector<int> outerQuoteIds;
     bool nestedFound = false;
-    bool bareSlashPrefix = false;
+    bool legacyNestedMarker = false;
+    std::wstring levelOnePrefix;
+    std::wstring levelTwoPrefix;
     for (const PreviewLine& line : document.lines)
     {
         if (line.quoteId >= 0)
         {
             outerQuoteIds.push_back(line.quoteId);
-            if (line.quoteDepth == 1 && !line.runs.empty()
-                && line.runs.front().style.marker
-                && line.runs.front().text.find(L"\u258E") != std::wstring::npos)
+            for (const PreviewRun& run : line.runs)
             {
-                bareSlashPrefix = true;
+                if (run.text.find(L"\u258E") != std::wstring::npos)
+                {
+                    legacyNestedMarker = true;
+                }
+            }
+            if (line.style == PreviewLineStyle::QUOTE && line.quoteDepth == 1
+                && !line.runs.empty() && line.runs.front().style.marker)
+            {
+                levelOnePrefix = line.runs.front().text;
             }
         }
         if (line.style == PreviewLineStyle::QUOTE && line.quoteDepth == 2)
         {
             nestedFound = true;
+            if (!line.runs.empty() && line.runs.front().style.marker)
+            {
+                levelTwoPrefix = line.runs.front().text;
+            }
         }
     }
     REQUIRE(outerQuoteIds.size() >= 2);
-    CHECK_FALSE(bareSlashPrefix);
+    CHECK_FALSE(legacyNestedMarker);
+    CHECK_FALSE(levelOnePrefix.empty());
     for (int id : outerQuoteIds)
     {
         CHECK(id == outerQuoteIds.front());
     }
     CHECK(nestedFound);
+    // 一级引用与嵌套引用共用主题风格；二级引用仅增加内缩（为嵌套引用线留位），不再叠加独立标记字符。
+    CHECK_FALSE(levelTwoPrefix.empty());
+    CHECK(levelOnePrefix.find_first_not_of(L' ') == std::wstring::npos);
+    CHECK(levelTwoPrefix.find_first_not_of(L' ') == std::wstring::npos);
+    CHECK(levelTwoPrefix.size() > levelOnePrefix.size());
+    CHECK(levelTwoPrefix.size() - levelOnePrefix.size() == 5);
     REQUIRE(hasLineWith(document, PreviewLineStyle::QUOTE, L"说明：第一行引用内容"));
 
     const std::string detailsMd =
@@ -4114,26 +4133,66 @@ TEST_CASE("任务列表：复选框渲染与独立开关", "[markdown][tasklist]
 {
     using namespace easypad;
 
-    const std::string markdown = "- [x] 已完成\n- [ ] 待办事项\n";
+    const std::string markdown =
+        "- [x] 已完成\n"
+        "- [ ] 待办事项\n"
+        "- [x] **加粗完成** 与 `行内代码`\n";
     const PreviewDocument enabled = buildMarkdownPreview(markdown);
     bool checkedBox = false;
     bool uncheckedBox = false;
+    bool checkedText = false;
+    bool uncheckedText = false;
     for (const PreviewLine& line : enabled.lines)
     {
+        bool lineChecked = false;
+        bool lineUnchecked = false;
+        bool hasCheckbox = false;
         for (const PreviewRun& run : line.runs)
         {
             if (run.style.taskCheckbox && run.style.taskChecked)
             {
                 checkedBox = true;
+                lineChecked = true;
+                hasCheckbox = true;
+                CHECK(run.text.find_first_not_of(L' ') == std::wstring::npos);
+                // 复选框占位需为正文留出清晰间隔（16px 方框之外至少再留一个空格宽）。
+                CHECK(run.text.size() >= 6);
             }
             if (run.style.taskCheckbox && !run.style.taskChecked)
             {
                 uncheckedBox = true;
+                lineUnchecked = true;
+                hasCheckbox = true;
+                CHECK(run.text.find_first_not_of(L' ') == std::wstring::npos);
+                CHECK(run.text.size() >= 6);
+            }
+        }
+        if (!hasCheckbox)
+        {
+            continue;
+        }
+        for (const PreviewRun& run : line.runs)
+        {
+            if (run.style.taskCheckbox || run.style.marker)
+            {
+                continue;
+            }
+            if (lineChecked && run.text.find_first_not_of(L" \t\u3000") != std::wstring::npos)
+            {
+                checkedText = checkedText || run.style.strikethrough;
+                CHECK(run.style.strikethrough);
+            }
+            if (lineUnchecked && run.text.find_first_not_of(L" \t\u3000") != std::wstring::npos)
+            {
+                uncheckedText = uncheckedText || run.text.size() > 0;
+                CHECK_FALSE(run.style.strikethrough);
             }
         }
     }
     CHECK(checkedBox);
     CHECK(uncheckedBox);
+    CHECK(checkedText);
+    CHECK(uncheckedText);
 
     MarkdownRenderOptions options;
     options.taskLists = false;
