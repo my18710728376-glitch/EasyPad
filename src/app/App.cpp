@@ -6906,22 +6906,20 @@ namespace easypad
         anchor.topLine = top;
         if (top >= 0 && top < static_cast<int>(previewPlainLines_.size()))
         {
-            // 顶部是空行时向下寻找最近的非空行作为锚点，避免重建后按比例回退导致跳动。
-            int anchorLine = top;
-            const int lineCount = static_cast<int>(previewPlainLines_.size());
-            while (anchorLine < lineCount
-                && previewPlainLines_[static_cast<std::size_t>(anchorLine)].empty()
-                && anchorLine - top < 4)
+            // 顶行为空白 / 公式占位行时寻找邻近可见文本行作为锚点：
+            // 占位空格在文档中大量重复，直接作为锚点会匹配到顶部附近导致跳回顶部。
+            const int anchorLine = scrollSync::findAnchorLine(previewPlainLines_, top);
+            if (anchorLine >= 0)
             {
-                ++anchorLine;
+                anchor.topLine = anchorLine;
+                anchor.topText = previewPlainLines_[static_cast<std::size_t>(anchorLine)];
+                anchor.offsetInLine = offset - previewEdit_->GetLineTopOffsetY(anchorLine);
             }
-            if (anchorLine >= lineCount)
+            else
             {
-                anchorLine = top;
+                anchor.topLine = top;
+                anchor.offsetInLine = 0.0f;
             }
-            anchor.topLine = anchorLine;
-            anchor.topText = previewPlainLines_[static_cast<std::size_t>(anchorLine)];
-            anchor.offsetInLine = offset - previewEdit_->GetLineTopOffsetY(anchorLine);
         }
         return anchor;
     }
@@ -6938,37 +6936,8 @@ namespace easypad
         float target = fallbackOffset;
         if (anchor.valid)
         {
-            int match = -1;
-            if (!anchor.topText.empty() && !previewPlainLines_.empty())
-            {
-                const int count = static_cast<int>(previewPlainLines_.size());
-                const auto matchesAt = [&](int index)
-                {
-                    return index >= 0 && index < count
-                        && previewPlainLines_[static_cast<std::size_t>(index)] == anchor.topText;
-                };
-                const int nearStart = std::max(0, anchor.topLine - 32);
-                const int nearEnd = std::min(count - 1, anchor.topLine + 32);
-                for (int i = nearStart; i <= nearEnd; ++i)
-                {
-                    if (matchesAt(i))
-                    {
-                        match = i;
-                        break;
-                    }
-                }
-                if (match < 0)
-                {
-                    for (int i = 0; i < count; ++i)
-                    {
-                        if (matchesAt(i))
-                        {
-                            match = i;
-                            break;
-                        }
-                    }
-                }
-            }
+            const int match = scrollSync::findNearestAnchorMatch(
+                previewPlainLines_, anchor.topLine, anchor.topText, 32);
             target = match >= 0
                 ? previewEdit_->GetLineTopOffsetY(match) + anchor.offsetInLine
                 : anchor.ratio * maxScroll;

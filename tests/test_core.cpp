@@ -2942,6 +2942,70 @@ TEST_CASE("分屏滚动同步：进度换算、速度与边界", "[scrollsync]")
     REQUIRE(clampRatio(std::numeric_limits<float>::quiet_NaN()) == 0.0f);
 }
 
+TEST_CASE("预览滚动锚点：跳过空白/公式占位行且匹配最近可见行", "[scrollsync]")
+{
+    using namespace easypad::scrollSync;
+
+    // 空白、NBSP 占位行不可作为锚点文本；普通文字才可见。
+    REQUIRE_FALSE(hasVisibleAnchorText(L""));
+    REQUIRE_FALSE(hasVisibleAnchorText(L" "));
+    REQUIRE_FALSE(hasVisibleAnchorText(L"\u00A0 \t"));
+    REQUIRE(hasVisibleAnchorText(L"正文段落"));
+    REQUIRE(hasVisibleAnchorText(L" \u00A0 公式说明"));
+
+    // 复现点击数学公式时的预览行模型：块级公式占位行在 plainLines 中只是单个空格，
+    // 与内联卡片占位行 / 空白行完全相同。
+    const std::vector<std::wstring> before = {
+        L"数学公式交互验证",
+        L"正文段落一",
+        L" ",
+        L" ",
+        L"正文段落二",
+        L" ",
+    };
+    const int topLine = 3;   // 滚轮向上动画停在公式占位行
+    const int anchorLine = findAnchorLine(before, topLine);
+    REQUIRE(anchorLine == 1);   // 向上取最近可见文本，不取重复空格占位行
+    REQUIRE(before[static_cast<std::size_t>(anchorLine)] == L"正文段落一");
+
+    // 点击公式后该占位行被内联卡片占位行替换，紧邻正文行位置不变：
+    // 新预览中应命中原锚点行（或其最近同文本行），而不是文档顶部第一处空格。
+    const std::vector<std::wstring> after = {
+        L"数学公式交互验证",
+        L"正文段落一",
+        L" ",
+        L" ",
+        L" ",
+        L"正文段落二",
+        L" ",
+    };
+    const int match = findNearestAnchorMatch(after, anchorLine, before[1], 32);
+    REQUIRE(match == 1);
+    REQUIRE(match != 0);
+
+    // 仅含占位行的文档没有可用文本锚点，不返回任何行（调用方回退到比例恢复）。
+    const std::vector<std::wstring> onlyPlaceholders = { L" ", L"\u00A0", L"  " };
+    REQUIRE(findAnchorLine(onlyPlaceholders, 1) == -1);
+    REQUIRE(findNearestAnchorMatch(after, 4, L" ", 32) == -1);
+    REQUIRE(findNearestAnchorMatch(after, 4, L"\u00A0", 32) == -1);
+
+    // 重复可见文本也应选择距离锚点最近的一行，而非最近邻搜索窗口的第一行。
+    const std::vector<std::wstring> repeated = {
+        L"重复段落", L"其他内容", L"重复段落", L"其他内容",
+        L"重复段落", L"其他内容", L"唯一结尾",
+    };
+    REQUIRE(findNearestAnchorMatch(repeated, 4, L"重复段落", 32) == 4);
+    // 等距 2 / 4 时优先下方行（内容新增通常使后续行下移）。
+    REQUIRE(findNearestAnchorMatch(repeated, 3, L"重复段落", 1) == 4);
+    REQUIRE(findNearestAnchorMatch(repeated, 5, L"重复段落", 1) == 4);
+
+    // 顶行为占位行且文档开头无可见行时，向下取最近可见行；全空列表安全返回 -1。
+    const std::vector<std::wstring> leadingPlaceholder = { L" ", L" ", L"标题" };
+    REQUIRE(findAnchorLine(leadingPlaceholder, 0) == 2);
+    REQUIRE(findAnchorLine({}, 0) == -1);
+    REQUIRE(findAnchorLine(leadingPlaceholder, 5) == -1);
+}
+
 TEST_CASE("主题：midnight 为默认深色主题且切换可持久化", "[theme]")
 {
     using namespace easypad;
