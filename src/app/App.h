@@ -32,6 +32,7 @@
 namespace easypad
 {
     class TabStripRow;
+    class TabScrollViewer;
     class OutlineToggleButton;
     class SidebarPanelHost;
     class SidebarToggleIcon;
@@ -73,6 +74,8 @@ namespace easypad
             EolStyle eol = EolStyle::CRLF;
             std::string text;
             bool dirty = false;
+            /** @brief 本次运行内是否由 EasyPad 实际修改过：只有它为真时退出才提示保存。 */
+            bool editedInSession = false;
             /** @brief 最近一次打开/保存时的内容基线：用于按真实内容判断是否存在未保存修改。 */
             std::string savedText;
             bool hasSavedText = false;
@@ -104,6 +107,10 @@ namespace easypad
         /** @brief 用当前内容与保存基线比对，刷新真实脏状态并返回是否确有未保存修改。 */
         bool RefreshDocumentDirty(int index);
         bool RequestCloseDocument(int index);
+        /** @brief 收集指定下标中本次运行内实际修改且未保存的文件条目。 */
+        std::vector<UnsavedFileEntry> CollectUnsavedFiles(const std::vector<int>& indices);
+        /** @brief 批量关闭标签：仅对本次运行内修改过的文件弹出一次汇总保存确认。 */
+        bool CloseTabs(const std::vector<int>& indices);
         /** @brief 关闭指定标签左侧 / 右侧 / 其他标签；用户取消时停止后续关闭。 */
         void CloseTabsToLeft(int index);
         void CloseTabsToRight(int index);
@@ -169,6 +176,8 @@ namespace easypad
         bool IsSplitScrollSyncActive() const;
         /** @brief 任一侧滚轮：按共享进度同步两侧位置；返回 true 表示已接管消息。 */
         bool HandleSplitWheel(int wheelDelta, POINT screenPoint);
+        /** @brief 指针下元素未消费滚轮时，把滚轮兜底转发给主滚动区域。 */
+        bool HandleGlobalWheel(float deltaY);
         /** @brief 把共享进度映射到两侧（编辑区按行、预览区按像素）；分屏滚轮时预览使用平滑动画。 */
         void ApplySplitScrollRatio(float ratio, bool animatePreview = false);
         /** @brief 把预览位置对齐到编辑区当前滚动进度。 */
@@ -421,7 +430,7 @@ namespace easypad
         std::shared_ptr<ZufyUI::ColumnBox> root_;
         std::shared_ptr<ZufyUI::Card> toolbarCard_;
         std::shared_ptr<ZufyUI::RowBox> toolbar_;
-        std::shared_ptr<ZufyUI::ScrollViewer> tabScroll_;
+        std::shared_ptr<TabScrollViewer> tabScroll_;
         std::shared_ptr<TabStripRow> tabBar_;
         std::shared_ptr<ZufyUI::RowBox> workspace_;
         std::shared_ptr<ZufyUI::Card> editorPane_;

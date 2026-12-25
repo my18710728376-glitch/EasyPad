@@ -7848,6 +7848,8 @@ StyleSnapshot ResolveElementStyle(
             for (auto* c : elem->GetChildren()) CollectFocusable(c, out);
         }
     public:
+        /** @brief 指针下元素链未消费滚轮时的兜底回调（用于全局滚动主内容区）。 */
+        std::function<bool(float deltaX, float deltaY)> onWheelUnhandled;
         bool RefreshPointerCursor() {
             if (!hwnd_ || inputBlocked_ || detail::g_activeMenu) return false;
             POINT pt{}; if (!GetCursorPos(&pt) || WindowFromPoint(pt) != hwnd_) return false;
@@ -8532,10 +8534,12 @@ StyleSnapshot ResolveElementStyle(
             if (!rootElement_ && !customTitleBar_ && !menuBar_ && !statusBar_) return;
             UIElement* elem = currentHovered_;
             if (!elem) elem = HitTestElement(x, y);
+            bool handled = false;
             while (elem) {
-                if (elem->OnMouseWheelAt(x, y, deltaX, deltaY)) break;
+                if (elem->OnMouseWheelAt(x, y, deltaX, deltaY)) { handled = true; break; }
                 elem = elem->GetParent();
             }
+            if (!handled && onWheelUnhandled) onWheelUnhandled(deltaX, deltaY);
         }
 
         HRESULT CreateDeviceResources() {

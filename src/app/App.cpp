@@ -2693,11 +2693,11 @@ namespace easypad
             {
                 return result;
             }
-            HINTERNET session = WinHttpOpen(L"EasyPad/2.5.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            HINTERNET session = WinHttpOpen(L"EasyPad/2.5.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                 WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
             if (session == nullptr)
             {
-                session = WinHttpOpen(L"EasyPad/2.5.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                session = WinHttpOpen(L"EasyPad/2.5.1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
             }
             if (session == nullptr)
@@ -5099,6 +5099,59 @@ namespace easypad
         Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> indicatorBrush_;
     };
 
+    /** @brief 标签栏滚动容器：按激活标签平滑定位，忽略鼠标滚轮横向滚动。 */
+    class TabScrollViewer final : public ZufyUI::ScrollViewer
+    {
+    public:
+        /** @brief 请求在下次布局后把指定标签滚入可视区；无溢出时保持不动。 */
+        void EnsureVisible(const std::shared_ptr<ZufyUI::UIElement>& target)
+        {
+            target_ = target;
+            pending_ = true;
+            InvalidateLayout();
+        }
+
+        bool OnMouseWheelAt(float x, float y, float deltaX, float deltaY) override
+        {
+            (void)deltaX;   // 标签栏不支持鼠标滚轮横向滚动
+            return ZufyUI::ScrollViewer::OnMouseWheelAt(x, y, 0.0f, deltaY);
+        }
+
+        void ArrangeOverride(const ZufyUI::Rect& finalRect) override
+        {
+            ZufyUI::ScrollViewer::ArrangeOverride(finalRect);
+            if (!pending_ || !target_)
+            {
+                return;
+            }
+            const ZufyUI::Rect child = target_->GetArrangedRect();
+            if (child.width <= 0.0f)
+            {
+                return;   // 尚未排版，等待下一次布局
+            }
+            pending_ = false;
+
+            constexpr float kEdgePadding = 8.0f;
+            const float currentX = GetScrollOffsetX();
+            const float left = child.x - finalRect.x;
+            const float right = left + child.width;
+            float desiredX = currentX;
+            if (left < kEdgePadding)
+            {
+                desiredX = currentX + left - kEdgePadding;
+            }
+            else if (right > finalRect.width - kEdgePadding)
+            {
+                desiredX = currentX + right - finalRect.width + kEdgePadding;
+            }
+            ScrollTo(desiredX, GetScrollOffsetY(), true);
+        }
+
+    private:
+        std::shared_ptr<ZufyUI::UIElement> target_;
+        bool pending_ = false;
+    };
+
     /** @brief 大文档预览懒加载状态：按块解析源码，滚动到已加载内容底部附近时再追加下一块。 */
     struct App::PreviewLazyState
     {
@@ -5191,6 +5244,9 @@ namespace easypad
         {
             return false;
         }
+
+        // 指针位于工具栏 / 标签栏 / 留白等非滚动元素上时，滚轮兜底转发给主滚动区域。
+        window_.onWheelUnhandled = [this](float, float deltaY) { return HandleGlobalWheel(deltaY); };
 
         // 跟随系统明暗：系统个性化设置变化时立即重解析并应用主题
         window_.messageHandler = [this](UINT message, WPARAM wParam, LPARAM lParam,
@@ -6166,7 +6222,7 @@ namespace easypad
             ApplyTabReorder(order, landingOffsets);
         });
 
-        tabScroll_ = std::make_shared<ZufyUI::ScrollViewer>();
+        tabScroll_ = std::make_shared<TabScrollViewer>();
         tabScroll_->SetHeight(38.0f);
         tabScroll_->SetMargin(ZufyUI::Thickness(12, 4, 12, 4));
         tabScroll_->SetHorizontalScrollEnabled(true);
@@ -6936,6 +6992,37 @@ namespace easypad
             sourceUnchanged ? splitScrollRatio_ : actual, notches,
             static_cast<float>(stepLines), static_cast<float>(maxTopLine)), true);
         return true;
+    }
+
+    bool App::HandleGlobalWheel(float deltaY)
+    {
+        if (deltaY == 0.0f || (GetKeyState(VK_SHIFT) & 0x8000) != 0)
+        {
+            return false;
+        }
+        if (IsSplitScrollSyncActive())
+        {
+            const int wheelDelta = static_cast<int>(std::lround(deltaY * WHEEL_DELTA));
+            const int maxTopLine = editor_->GetMaxTopVisibleLine();
+            const int stepLines = std::max(4, editor_->GetWheelStepLines());
+            if (maxTopLine <= 0 || stepLines <= 0)
+            {
+                return true;
+            }
+            const float actual = splitScrollRatioValid_
+                ? splitScrollRatio_
+                : scrollSync::ratioFromOffset(previewEdit_->GetTargetScrollOffsetY(),
+                    previewEdit_->GetMaxScrollOffsetY());
+            ApplySplitScrollRatio(scrollSync::advanceRatio(actual,
+                static_cast<float>(wheelDelta) / static_cast<float>(WHEEL_DELTA),
+                static_cast<float>(stepLines), static_cast<float>(maxTopLine)), true);
+            return true;
+        }
+        if (previewCard_ && previewCard_->IsVisible() && previewEdit_)
+        {
+            return previewEdit_->OnMouseWheelAt(0.0f, 0.0f, 0.0f, deltaY);
+        }
+        return false;
     }
 
     void App::BuildProblemsPanel()
@@ -7878,6 +7965,7 @@ namespace easypad
         document.savedText = document.text;
         document.hasSavedText = true;
         document.dirty = false;
+        document.editedInSession = false;
         RecordRecentFile(newPath);
 
         RefreshTabStrip();
@@ -8168,69 +8256,120 @@ namespace easypad
         return document.dirty;
     }
 
-    bool App::RequestCloseDocument(int index)
+    std::vector<UnsavedFileEntry> App::CollectUnsavedFiles(const std::vector<int>& indices)
     {
-        if (index < 0 || index >= static_cast<int>(documents_.size()))
+        // 仅本次运行内经 EasyPad 实际修改过的文档才提示保存；会话恢复带入的旧未保存内容不弹框，
+        // 关闭时仍会写入会话，下次启动可继续编辑。
+        std::vector<UnsavedFileEntry> unsavedFiles;
+        for (int index : indices)
         {
-            return false;
+            if (RefreshDocumentDirty(index) && documents_[index].editedInSession)
+            {
+                const TextDocument& document = documents_[index];
+                std::wstring fullPath = document.path;
+                if (!fullPath.empty())
+                {
+                    std::error_code ec;
+                    const auto absolute = std::filesystem::absolute(std::filesystem::path(fullPath), ec);
+                    if (!ec)
+                    {
+                        fullPath = absolute.wstring();
+                    }
+                }
+                unsavedFiles.push_back({ document.name, fullPath });
+            }
         }
-        if (inlineEdit_.active && index == activeIndex_)
+        return unsavedFiles;
+    }
+
+    bool App::CloseTabs(const std::vector<int>& indices)
+    {
+        std::vector<int> targets;
+        targets.reserve(indices.size());
+        for (int index : indices)
+        {
+            if (index >= 0 && index < static_cast<int>(documents_.size())
+                && std::find(targets.begin(), targets.end(), index) == targets.end())
+            {
+                targets.push_back(index);
+            }
+        }
+        if (targets.empty())
+        {
+            return true;
+        }
+        if (inlineEdit_.active && activeIndex_ >= 0
+            && std::find(targets.begin(), targets.end(), activeIndex_) != targets.end())
         {
             FinishInlineObjectEdit();
         }
 
-        // 以真实内容差异判定是否需要保存确认，避免撤销回原样 / 会话恢复误判为已修改。
-        const bool dirty = RefreshDocumentDirty(index);
-        const TextDocument& document = documents_[index];
-        if (dirty)
+        const std::vector<UnsavedFileEntry> unsavedFiles = CollectUnsavedFiles(targets);
+        if (!unsavedFiles.empty())
         {
-            const std::wstring content = L"是否保存对「" + document.name + L"」的修改？";
-            const ZufyUI::FastButton result = ShowMessage(L"关闭文档", content,
-                ZufyUI::MessageBox::Icon::Question,
-                ZufyUI::FastButton::Yes | ZufyUI::FastButton::No | ZufyUI::FastButton::Cancel);
-            if (ZufyUI::HasFlag(result, ZufyUI::FastButton::Cancel))
+            const ExitChoice choice = ShowCloseTabsDialog(window_, unsavedFiles);
+            if (choice == ExitChoice::CANCEL)
             {
                 return false;
             }
-            if (ZufyUI::HasFlag(result, ZufyUI::FastButton::Yes))
+            if (choice == ExitChoice::SAVE)
             {
-                if (!SaveDocument(index, false))
+                for (int index : targets)
                 {
-                    return false;
+                    if (RefreshDocumentDirty(index) && documents_[index].editedInSession
+                        && !SaveDocument(index, false))
+                    {
+                        return false;
+                    }
                 }
             }
         }
 
-        CloseDocument(index);
+        // 按下标从大到小关闭，避免前项删除导致后续下标失效。
+        std::sort(targets.begin(), targets.end());
+        for (auto it = targets.rbegin(); it != targets.rend(); ++it)
+        {
+            CloseDocument(*it);
+        }
         return true;
+    }
+
+    bool App::RequestCloseDocument(int index)
+    {
+        return CloseTabs({ index });
     }
 
     void App::CloseTabsToLeft(int index)
     {
-        for (int i = index - 1; i >= 0; --i)
+        std::vector<int> targets;
+        for (int i = 0; i < index && i < static_cast<int>(documents_.size()); ++i)
         {
-            if (!RequestCloseDocument(i))
-            {
-                return;
-            }
+            targets.push_back(i);
         }
+        CloseTabs(targets);
     }
 
     void App::CloseTabsToRight(int index)
     {
-        for (int i = static_cast<int>(documents_.size()) - 1; i > index; --i)
+        std::vector<int> targets;
+        for (int i = index + 1; i < static_cast<int>(documents_.size()); ++i)
         {
-            if (!RequestCloseDocument(i))
-            {
-                return;
-            }
+            targets.push_back(i);
         }
+        CloseTabs(targets);
     }
 
     void App::CloseOtherTabs(int index)
     {
-        CloseTabsToRight(index);
-        CloseTabsToLeft(index);
+        std::vector<int> targets;
+        for (int i = 0; i < static_cast<int>(documents_.size()); ++i)
+        {
+            if (i != index)
+            {
+                targets.push_back(i);
+            }
+        }
+        CloseTabs(targets);
     }
 
     void App::RenameTab(int index)
@@ -8328,22 +8467,19 @@ namespace easypad
             return true;
         }
 
-        bool hasDirty = false;
-        for (int i = 0; i < static_cast<int>(documents_.size()); ++i)
+        std::vector<int> indices(static_cast<std::size_t>(documents_.size()));
+        for (std::size_t i = 0; i < indices.size(); ++i)
         {
-            if (RefreshDocumentDirty(i))
-            {
-                hasDirty = true;
-                break;
-            }
+            indices[i] = static_cast<int>(i);
         }
-        if (!hasDirty)
+        const std::vector<UnsavedFileEntry> unsavedFiles = CollectUnsavedFiles(indices);
+        if (unsavedFiles.empty())
         {
             allowClose_ = true;
             return true;
         }
 
-        const ExitChoice choice = ShowExitDialog(window_);
+        const ExitChoice choice = ShowExitDialog(window_, unsavedFiles);
         if (choice == ExitChoice::CANCEL)
         {
             return false;
@@ -8356,7 +8492,8 @@ namespace easypad
 
         for (int i = 0; i < static_cast<int>(documents_.size()); ++i)
         {
-            if (RefreshDocumentDirty(i) && !SaveDocument(i, false))
+            if (RefreshDocumentDirty(i) && documents_[i].editedInSession
+                && !SaveDocument(i, false))
             {
                 return false;
             }
@@ -8663,6 +8800,11 @@ namespace easypad
         tabBar_->AddChild(addButton);
         tabBar_->SetDocumentCount(static_cast<int>(documents_.size()));
         styledActiveIndex_ = activeIndex_;
+        if (tabScroll_ && activeIndex_ >= 0
+            && activeIndex_ < static_cast<int>(tabItems_.size()))
+        {
+            tabScroll_->EnsureVisible(tabItems_[static_cast<std::size_t>(activeIndex_)]);
+        }
     }
 
     void App::UpdateTabStripSelection()
@@ -8722,6 +8864,10 @@ namespace easypad
         styleButton(styledActiveIndex_);
         styleButton(activeIndex_);
         styledActiveIndex_ = activeIndex_;
+        if (tabScroll_ && activeIndex_ >= 0 && activeIndex_ < count)
+        {
+            tabScroll_->EnsureVisible(tabItems_[static_cast<std::size_t>(activeIndex_)]);
+        }
     }
 
     void App::ApplyTabReorder(const std::vector<int>& order, const std::vector<float>& landingOffsets)
@@ -9058,6 +9204,7 @@ namespace easypad
 
         const bool wasDirty = document->dirty;
         document->dirty = true;
+        document->editedInSession = true;
         // 仅 Markdown 需要重建预览；纯文本直接显示原始内容，不触发任何预览刷新。
         if (document->language == TextLanguage::MARKDOWN)
         {
@@ -10597,6 +10744,15 @@ namespace easypad
         style.quoteBar = style.accentColor;
         style.arrangedWidth = arrangedWidth;
         style.language = document.language;
+        if (inlineEdit_.active && inlineSourceEdit_)
+        {
+            const float innerWidth = std::max(80.0f,
+                std::max(40.0f, arrangedWidth - 16.0f) - 2.0f * kInlineCardPadX);
+            const PreviewInlineCard card = BuildInlineCardForSource(
+                inlineSourceEdit_->GetText(), inlineEdit_.kind, innerWidth, -1);
+            style.hasActiveInlineCard = true;
+            style.inlineCardHeight = card.height;
+        }
         return style;
     }
 
@@ -15072,6 +15228,7 @@ namespace easypad
                             replacementText, options.matchCase, options.wholeWord);
                         total += matches;
                         document.dirty = true;
+                        document.editedInSession = true;
                         document.issues.clear();
                     }
                 }

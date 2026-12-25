@@ -211,6 +211,16 @@ namespace easypad
      */
     bool ShowCodeHighlightSettingsDialog(ZufyUI::Window& owner, CodeHighlightDialogState& state);
 
-    /** @brief 退出确认对话框，选择是否保存未保存的修改。 */
-    ExitChoice ShowExitDialog(ZufyUI::Window& owner);
+    /** @brief 退出确认对话框中的未保存文件条目。 */
+    struct UnsavedFileEntry
+    {
+        std::wstring name;   /**< 文件名（含后缀名）。 */
+        std::wstring path;   /**< 完整路径；未保存过的新文档为空。 */
+    };
+
+    /** @brief 退出确认对话框，逐项列出未保存文件的文件名（含后缀名）与完整路径，选择是否保存修改。 */
+    ExitChoice ShowExitDialog(ZufyUI::Window& owner, const std::vector<UnsavedFileEntry>& unsavedFiles);
+
+    /** @brief 批量关闭标签确认对话框，逐项列出会被关闭的未保存文件，选择是否保存修改。 */
+    ExitChoice ShowCloseTabsDialog(ZufyUI::Window& owner, const std::vector<UnsavedFileEntry>& unsavedFiles);
 }

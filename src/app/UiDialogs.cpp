@@ -873,7 +873,7 @@ namespace easypad
         nameRow->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
         nameRow->AddChild(MakeLabel(L"EasyPad", 26.0f, GetUiPalette().text, true,
             fonts::Role::LATIN));
-        auto version = MakeLabel(L"v2.5.0", 10.5f, GetUiPalette().accent, true,
+        auto version = MakeLabel(L"v2.5.1", 10.5f, GetUiPalette().accent, true,
             fonts::Role::LATIN);
         version->SetBackgroundColor(GetUiPalette().surfaceAlt);
         version->SetBackgroundCornerRadius(8.0f);
@@ -2440,11 +2440,14 @@ namespace easypad
         RunDialog(dialog, owner);
     }
 
-    ExitChoice ShowExitDialog(ZufyUI::Window& owner)
+    static ExitChoice ShowUnsavedFilesDialog(ZufyUI::Window& owner,
+        const std::vector<UnsavedFileEntry>& unsavedFiles,
+        const std::wstring& title, const std::wstring& prompt, const std::wstring& confirmText)
     {
         ExitChoice choice = ExitChoice::CANCEL;
 
-        auto dialog = CreateModalWindow(owner, 560, 286, L"退出 EasyPad");
+        const int height = std::clamp(300 + static_cast<int>(unsavedFiles.size()) * 52, 300, 520);
+        auto dialog = CreateModalWindow(owner, 760, height, title);
         if (!dialog)
         {
             return choice;
@@ -2455,7 +2458,6 @@ namespace easypad
 
         auto body = std::make_shared<ZufyUI::RowBox>();
         body->SetSpacing(20.0f);
-        body->SetVerticalStretchWeight(1.0f);
 
         auto tile = MakeLabel(L"", 34.0f, GetUiPalette().accent);
         tile->SetWidth(84.0f);
@@ -2469,17 +2471,45 @@ namespace easypad
         auto textColumn = std::make_shared<ZufyUI::ColumnBox>();
         textColumn->SetSpacing(8.0f);
         textColumn->SetHorizontalStretchWeight(1.0f);
-        textColumn->AddChild(MakeLabel(L"有文档尚未保存，是否在退出前保存所有修改？",
-            17.0f, GetUiPalette().text, true));
+        textColumn->AddChild(MakeLabel(prompt, 17.0f, GetUiPalette().text, true));
         textColumn->AddChild(MakeLabel(L"如果不保存，您所做的修改将会丢失。",
             12.0f, GetUiPalette().textSecondary));
         body->AddChild(textColumn);
         root->AddChild(body);
 
-        auto stretch = std::make_shared<ZufyUI::Label>(L"");
-        stretch->SetHeight(1.0f);
-        stretch->SetVerticalStretchWeight(1.0f);
-        root->AddChild(stretch);
+        root->AddChild(MakeLabel(L"未保存的文件：", 11.5f, GetUiPalette().textSecondary));
+        auto scroll = std::make_shared<ZufyUI::ScrollViewer>();
+        scroll->SetVerticalStretchWeight(1.0f);
+        scroll->SetVerticalScrollEnabled(true);
+        scroll->SetHorizontalScrollEnabled(false);
+        auto list = std::make_shared<ZufyUI::ColumnBox>();
+        list->SetSpacing(6.0f);
+        list->SetHorizontalStretchWeight(1.0f);
+        for (const UnsavedFileEntry& file : unsavedFiles)
+        {
+            auto row = std::make_shared<ZufyUI::Card>();
+            row->SetPadding(10.0f);
+            row->SetCornerRadius(8.0f);
+            row->SetShadow(false);
+            row->SetBackgroundColor(GetUiPalette().surface);
+            row->SetBorderColor(GetUiPalette().border);
+            row->SetVerticalStretchWeight(0.0f);
+
+            auto info = std::make_shared<ZufyUI::ColumnBox>();
+            info->SetSpacing(2.0f);
+            info->SetHorizontalStretchWeight(1.0f);
+            info->AddChild(MakeLabel(L"• " + file.name, 11.5f, GetUiPalette().text, true));
+            auto pathLabel = MakeLabel(file.path.empty() ? L"（尚未保存到磁盘）" : file.path,
+                10.5f, GetUiPalette().textSecondary);
+            pathLabel->SetTextOverflow(ZufyUI::Label::TextOverflow::Wrap);
+            pathLabel->SetHorizontalStretchWeight(1.0f);
+            pathLabel->SetAlignment(ZufyUI::Label::HAlign::Left, ZufyUI::Label::VAlign::Top);
+            info->AddChild(pathLabel);
+            row->SetContent(info);
+            list->AddChild(row);
+        }
+        scroll->SetContent(list);
+        root->AddChild(scroll);
 
         auto footer = std::make_shared<ZufyUI::RowBox>();
         footer->SetHeight(38.0f);
@@ -2503,7 +2533,7 @@ namespace easypad
         });
         footer->AddChild(discard);
 
-        auto save = MakePrimaryButton(L"保存并退出", 132.0f);
+        auto save = MakePrimaryButton(confirmText, 132.0f);
         save->SetIcon(ZufyUI::Icon::Check, 14.0f);
         save->SetIconColor(Hex(0xFFFFFF));
         save->Connect(save->Clicked, [dialog, &choice]()
@@ -2516,6 +2546,18 @@ namespace easypad
 
         RunDialog(dialog, owner);
         return choice;
+    }
+
+    ExitChoice ShowExitDialog(ZufyUI::Window& owner, const std::vector<UnsavedFileEntry>& unsavedFiles)
+    {
+        return ShowUnsavedFilesDialog(owner, unsavedFiles,
+            L"退出 EasyPad", L"有文档尚未保存，是否在退出前保存所有修改？", L"保存并退出");
+    }
+
+    ExitChoice ShowCloseTabsDialog(ZufyUI::Window& owner, const std::vector<UnsavedFileEntry>& unsavedFiles)
+    {
+        return ShowUnsavedFilesDialog(owner, unsavedFiles,
+            L"关闭标签", L"有标签尚未保存，是否在关闭前保存所有修改？", L"保存并关闭");
     }
 
     namespace
