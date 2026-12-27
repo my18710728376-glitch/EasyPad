@@ -465,4 +465,652 @@ namespace easypad
         }
         return block;
     }
+
+    namespace
+    {
+        std::string_view sourceLineView(const std::string& markdown, const SourceLine& line)
+        {
+            return std::string_view(markdown).substr(line.begin, line.contentEnd - line.begin);
+        }
+
+        std::string_view trimViews(std::string_view text)
+        {
+            std::size_t first = 0;
+            while (first < text.size() && (text[first] == ' ' || text[first] == '\t'))
+            {
+                ++first;
+            }
+            std::size_t last = text.size();
+            while (last > first && (text[last - 1] == ' ' || text[last - 1] == '\t'))
+            {
+                --last;
+            }
+            return text.substr(first, last - first);
+        }
+
+        bool isBlankView(std::string_view text)
+        {
+            for (const char ch : text)
+            {
+                if (ch != ' ' && ch != '\t')
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        int leadingIndent(std::string_view text)
+        {
+            int width = 0;
+            for (const char ch : text)
+            {
+                if (ch == ' ')
+                {
+                    ++width;
+                }
+                else if (ch == '\t')
+                {
+                    width += 4 - (width % 4);
+                }
+                else
+                {
+                    break;
+                }
+            }
+            return width;
+        }
+
+        bool isAtxHeadingLine(std::string_view text)
+        {
+            std::size_t pos = 0;
+            while (pos < text.size() && text[pos] == ' ' && pos < 3)
+            {
+                ++pos;
+            }
+            std::size_t hashes = 0;
+            while (pos + hashes < text.size() && text[pos + hashes] == '#')
+            {
+                ++hashes;
+            }
+            if (hashes < 1 || hashes > 6)
+            {
+                return false;
+            }
+            return pos + hashes == text.size() || text[pos + hashes] == ' '
+                || text[pos + hashes] == '\t';
+        }
+
+        bool isSetextUnderline(std::string_view text)
+        {
+            std::size_t pos = 0;
+            while (pos < text.size() && text[pos] == ' ' && pos < 3)
+            {
+                ++pos;
+            }
+            if (pos >= text.size() || (text[pos] != '=' && text[pos] != '-'))
+            {
+                return false;
+            }
+            const char marker = text[pos];
+            std::size_t count = 0;
+            while (pos < text.size() && text[pos] == marker)
+            {
+                ++pos;
+                ++count;
+            }
+            while (pos < text.size() && (text[pos] == ' ' || text[pos] == '\t'))
+            {
+                ++pos;
+            }
+            return count >= 1 && pos == text.size();
+        }
+
+        bool isThematicBreakLine(std::string_view text)
+        {
+            std::size_t pos = 0;
+            while (pos < text.size() && text[pos] == ' ' && pos < 3)
+            {
+                ++pos;
+            }
+            if (pos < text.size() && text[pos] == ' ')
+            {
+                return false;
+            }
+            char marker = 0;
+            int count = 0;
+            for (; pos < text.size(); ++pos)
+            {
+                const char ch = text[pos];
+                if (ch == ' ' || ch == '\t')
+                {
+                    continue;
+                }
+                if (ch != '*' && ch != '-' && ch != '_')
+                {
+                    return false;
+                }
+                if (marker == 0)
+                {
+                    marker = ch;
+                }
+                else if (ch != marker)
+                {
+                    return false;
+                }
+                ++count;
+            }
+            return count >= 3;
+        }
+
+        bool isQuoteLineView(std::string_view text)
+        {
+            std::size_t pos = 0;
+            while (pos < text.size() && text[pos] == ' ' && pos < 3)
+            {
+                ++pos;
+            }
+            return pos < text.size() && text[pos] == '>';
+        }
+
+        struct ListMarkerInfo
+        {
+            bool valid = false;
+            int indent = 0;
+            int contentIndent = 0;
+        };
+
+        ListMarkerInfo parseListMarkerInfo(std::string_view text)
+        {
+            ListMarkerInfo info;
+            std::size_t pos = 0;
+            int indent = 0;
+            while (pos < text.size() && (text[pos] == ' ' || text[pos] == '\t'))
+            {
+                indent += text[pos] == ' ' ? 1 : 4;
+                ++pos;
+            }
+            if (pos >= text.size())
+            {
+                return info;
+            }
+            std::size_t markerEnd = pos;
+            const char ch = text[pos];
+            if (ch == '-' || ch == '+' || ch == '*')
+            {
+                // 整行仅由同一符号与空白组成时是分割线，不是列表项。
+                bool uniform = true;
+                int markerCount = 0;
+                for (std::size_t i = pos; i < text.size(); ++i)
+                {
+                    if (text[i] == ch)
+                    {
+                        ++markerCount;
+                    }
+                    else if (text[i] != ' ' && text[i] != '\t')
+                    {
+                        uniform = false;
+                        break;
+                    }
+                }
+                if (uniform && markerCount >= 3)
+                {
+                    return info;
+                }
+                markerEnd = pos + 1;
+            }
+            else if (ch >= '0' && ch <= '9')
+            {
+                std::size_t digits = pos;
+                while (digits < text.size() && text[digits] >= '0' && text[digits] <= '9'
+                    && digits - pos < 9)
+                {
+                    ++digits;
+                }
+                if (digits >= text.size() || (text[digits] != '.' && text[digits] != ')'))
+                {
+                    return info;
+                }
+                markerEnd = digits + 1;
+            }
+            else
+            {
+                return info;
+            }
+            if (markerEnd >= text.size()
+                || (text[markerEnd] != ' ' && text[markerEnd] != '\t'))
+            {
+                return info;
+            }
+            std::size_t content = markerEnd;
+            while (content < text.size() && (text[content] == ' ' || text[content] == '\t'))
+            {
+                ++content;
+            }
+            info.valid = true;
+            info.indent = indent;
+            info.contentIndent = indent + static_cast<int>(content - pos);
+            return info;
+        }
+
+        bool isTableDelimiterView(std::string_view text)
+        {
+            if (text.find('|') == std::string_view::npos)
+            {
+                return false;
+            }
+            const std::string_view trimmed = trimViews(text);
+            bool anyCell = false;
+            std::size_t pos = 0;
+            while (pos <= trimmed.size())
+            {
+                const std::size_t pipe = trimmed.find('|', pos);
+                const std::string_view cell = trimViews(pipe == std::string_view::npos
+                    ? trimmed.substr(pos) : trimmed.substr(pos, pipe - pos));
+                if (!cell.empty())
+                {
+                    std::size_t i = 0;
+                    if (cell[i] == ':')
+                    {
+                        ++i;
+                    }
+                    std::size_t dashes = 0;
+                    while (i < cell.size() && cell[i] == '-')
+                    {
+                        ++i;
+                        ++dashes;
+                    }
+                    if (i < cell.size() && cell[i] == ':')
+                    {
+                        ++i;
+                    }
+                    if (dashes == 0 || i != cell.size())
+                    {
+                        return false;
+                    }
+                    anyCell = true;
+                }
+                else if (pos != 0 && pipe == std::string_view::npos)
+                {
+                    break;
+                }
+                if (pipe == std::string_view::npos)
+                {
+                    break;
+                }
+                pos = pipe + 1;
+            }
+            return anyCell;
+        }
+
+        bool hasTablePipe(std::string_view text)
+        {
+            return text.find('|') != std::string_view::npos && !isBlankView(text);
+        }
+
+        bool isFootnoteDefinitionLine(std::string_view text)
+        {
+            std::size_t pos = 0;
+            while (pos < text.size() && text[pos] == ' ' && pos < 3)
+            {
+                ++pos;
+            }
+            if (pos + 2 >= text.size() || text[pos] != '[' || text[pos + 1] != '^')
+            {
+                return false;
+            }
+            const std::size_t close = text.find(']', pos + 2);
+            return close != std::string_view::npos && close + 1 < text.size()
+                && text[close + 1] == ':';
+        }
+    }
+
+    MarkdownEditBlock findEditableMarkdownBlockAt(const std::string& markdown,
+        std::size_t offset)
+    {
+        MarkdownEditBlock result;
+        if (markdown.empty() || offset >= markdown.size())
+        {
+            return result;
+        }
+        const std::vector<SourceLine> lines = splitSourceLines(markdown);
+        if (lines.empty())
+        {
+            return result;
+        }
+        std::size_t lineIndex = 0;
+        {
+            std::size_t lo = 0;
+            std::size_t hi = lines.size();
+            while (lo < hi)
+            {
+                const std::size_t mid = (lo + hi) / 2;
+                if (lines[mid].begin <= offset)
+                {
+                    lo = mid + 1;
+                }
+                else
+                {
+                    hi = mid;
+                }
+            }
+            lineIndex = lo == 0 ? 0 : lo - 1;
+            if (lineIndex >= lines.size())
+            {
+                lineIndex = lines.size() - 1;
+            }
+        }
+        const auto viewAt = [&markdown, &lines](std::size_t index)
+        {
+            return sourceLineView(markdown, lines[index]);
+        };
+        const auto isBlockStarter = [&](std::size_t index)
+        {
+            const std::string_view view = viewAt(index);
+            return parseFence(markdown, lines[index]).valid || isAtxHeadingLine(view)
+                || isQuoteLineView(view) || isThematicBreakLine(view)
+                || parseListMarkerInfo(view).valid || isTableDelimiterView(view);
+        };
+
+        // 围栏代码块（含普通代码块与 Mermaid 图表）。
+        for (std::size_t i = 0; i < lines.size();)
+        {
+            const FenceInfo open = parseFence(markdown, lines[i]);
+            if (!open.valid)
+            {
+                ++i;
+                continue;
+            }
+            const int endLine = findFenceEnd(markdown, lines, i, open);
+            if (lineIndex >= i && (endLine < 0
+                || lineIndex <= static_cast<std::size_t>(endLine)))
+            {
+                result.valid = true;
+                result.kind = MarkdownEditBlockKind::CODE;
+                result.start = lines[i].begin;
+                result.end = endLine >= 0
+                    ? lines[static_cast<std::size_t>(endLine)].contentEnd
+                    : lines.back().contentEnd;
+                return result;
+            }
+            i = endLine >= 0 ? static_cast<std::size_t>(endLine) + 1 : lines.size();
+        }
+
+        // 引用块：连续的 `>` 行连同其惰性续行作为一个引用块编辑。
+        {
+            std::size_t first = lineIndex;
+            bool inQuote = isQuoteLineView(viewAt(first));
+            if (!inQuote)
+            {
+                std::size_t probe = first;
+                while (probe > 0 && !isBlankView(viewAt(probe - 1))
+                    && !isBlockStarter(probe - 1))
+                {
+                    --probe;
+                    if (isQuoteLineView(viewAt(probe)))
+                    {
+                        first = probe;
+                        inQuote = true;
+                        break;
+                    }
+                }
+            }
+            if (inQuote)
+            {
+                while (first > 0 && isQuoteLineView(viewAt(first - 1)))
+                {
+                    --first;
+                }
+                std::size_t last = std::max(first, lineIndex);
+                while (last + 1 < lines.size())
+                {
+                    const std::string_view next = viewAt(last + 1);
+                    if (isBlankView(next))
+                    {
+                        break;
+                    }
+                    if (isQuoteLineView(next))
+                    {
+                        ++last;
+                        continue;
+                    }
+                    if (isBlockStarter(last + 1))
+                    {
+                        break;
+                    }
+                    ++last;
+                }
+                result.valid = true;
+                result.kind = MarkdownEditBlockKind::QUOTE;
+                result.start = lines[first].begin;
+                result.end = lines[last].contentEnd;
+                return result;
+            }
+        }
+
+        // GFM 表格：定位分隔行后向前后扩展表头与数据行。
+        {
+            std::size_t delimiter = std::string::npos;
+            if (lineIndex + 1 < lines.size() && isTableDelimiterView(viewAt(lineIndex + 1))
+                && hasTablePipe(viewAt(lineIndex)))
+            {
+                delimiter = lineIndex + 1;
+            }
+            else
+            {
+                std::size_t probe = lineIndex;
+                while (true)
+                {
+                    if (isTableDelimiterView(viewAt(probe)))
+                    {
+                        delimiter = probe;
+                        break;
+                    }
+                    if (!hasTablePipe(viewAt(probe)) || probe == 0)
+                    {
+                        break;
+                    }
+                    --probe;
+                }
+            }
+            if (delimiter != std::string::npos && delimiter > 0
+                && !isBlankView(viewAt(delimiter - 1)))
+            {
+                std::size_t last = delimiter;
+                while (last + 1 < lines.size() && hasTablePipe(viewAt(last + 1))
+                    && !isBlockStarter(last + 1))
+                {
+                    ++last;
+                }
+                if (lineIndex >= delimiter - 1 && lineIndex <= last)
+                {
+                    result.valid = true;
+                    result.kind = MarkdownEditBlockKind::TABLE;
+                    result.start = lines[delimiter - 1].begin;
+                    result.end = lines[last].contentEnd;
+                    return result;
+                }
+            }
+        }
+
+        // 缩进代码块（4 空格 / Tab 开头）。
+        if (leadingIndent(viewAt(lineIndex)) >= 4)
+        {
+            std::size_t first = lineIndex;
+            while (first > 0 && !isBlankView(viewAt(first - 1))
+                && leadingIndent(viewAt(first - 1)) >= 4)
+            {
+                --first;
+            }
+            std::size_t last = lineIndex;
+            while (last + 1 < lines.size()
+                && (isBlankView(viewAt(last + 1)) || leadingIndent(viewAt(last + 1)) >= 4))
+            {
+                ++last;
+            }
+            while (last > first && isBlankView(viewAt(last)))
+            {
+                --last;
+            }
+            if (leadingIndent(viewAt(first)) >= 4)
+            {
+                result.valid = true;
+                result.kind = MarkdownEditBlockKind::CODE;
+                result.start = lines[first].begin;
+                result.end = lines[last].contentEnd;
+                return result;
+            }
+        }
+
+        // Setext 标题：两行（正文 + ===/--- 下划线）。
+        if (isSetextUnderline(viewAt(lineIndex)) && lineIndex > 0
+            && !isBlankView(viewAt(lineIndex - 1)) && !isBlockStarter(lineIndex - 1))
+        {
+            result.valid = true;
+            result.kind = MarkdownEditBlockKind::HEADING;
+            result.start = lines[lineIndex - 1].begin;
+            result.end = lines[lineIndex].contentEnd;
+            return result;
+        }
+        if (lineIndex + 1 < lines.size() && !isBlankView(viewAt(lineIndex))
+            && !isBlockStarter(lineIndex) && isSetextUnderline(viewAt(lineIndex + 1)))
+        {
+            result.valid = true;
+            result.kind = MarkdownEditBlockKind::HEADING;
+            result.start = lines[lineIndex].begin;
+            result.end = lines[lineIndex + 1].contentEnd;
+            return result;
+        }
+
+        // 分隔线（出现在段落行之后时为 Setext 标题，已在上面优先处理）。
+        if (isThematicBreakLine(viewAt(lineIndex)))
+        {
+            result.valid = true;
+            result.kind = MarkdownEditBlockKind::HORIZONTAL_RULE;
+            result.start = lines[lineIndex].begin;
+            result.end = lines[lineIndex].contentEnd;
+            return result;
+        }
+
+        // 列表项：编辑当前项（含其缩进的续行与嵌套子项）。
+        {
+            std::size_t itemStart = std::string::npos;
+            if (parseListMarkerInfo(viewAt(lineIndex)).valid)
+            {
+                itemStart = lineIndex;
+            }
+            else
+            {
+                std::size_t probe = lineIndex;
+                while (probe > 0)
+                {
+                    --probe;
+                    const std::string_view previous = viewAt(probe);
+                    if (isBlankView(previous))
+                    {
+                        break;
+                    }
+                    if (parseListMarkerInfo(previous).valid)
+                    {
+                        itemStart = probe;
+                        break;
+                    }
+                    if (isBlockStarter(probe))
+                    {
+                        break;
+                    }
+                }
+            }
+            if (itemStart != std::string::npos)
+            {
+                const ListMarkerInfo marker = parseListMarkerInfo(viewAt(itemStart));
+                std::size_t last = itemStart;
+                for (std::size_t k = itemStart + 1; k < lines.size(); ++k)
+                {
+                    const std::string_view current = viewAt(k);
+                    if (isBlankView(current))
+                    {
+                        std::size_t next = k + 1;
+                        while (next < lines.size() && isBlankView(viewAt(next)))
+                        {
+                            ++next;
+                        }
+                        if (next < lines.size() && marker.contentIndent > 0
+                            && leadingIndent(viewAt(next)) >= marker.contentIndent)
+                        {
+                            k = next - 1;
+                            continue;
+                        }
+                        break;
+                    }
+                    const ListMarkerInfo nextMarker = parseListMarkerInfo(current);
+                    if (nextMarker.valid && nextMarker.indent <= marker.indent)
+                    {
+                        break;
+                    }
+                    if (nextMarker.valid && nextMarker.indent > marker.indent)
+                    {
+                        last = k;
+                        continue;
+                    }
+                    const int indentation = leadingIndent(current);
+                    if (indentation >= marker.contentIndent || indentation > marker.indent)
+                    {
+                        last = k;
+                        continue;
+                    }
+                    if (isBlockStarter(k))
+                    {
+                        break;
+                    }
+                    last = k;   // 列表项的惰性续行
+                }
+                result.valid = true;
+                result.kind = MarkdownEditBlockKind::LIST;
+                result.start = lines[itemStart].begin;
+                result.end = lines[last].contentEnd;
+                return result;
+            }
+        }
+
+        // ATX 标题：单行。
+        if (isAtxHeadingLine(viewAt(lineIndex)))
+        {
+            result.valid = true;
+            result.kind = MarkdownEditBlockKind::HEADING;
+            result.start = lines[lineIndex].begin;
+            result.end = lines[lineIndex].contentEnd;
+            return result;
+        }
+
+        // 段落（含脚注定义）与连续行合并。
+        std::size_t first = lineIndex;
+        while (first > 0)
+        {
+            const std::string_view previous = viewAt(first - 1);
+            if (isBlankView(previous) || isBlockStarter(first - 1)
+                || isTableDelimiterView(previous) || isSetextUnderline(previous))
+            {
+                break;
+            }
+            --first;
+        }
+        std::size_t last = lineIndex;
+        while (last + 1 < lines.size())
+        {
+            const std::string_view next = viewAt(last + 1);
+            if (isBlankView(next) || isBlockStarter(last + 1)
+                || isTableDelimiterView(next) || isSetextUnderline(next))
+            {
+                break;
+            }
+            ++last;
+        }
+        result.valid = true;
+        result.kind = isFootnoteDefinitionLine(viewAt(first))
+            ? MarkdownEditBlockKind::FOOTNOTE : MarkdownEditBlockKind::PARAGRAPH;
+        result.start = lines[first].begin;
+        result.end = lines[last].contentEnd;
+        return result;
+    }
 }

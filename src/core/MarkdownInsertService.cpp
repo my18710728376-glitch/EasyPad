@@ -1385,4 +1385,103 @@ namespace easypad
         result += baseIndent + ticks;
         return result;
     }
+
+    TableEditPermission evaluateTableEditPermission(const TableEditContext& context)
+    {
+        if (!context.markdownDocument)
+        {
+            return TableEditPermission::UNSUPPORTED_DOCUMENT;
+        }
+        if (context.documentLocked)
+        {
+            return TableEditPermission::DOCUMENT_IS_LOCKED;
+        }
+        if (context.hasFilePath)
+        {
+            if (context.fileReadOnly)
+            {
+                return TableEditPermission::FILE_IS_READ_ONLY;
+            }
+            if (!context.fileWritable)
+            {
+                return TableEditPermission::FILE_IS_NOT_WRITABLE;
+            }
+        }
+        return TableEditPermission::PERMITTED;
+    }
+
+    std::string normalizeTableCellText(const std::string& raw)
+    {
+        std::string singleLine;
+        singleLine.reserve(raw.size());
+        for (std::size_t i = 0; i < raw.size(); ++i)
+        {
+            const char ch = raw[i];
+            if (ch == '\r')
+            {
+                if (i + 1 < raw.size() && raw[i + 1] == '\n')
+                {
+                    ++i;
+                }
+                if (!singleLine.empty() && singleLine.back() != ' ')
+                {
+                    singleLine.push_back(' ');
+                }
+            }
+            else if (ch == '\n' || ch == '\t')
+            {
+                if (!singleLine.empty() && singleLine.back() != ' ')
+                {
+                    singleLine.push_back(' ');
+                }
+            }
+            else
+            {
+                singleLine.push_back(ch);
+            }
+        }
+        const std::string trimmed = trim(singleLine);
+        std::string escaped;
+        escaped.reserve(trimmed.size() + 4);
+        for (std::size_t i = 0; i < trimmed.size(); ++i)
+        {
+            if (trimmed[i] == '|')
+            {
+                std::size_t backslashes = 0;
+                for (std::size_t j = i; j > 0 && trimmed[j - 1] == '\\'; --j)
+                {
+                    ++backslashes;
+                }
+                if ((backslashes % 2) == 0)
+                {
+                    escaped.push_back('\\');
+                }
+            }
+            escaped.push_back(trimmed[i]);
+        }
+        return escaped;
+    }
+
+    bool updateTableGridCell(TableGrid& grid, int row, int column, const std::string& raw,
+        std::string* normalizedOut)
+    {
+        if (row < 0 || row >= static_cast<int>(grid.cells.size()) || column < 0
+            || column >= grid.columns)
+        {
+            return false;
+        }
+        TableGridCell& cell = grid.cells[static_cast<std::size_t>(row)]
+            [static_cast<std::size_t>(column)];
+        if (cell.covered)
+        {
+            return false;
+        }
+        const std::string normalized = normalizeTableCellText(raw);
+        cell.text = normalized;
+        if (normalizedOut != nullptr)
+        {
+            *normalizedOut = normalized;
+        }
+        return true;
+    }
 }

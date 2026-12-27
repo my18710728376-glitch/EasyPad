@@ -39,6 +39,7 @@ namespace easypad
     class SidebarToggleIcon;
     class SymbolRowElement;
     class InlineSourceTextEdit;
+    class TableCellTextEdit;
 
     /** @brief 主窗口：拦截系统消息，用于「跟随系统明暗」的实时切换。 */
     class AppWindow final : public ZufyUI::Window
@@ -223,6 +224,20 @@ namespace easypad
         void OnPreviewTableAppend(int tableId, int axis);
         /** @brief 删除预览表格中选中的行/列：二次确认后写回源码并重渲染。 */
         void OnPreviewTableDelete();
+        /** @brief 双击预览表格中的单元格：权限检查通过后进入单元格原地编辑。 */
+        void OnPreviewTableCellDoubleClicked(int tableId, int row, int column);
+        /** @brief 在预览表格的指定单元格上启动原地编辑覆盖层。 */
+        void StartTableCellEdit(int tableId, int row, int column);
+        /** @brief 结束表格单元格编辑：写回源码并立即重渲染；cancel=true 放弃草稿。返回是否成功提交。 */
+        bool FinishTableCellEdit(bool cancel = false);
+        /** @brief 提交表格单元格编辑后自动保存到磁盘并给出保存状态反馈。 */
+        void SaveTableCellEditToDisk(TextDocument& document);
+        /** @brief 检查当前文档是否具备修改表格内容的权限（Markdown / 锁定 / 文件只读或不可写）。 */
+        TableEditPermission CheckTableCellEditPermission(const TextDocument& document) const;
+        /** @brief 按当前表格编辑状态设置覆盖层编辑器字体与配色。 */
+        void StyleTableCellEditor();
+        /** @brief 在状态栏显示临时提示（保存成功 / 失败 / 权限拒绝），自动隐藏。 */
+        void ShowStatusFeedback(const std::wstring& text, bool error, bool warning = false);
         /** @brief 切换预览中指定代码块的折叠 / 展开状态（仅影响预览，不改源码）。 */
         void TogglePreviewCodeFold(int blockId);
         /** @brief 预览表格右键菜单：有选中行列时提供删除入口。 */
@@ -338,6 +353,11 @@ namespace easypad
         std::shared_ptr<ZufyUI::Image> LoadPreviewImage(const std::string& source);
         /** @brief 纯文本渲染视图被点击：切换到该处的源码编辑（同一区域，无分栏）。 */
         void OnPreviewClicked(int previewPos);
+        /** @brief 开关预览模式下的所见即所得块编辑；开启时确保 Markdown 文档处于仅预览视图。 */
+        void SetWysiwygEnabled(bool enabled);
+        /** @brief 在预览中就地编辑指定 Markdown 源块（源码编辑卡片 + 点击外部写回重渲染）。 */
+        void StartInlineBlockEdit(std::size_t sourceStart, std::size_t sourceEnd,
+            const std::wstring& label);
         /** @brief 按渲染行定位源码位置并进入纯文本编辑状态。 */
         void BeginTxtSourceEditing(int previewLine);
         void ToggleWrap();
@@ -484,6 +504,9 @@ namespace easypad
         struct InlineObjectEditState
         {
             bool active = false;
+            /** @brief true 表示编辑普通 Markdown 源块（所见即所得模式），false 表示公式 / Mermaid 对象。 */
+            bool blockEdit = false;
+            std::wstring blockLabel;
             MarkdownObjectKind kind = MarkdownObjectKind::MATH_DISPLAY;
             std::size_t sourceStart = std::string::npos;
             std::size_t sourceEnd = std::string::npos;
@@ -495,6 +518,20 @@ namespace easypad
         };
         InlineObjectEditState inlineEdit_;
         bool inlineUpdatingSource_ = false;
+        /** @brief 预览表格单元格原地编辑状态：编辑框覆盖在目标单元格上方，提交后立即写回并保存。 */
+        struct TableCellEditState
+        {
+            bool active = false;
+            int tableId = -1;
+            int row = 0;
+            int column = 0;
+            bool header = false;
+            std::size_t tableStart = std::string::npos;
+            std::size_t tableEnd = std::string::npos;
+            std::string originalText;
+        };
+        TableCellEditState tableCellEdit_;
+        std::shared_ptr<TableCellTextEdit> tableCellEditor_;
         /** @brief 编辑器自定义纵向滚动条：与预览使用同一 ScrollBar 实现与主题色。 */
         std::shared_ptr<ZufyUI::ScrollBar> editorScroll_;
         /** @brief 工作区行：左侧历史文件侧边栏 + 编辑/预览工作区 + 右侧大纲侧边栏。 */
@@ -610,6 +647,8 @@ namespace easypad
         std::map<int, PreviewMermaidRange> previewMermaidRanges_;
         /** @brief 预览折叠块标题行对应的 `<details>` 源码偏移（键为预览输出行索引）。 */
         std::map<int, std::size_t> previewDetailsMarkers_;
+        /** @brief 预览输出行对应的源文本起始字节偏移（所见即所得点击定位可编辑块）。 */
+        std::map<int, std::size_t> previewLineSourceOffsets_;
         /** @brief 当前预览中被用户折叠的 `<details>` 标签字节偏移（不改源码）。 */
         std::set<std::size_t> collapsedDetailsOffsets_;
         /** @brief 当前预览中被用户手动展开的代码块 blockId；未记录的代码块默认折叠（仅影响预览，不改源码）。 */
@@ -651,6 +690,9 @@ namespace easypad
         std::shared_ptr<ZufyUI::Label> statusWordsLabel_;
         std::shared_ptr<ZufyUI::Label> statusSelectionLabel_;
         std::shared_ptr<ZufyUI::Label> statusIssuesLabel_;
+        /** @brief 状态栏左侧临时提示（表格修改保存成功 / 失败 / 权限拒绝），由定时器自动隐藏。 */
+        std::shared_ptr<ZufyUI::Label> statusFeedbackLabel_;
+        std::shared_ptr<ZufyUI::Timer> statusFeedbackTimer_;
 
         std::shared_ptr<ZufyUI::Button> newTextButton_;
         std::shared_ptr<ZufyUI::Button> newMarkdownButton_;
@@ -723,6 +765,10 @@ namespace easypad
         bool txtEditing_ = false;
         /** @brief 左侧内容已变更、右侧预览需要在下一次内容定时器中重建。 */
         bool previewNeedsRefresh_ = true;
+        /** @brief 所见即所得模式：预览模式下点击任意 Markdown 块即可就地编辑并写回。 */
+        bool wysiwygEnabled_ = true;
+        /** @brief 视图菜单中的「所见即所得模式」勾选项，随状态同步。 */
+        std::shared_ptr<ZufyUI::MenuItem> wysiwygMenuItem_;
         /** @brief Ctrl 键按下状态标识：由窗口键盘消息更新，并在滚轮事件中与系统键态同步。 */
         bool previewCtrlKeyDown_ = false;
         /** @brief Markdown 预览基础字号（px / DIP），默认 17，Ctrl+滚轮可在 12–32 间缩放。 */

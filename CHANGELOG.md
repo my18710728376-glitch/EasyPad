@@ -5,6 +5,8 @@
 ### 功能增强
 
 - Markdown 扩展渲染统一为始终启用：任务列表、数学公式、图片展示与 Mermaid 流程图不再提供独立开关，「设置」菜单移除「Markdown 渲染」子菜单；`settings.json` 不再读写 `markdown` 字段，旧版本遗留的开关配置在加载时忽略、保存设置后自动清除。`MarkdownRenderOptions` 仅保留 `<details>` 折叠状态等运行时选项。
+- 所见即所得模式：Markdown 仅预览模式下默认开启，点击预览中的任意可编辑块（标题、段落、列表项、引用块、代码块、图片所在段落、脚注定义）即在原位展开带行号的 Markdown 源码编辑卡片，卡片高度随内容行数自适应并支持复制草稿；编辑完成后点击卡片外其他区域、切换标签 / 视图、保存或关闭窗口时，草稿作为单个撤销步骤写回源码（保留原块 CRLF / LF 换行风格）并立即重新渲染预览，按顶部行锚点保持阅读位置；`Esc` 完成当前块编辑，`Ctrl+Shift+W` 或「视图 / 格式 → Markdown 视图 → 所见即所得模式」可开关。公式 / Mermaid 图表、任务复选框、链接、`<details>` 折叠与代码块复制 / 折叠按钮保持既有交互优先。
+- 表格单元格实时编辑与保存反馈：在 Markdown 预览中双击表格单元格（含表头，合并单元格自动定位锚点）即在单元格上方展开原地编辑框，直接修改该单元格的 Markdown 文本；`Enter` 或点击编辑框外任意区域提交并立即写回源码、重新渲染预览并保持滚动位置（无需刷新或重新加载文档），`Tab` / `Shift+Tab` 提交并移动到相邻可编辑单元格，`Esc` 取消。提交后自动保存到磁盘：成功时状态栏显示「已保存表格修改」，失败时保留未保存状态并提示具体错误原因，未命名文档提示按 `Ctrl+S` 保存；单元格内换行与制表符折叠为空格、竖线自动转义，其余单元格 / 合并跨度 / 对齐保持不变。编辑前执行权限控制：仅 Markdown 文档、文件非只读且当前用户具备写权限时允许修改表格内容（行列追加 / 删除同样受控），拒绝时在状态栏提示原因。
 
 ### 修复
 
@@ -13,12 +15,12 @@
 
 ### 测试
 
-- 测试集包含 110 个测试用例（6871 项断言）：移除数学公式、任务列表、图片与 Mermaid 四组「独立开关」断言，改为校验预览构建不再接受开关且四类扩展始终渲染；设置测试校验旧版 `markdown` 开关被忽略且保存后不再写回 `settings.json`；全套测试通过。
+- 测试集包含 112 个测试用例（6933 项断言）：新增所见即所得核心测试，覆盖预览行源偏移、按源偏移定位段落 / Setext 与 ATX 标题 / 列表项（含嵌套子项）/ 引用块 / 围栏与缩进代码块 / GFM 表格 / 脚注定义源块、CRLF 文档块范围以及替换后保留块间空行并正常重渲染；新增表格实时编辑测试，覆盖权限判定矩阵（非 Markdown / 文档锁定 / 文件只读 / 无写权限 / 未命名文档放行）、单元格文本规范化（换行与制表折叠、竖线转义）以及网格写回后重新解析与预览渲染；移除数学公式、任务列表、图片与 Mermaid 四组「独立开关」断言，改为校验预览构建不再接受开关且四类扩展始终渲染；设置测试校验旧版 `markdown` 开关被忽略且保存后不再写回 `settings.json`；全套测试通过。
 
 ### 维护
 
 - 版本号升级至 2.6.0：README「当前版本」、关于对话框版本标识（`v2.6.0`）、远程图片请求 User-Agent（`EasyPad/2.6.0`）与内置扩展 `easypad.core` 版本同步。
-- 内部调整：`MarkdownRenderOptions` 移除 `taskLists` / `math` / `images` / `mermaid` 字段；`ThemeSystem` 移除 `MarkdownOptions` / `SetMarkdownOptions` 与开关持久化；`App` 移除 `ApplyMarkdownOptions` 及设置菜单开关绑定。
+- 内部调整：`MarkdownRenderOptions` 移除 `taskLists` / `math` / `images` / `mermaid` 字段；`ThemeSystem` 移除 `MarkdownOptions` / `SetMarkdownOptions` 与开关持久化；`App` 移除 `ApplyMarkdownOptions` 及设置菜单开关绑定；`PreviewLine` 新增 `sourceStart` / `sourceEnd`，`MarkdownObjectRanges` 新增 `findEditableMarkdownBlockAt`，`App` 新增 `SetWysiwygEnabled` / `StartInlineBlockEdit` 与内联块编辑卡片分支，`PreviewConverted` 与 `App` 新增逐输出行源偏移映射供懒加载分块合并；`MarkdownInsertService` 新增 `evaluateTableEditPermission` / `normalizeTableCellText` / `updateTableGridCell`，`ZufyUI::TextEdit` 新增 `HitTestTableCellForEdit` / `TableCellRectForEdit`，`App` 新增 `TableCellTextEdit` 覆盖层、`CheckTableCellEditPermission` / `StartTableCellEdit` / `FinishTableCellEdit` / `SaveTableCellEditToDisk` 与状态栏临时保存反馈。
 
 ## 2.5.1 - 2026-12-25
 

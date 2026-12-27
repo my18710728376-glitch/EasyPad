@@ -1866,6 +1866,8 @@ namespace easypad
                     codePending_.clear();
                     continuationPrefix_.clear();
                     codeLanguage_.clear();
+                    pendingSourceStart_ = std::string::npos;
+                    pendingSourceEnd_ = std::string::npos;
                     if (detail != nullptr)
                     {
                         const auto* codeDetail = static_cast<const MD_BLOCK_CODE_DETAIL*>(detail);
@@ -2106,6 +2108,8 @@ namespace easypad
                     flushLine();
                     currentBlockId_ = -1;
                     inCode_ = false;
+                    pendingSourceStart_ = std::string::npos;
+                    pendingSourceEnd_ = std::string::npos;
                     if (lists_.empty() && quoteDepth_ == 0)
                     {
                         addBlankLine();
@@ -2373,6 +2377,7 @@ namespace easypad
                 {
                     return 0;
                 }
+                noteSourceRange(text, size);
 
                 if (hasFootnoteContext_ && inFootnoteDef_)
                 {
@@ -2524,6 +2529,45 @@ namespace easypad
             }
 
         private:
+            /** @brief 记录指向输入缓冲区的文本范围：当前行直接累计，代码行先寄存到换行输出时。 */
+            void noteSourceRange(const MD_CHAR* text, MD_SIZE size)
+            {
+                if (markdown_ == nullptr || text == nullptr || size == 0)
+                {
+                    return;
+                }
+                const MD_CHAR* begin = markdown_->data();
+                if (text < begin || text >= begin + markdown_->size())
+                {
+                    return;
+                }
+                const std::size_t start = static_cast<std::size_t>(text - begin);
+                const std::size_t end = std::min(markdown_->size(), start + static_cast<std::size_t>(size));
+                if (hasCurrent_)
+                {
+                    if (current_.sourceStart == std::string::npos || start < current_.sourceStart)
+                    {
+                        current_.sourceStart = start;
+                    }
+                    if (current_.sourceEnd == std::string::npos || end > current_.sourceEnd)
+                    {
+                        current_.sourceEnd = end;
+                    }
+                }
+                else if (inCode_ || (!inTable_ && !mermaidBlock_))
+                {
+                    // 紧凑列表项 / 懒建立行：文本先于 startLine 到达，暂存为待建行的源范围。
+                    if (pendingSourceStart_ == std::string::npos || start < pendingSourceStart_)
+                    {
+                        pendingSourceStart_ = start;
+                    }
+                    if (pendingSourceEnd_ == std::string::npos || end > pendingSourceEnd_)
+                    {
+                        pendingSourceEnd_ = end;
+                    }
+                }
+            }
+
             static int enterBlockCallback(MD_BLOCKTYPE type, void* detail, void* userData)
             {
                 return static_cast<PreviewBuilder*>(userData)->enterBlock(type, detail);
@@ -2670,6 +2714,11 @@ namespace easypad
                 current_.blockId = currentBlockId_;
                 current_.quoteId = currentQuoteId_;
                 current_.quoteDepth = quoteDepth_;
+                // 代码块文本在 onText 阶段缓冲、换行时才 emitCodeLine：把先前记录的行源范围移交到新行。
+                current_.sourceStart = pendingSourceStart_;
+                current_.sourceEnd = pendingSourceEnd_;
+                pendingSourceStart_ = std::string::npos;
+                pendingSourceEnd_ = std::string::npos;
                 currentStyle_ = style;
                 hasCurrent_ = true;
 
@@ -3416,6 +3465,9 @@ namespace easypad
             PreviewLineStyle currentStyle_ = PreviewLineStyle::PARAGRAPH;
             MarkdownRenderOptions options_;
             bool hasCurrent_ = false;
+            /** @brief 代码块中尚未换行输出的源文本范围。 */
+            std::size_t pendingSourceStart_ = std::string::npos;
+            std::size_t pendingSourceEnd_ = std::string::npos;
             bool allowLeadingBlank_ = false;
             bool inCode_ = false;
             bool inTable_ = false;

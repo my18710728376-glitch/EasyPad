@@ -56,6 +56,36 @@ namespace easypad
     std::string buildMermaidBlock(const std::string& source, const std::string& eol = "\n",
         const std::string& indent = {});
 
+    /** @brief 可编辑 Markdown 源块类型（所见即所得模式按块编辑时显示中文标签）。 */
+    enum class MarkdownEditBlockKind
+    {
+        PARAGRAPH,
+        HEADING,
+        LIST,
+        QUOTE,
+        CODE,
+        TABLE,
+        HORIZONTAL_RULE,
+        FOOTNOTE
+    };
+
+    /** @brief 源码中的一个可编辑 Markdown 块（字节范围不含末尾换行）。 */
+    struct MarkdownEditBlock
+    {
+        bool valid = false;
+        MarkdownEditBlockKind kind = MarkdownEditBlockKind::PARAGRAPH;
+        std::size_t start = std::string::npos;
+        std::size_t end = std::string::npos;
+    };
+
+    /**
+     * @brief 查找包含指定字节偏移的可编辑 Markdown 块（段落 / 标题 / 列表项 / 引用 / 代码 / 表格等）。
+     * @param markdown UTF-8 Markdown 源码。
+     * @param offset 源码字节偏移（通常来自预览行的 sourceStart）。
+     * @details 返回块的首行行首到末行行尾（不含行尾换行符），替换该区间即可保留块间空行。
+     */
+    MarkdownEditBlock findEditableMarkdownBlockAt(const std::string& markdown, std::size_t offset);
+
     /** @brief 用新源码重建原 Mermaid 块，保留缩进、换行符以及块后换行。 */
     std::string rebuildMermaidBlock(const std::string& markdown,
         const MarkdownMermaidRange& range, const std::string& source);

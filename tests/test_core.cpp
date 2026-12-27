@@ -5908,3 +5908,214 @@ TEST_CASE("HTML 导出：语义结构、表格、图片与文本转义", "[expor
     CHECK(darkHtml.find("color-scheme:dark") != std::string::npos);
     CHECK(darkHtml.find("<footer>") == std::string::npos);
 }
+
+TEST_CASE("Markdown 所见即所得：预览行源偏移与可编辑源块定位", "[markdown][wysiwyg]")
+{
+    using namespace easypad;
+
+    const std::string markdown =
+        "# 标题\n"
+        "\n"
+        "第一段第一行\n"
+        "第一段第二行\n"
+        "\n"
+        "- 项目一\n"
+        "  - 子项\n"
+        "- 项目二\n"
+        "\n"
+        "> 引用段落\n"
+        "\n"
+        "```cpp\n"
+        "int x = 1;\n"
+        "int y = 2;\n"
+        "```\n"
+        "\n"
+        "| 列 | 值 |\n"
+        "| --- | --- |\n"
+        "| a | b |\n";
+
+    const PreviewDocument document = buildMarkdownPreview(markdown);
+    const auto findLine = [&document](PreviewLineStyle style, const std::wstring& token)
+        -> const PreviewLine*
+    {
+        for (const PreviewLine& line : document.lines)
+        {
+            if (line.style != style)
+            {
+                continue;
+            }
+            std::wstring text;
+            for (const PreviewRun& run : line.runs)
+            {
+                text += run.text;
+            }
+            if (text.find(token) != std::wstring::npos)
+            {
+                return &line;
+            }
+        }
+        return nullptr;
+    };
+
+    const PreviewLine* heading = findLine(PreviewLineStyle::HEADING_1, L"标题");
+    REQUIRE(heading != nullptr);
+    REQUIRE(heading->sourceStart != std::string::npos);
+    const MarkdownEditBlock headingBlock = findEditableMarkdownBlockAt(markdown, heading->sourceStart);
+    CHECK(headingBlock.valid);
+    CHECK(headingBlock.kind == MarkdownEditBlockKind::HEADING);
+    CHECK(markdown.substr(headingBlock.start, headingBlock.end - headingBlock.start) == "# 标题");
+
+    const PreviewLine* paragraph = findLine(PreviewLineStyle::PARAGRAPH, L"第一段第一行");
+    REQUIRE(paragraph != nullptr);
+    REQUIRE(paragraph->sourceStart != std::string::npos);
+    CHECK(paragraph->sourceEnd > paragraph->sourceStart);
+    const MarkdownEditBlock paragraphBlock = findEditableMarkdownBlockAt(markdown, paragraph->sourceStart);
+    CHECK(paragraphBlock.kind == MarkdownEditBlockKind::PARAGRAPH);
+    CHECK(markdown.substr(paragraphBlock.start, paragraphBlock.end - paragraphBlock.start)
+        == "第一段第一行\n第一段第二行");
+
+    const PreviewLine* listItem = findLine(PreviewLineStyle::LIST_ITEM, L"项目一");
+    REQUIRE(listItem != nullptr);
+    REQUIRE(listItem->sourceStart != std::string::npos);
+    const MarkdownEditBlock listBlock = findEditableMarkdownBlockAt(markdown, listItem->sourceStart);
+    CHECK(listBlock.kind == MarkdownEditBlockKind::LIST);
+    CHECK(markdown.substr(listBlock.start, listBlock.end - listBlock.start)
+        == "- 项目一\n  - 子项");
+
+    const PreviewLine* quote = findLine(PreviewLineStyle::QUOTE, L"引用段落");
+    REQUIRE(quote != nullptr);
+    REQUIRE(quote->sourceStart != std::string::npos);
+    const MarkdownEditBlock quoteBlock = findEditableMarkdownBlockAt(markdown, quote->sourceStart);
+    CHECK(quoteBlock.kind == MarkdownEditBlockKind::QUOTE);
+    CHECK(markdown.substr(quoteBlock.start, quoteBlock.end - quoteBlock.start) == "> 引用段落");
+
+    const PreviewLine* codeLine = findLine(PreviewLineStyle::CODE, L"int x = 1;");
+    REQUIRE(codeLine != nullptr);
+    REQUIRE(codeLine->sourceStart != std::string::npos);
+    const MarkdownEditBlock codeBlock = findEditableMarkdownBlockAt(markdown, codeLine->sourceStart);
+    CHECK(codeBlock.kind == MarkdownEditBlockKind::CODE);
+    CHECK(markdown.substr(codeBlock.start, codeBlock.end - codeBlock.start)
+        == "```cpp\nint x = 1;\nint y = 2;\n```");
+
+    const std::size_t tableOffset = markdown.find("| a | b |");
+    REQUIRE(tableOffset != std::string::npos);
+    const MarkdownEditBlock tableBlock = findEditableMarkdownBlockAt(markdown, tableOffset);
+    CHECK(tableBlock.kind == MarkdownEditBlockKind::TABLE);
+    CHECK(markdown.substr(tableBlock.start, tableBlock.end - tableBlock.start)
+        == "| 列 | 值 |\n| --- | --- |\n| a | b |");
+
+    // 替换块范围后保留块间空行：剩余源码仍能正常解析。
+    const std::string updated = markdown.substr(0, paragraphBlock.start)
+        + "更新后的段落" + markdown.substr(paragraphBlock.end);
+    CHECK(updated.find("更新后的段落\n\n- 项目一") != std::string::npos);
+    const PreviewDocument updatedDoc = buildMarkdownPreview(updated);
+    bool hasUpdated = false;
+    for (const PreviewLine& line : updatedDoc.lines)
+    {
+        for (const PreviewRun& run : line.runs)
+        {
+            hasUpdated = hasUpdated || run.text.find(L"更新后的段落") != std::wstring::npos;
+        }
+    }
+    CHECK(hasUpdated);
+
+    // CRLF 文档：源块范围不包含行尾 \r\n，行内容保持完整。
+    const std::string crlf = "第一行\r\n第二行\r\n\r\n- 条目\r\n";
+    const MarkdownEditBlock crlfParagraph = findEditableMarkdownBlockAt(crlf, 0);
+    CHECK(crlfParagraph.kind == MarkdownEditBlockKind::PARAGRAPH);
+    CHECK(crlf.substr(crlfParagraph.start, crlfParagraph.end - crlfParagraph.start)
+        == "第一行\r\n第二行");
+    const std::size_t crlfListOffset = crlf.find("- 条目");
+    const MarkdownEditBlock crlfList = findEditableMarkdownBlockAt(crlf, crlfListOffset + 2);
+    CHECK(crlfList.kind == MarkdownEditBlockKind::LIST);
+    CHECK(crlf.substr(crlfList.start, crlfList.end - crlfList.start) == "- 条目");
+
+    // Setext 标题、缩进代码块与脚注定义。
+    const std::string special = "标题\n=====\n\n    code line\n\n[^1]: 脚注内容\n";
+    CHECK(findEditableMarkdownBlockAt(special, 0).kind == MarkdownEditBlockKind::HEADING);
+    CHECK(special.substr(findEditableMarkdownBlockAt(special, 0).start,
+        findEditableMarkdownBlockAt(special, 0).end - findEditableMarkdownBlockAt(special, 0).start)
+        == "标题\n=====");
+    const std::size_t indentedOffset = special.find("code line");
+    CHECK(findEditableMarkdownBlockAt(special, indentedOffset).kind == MarkdownEditBlockKind::CODE);
+    const std::size_t footnoteOffset = special.find("脚注内容");
+    CHECK(findEditableMarkdownBlockAt(special, footnoteOffset).kind == MarkdownEditBlockKind::FOOTNOTE);
+}
+
+TEST_CASE("表格实时编辑：权限判定、单元格规范化与网格写回", "[markdown][table][edit]")
+{
+    using namespace easypad;
+
+    TableEditContext context;
+    CHECK(evaluateTableEditPermission(context) == TableEditPermission::PERMITTED);
+
+    context.markdownDocument = false;
+    CHECK(evaluateTableEditPermission(context) == TableEditPermission::UNSUPPORTED_DOCUMENT);
+    context.markdownDocument = true;
+
+    context.documentLocked = true;
+    CHECK(evaluateTableEditPermission(context) == TableEditPermission::DOCUMENT_IS_LOCKED);
+    context.documentLocked = false;
+
+    // 未关联磁盘文件（未保存文档）不检查文件权限。
+    context.hasFilePath = true;
+    context.fileReadOnly = true;
+    context.fileWritable = false;
+    CHECK(evaluateTableEditPermission(context) == TableEditPermission::FILE_IS_READ_ONLY);
+
+    context.fileReadOnly = false;
+    CHECK(evaluateTableEditPermission(context) == TableEditPermission::FILE_IS_NOT_WRITABLE);
+
+    context.fileWritable = true;
+    CHECK(evaluateTableEditPermission(context) == TableEditPermission::PERMITTED);
+
+    context.hasFilePath = false;
+    context.fileReadOnly = true;
+    context.fileWritable = false;
+    CHECK(evaluateTableEditPermission(context) == TableEditPermission::PERMITTED);
+
+    CHECK(normalizeTableCellText("  新内容  ") == "新内容");
+    CHECK(normalizeTableCellText("第一行\r\n第二行\n\t第三列") == "第一行 第二行 第三列");
+    CHECK(normalizeTableCellText("a | b") == "a \\| b");
+    CHECK(normalizeTableCellText("a \\| b") == "a \\| b");
+    CHECK(normalizeTableCellText("a \\\\| b") == "a \\\\\\| b");
+    CHECK(normalizeTableCellText("   ") == "");
+
+    const std::string markdown =
+        "| 名称 | 值 |\n"
+        "| --- | ---: |\n"
+        "| 甲 | 1 |\n";
+    ParsedTable table;
+    REQUIRE(parseMarkdownTableAt(markdown, 0, table));
+    TableGrid grid = buildTableGrid(table);
+    std::string updated;
+    REQUIRE(updateTableGridCell(grid, 1, 1, "2 | 3\n4", &updated));
+    CHECK(updated == "2 \\| 3 4");
+    CHECK(grid.cells[1][1].text == "2 \\| 3 4");
+    CHECK_FALSE(updateTableGridCell(grid, -1, 0, "x"));
+    CHECK_FALSE(updateTableGridCell(grid, 0, 9, "x"));
+    grid.cells[1][0].covered = true;
+    CHECK_FALSE(updateTableGridCell(grid, 1, 0, "x"));
+    grid.cells[1][0].covered = false;
+
+    const std::string rebuilt = serializeTableGrid(grid, table.eol);
+    ParsedTable reparsed;
+    REQUIRE(parseMarkdownTableAt(rebuilt, 0, reparsed));
+    REQUIRE(reparsed.rows.size() == 2);
+    CHECK(reparsed.rows[0][0] == "名称");
+    CHECK(reparsed.rows[1][0] == "甲");
+    CHECK(reparsed.rows[1][1] == "2 | 3 4");
+    CHECK(reparsed.alignments[1] == TableAlignment::RIGHT);
+
+    // 预览模型能重新解析修改后的单元格文本，无需重新加载文档。
+    const PreviewDocument preview = buildMarkdownPreview(rebuilt);
+    bool foundUpdated = false;
+    for (const PreviewLine& line : preview.lines)
+    {
+        for (const PreviewRun& run : line.runs)
+        {
+            foundUpdated = foundUpdated || run.text.find(L"2 | 3 4") != std::wstring::npos;
+        }
+    }
+    CHECK(foundUpdated);
+}

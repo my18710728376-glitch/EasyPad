@@ -1002,6 +1002,7 @@ namespace easypad
             { L"显示/隐藏最近文件侧边栏", { L"Ctrl", L"Shift", L"L" } },
             { L"显示/隐藏侧边栏", { L"Ctrl", L"Shift", L"B" } },
             { L"切换预览", { L"Ctrl", L"Shift", L"V" } },
+            { L"所见即所得模式", { L"Ctrl", L"Shift", L"W" } },
             { L"自动换行", { L"Alt", L"Z" } },
             { L"全部折叠", { L"Alt", L"0" } },
             { L"全部展开", { L"Alt", L"Shift", L"0" } },

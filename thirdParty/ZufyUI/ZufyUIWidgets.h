@@ -9097,6 +9097,76 @@ namespace ZufyUI {
             tableDragging_ = false;
             RequestRepaint();
         }
+        /**
+         * @brief 命中结构化表格的可编辑单元格（支持合并单元格解析到锚点）。
+         * @param x,y 窗口坐标；tableId/row/column/header/cellRect 输出命中结果。
+         * @return 命中可编辑单元格返回 true；位于追加按钮激活带、表格外或合并覆盖槽位找不到锚点时返回 false。
+         */
+        bool HitTestTableCellForEdit(float x, float y, int& tableId, int& row, int& column,
+            Rect& cellRect, bool& header) {
+            int appendTableId = -1;
+            if (AppendAxisAtPoint(x, y, appendTableId) >= 0) return false;
+            const float originX = TableOriginX();
+            const float originY = TableOriginY();
+            for (const RichTableGrid& g : grids_) {
+                if (g.cells.empty() || !g.interactive) continue;
+                const int columns = (int)g.columnCells.size() - 1;
+                if (columns <= 0) continue;
+                TableGeometry geo;
+                if (!BuildTableGeometry(g, originX, originY, geo)) continue;
+                if (x < geo.left || x > geo.right || y < geo.top || y > geo.bottom) continue;
+                int c = clamp((int)(std::upper_bound(geo.xs.begin(), geo.xs.end(), x) - geo.xs.begin()) - 1,
+                    0, columns - 1);
+                int r = clamp((int)(std::upper_bound(geo.ys.begin(), geo.ys.end(), y) - geo.ys.begin()) - 1,
+                    0, g.rowCount - 1);
+                const RichTableCell& hitCell = g.cells[(size_t)r * (size_t)columns + (size_t)c];
+                if (hitCell.covered) {
+                    bool found = false;
+                    for (int rr = 0; rr < g.rowCount && !found; ++rr) {
+                        for (int cc = 0; cc < columns && !found; ++cc) {
+                            const RichTableCell& anchorCell = g.cells[(size_t)rr * (size_t)columns + (size_t)cc];
+                            if (anchorCell.covered) continue;
+                            const int rs = max(1, anchorCell.vspan);
+                            const int cs = max(1, anchorCell.hspan);
+                            if (r >= rr && r < rr + rs && c >= cc && c < cc + cs) {
+                                r = rr; c = cc; found = true;
+                            }
+                        }
+                    }
+                    if (!found) return false;
+                }
+                const RichTableCell& cell = g.cells[(size_t)r * (size_t)columns + (size_t)c];
+                const int c1 = min(columns, c + max(1, cell.hspan));
+                const int r1 = min(g.rowCount, r + max(1, cell.vspan));
+                cellRect = Rect(geo.xs[(size_t)c], geo.ys[(size_t)r],
+                    geo.xs[(size_t)c1] - geo.xs[(size_t)c],
+                    geo.ys[(size_t)r1] - geo.ys[(size_t)r]);
+                tableId = g.tableId;
+                row = r;
+                column = c;
+                header = r < g.headerRows;
+                return true;
+            }
+            return false;
+        }
+        /** @brief 查询指定表格单元格当前在窗口坐标系中的矩形（跟随滚动位置）。 */
+        bool TableCellRectForEdit(int tableId, int row, int column, Rect& cellRect, bool& header) {
+            const RichTableGrid* g = GridById(tableId);
+            if (!g) return false;
+            const int columns = (int)g->columnCells.size() - 1;
+            if (columns <= 0 || row < 0 || row >= g->rowCount || column < 0 || column >= columns) return false;
+            TableGeometry geo;
+            if (!BuildTableGeometry(*g, TableOriginX(), TableOriginY(), geo)) return false;
+            const RichTableCell& cell = g->cells[(size_t)row * (size_t)columns + (size_t)column];
+            if (cell.covered) return false;
+            const int c1 = min(columns, column + max(1, cell.hspan));
+            const int r1 = min(g->rowCount, row + max(1, cell.vspan));
+            cellRect = Rect(geo.xs[(size_t)column], geo.ys[(size_t)row],
+                geo.xs[(size_t)c1] - geo.xs[(size_t)column],
+                geo.ys[(size_t)r1] - geo.ys[(size_t)row]);
+            header = row < g->headerRows;
+            return true;
+        }
 
         TextEdit() {
             width_ = DefaultWidth; height_ = DefaultHeight;

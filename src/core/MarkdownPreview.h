@@ -104,6 +104,10 @@ namespace easypad
         int quoteDepth = 0;
         /** @brief DETAILS_SUMMARY 行对应 `<details>` 标签在源码中的字节偏移；其他行为 npos。 */
         std::size_t detailsOffset = std::string::npos;
+        /** @brief 该行源文本在 Markdown 中的起始字节偏移（用于所见即所得定位源块）；无文本行为 npos。 */
+        std::size_t sourceStart = std::string::npos;
+        /** @brief 该行源文本在 Markdown 中的结束字节偏移（开区间）；无文本行为 npos。 */
+        std::size_t sourceEnd = std::string::npos;
         std::vector<PreviewRun> runs;
     };
 

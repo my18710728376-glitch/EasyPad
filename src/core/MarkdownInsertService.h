@@ -149,6 +149,42 @@ namespace easypad
     /** @brief 拆分指定单元格。 */
     bool splitTableGridCell(TableGrid& grid, int row, int column);
 
+    /** @brief 表格内容编辑权限判定结果。 */
+    enum class TableEditPermission
+    {
+        PERMITTED,
+        UNSUPPORTED_DOCUMENT,
+        DOCUMENT_IS_LOCKED,
+        FILE_IS_READ_ONLY,
+        FILE_IS_NOT_WRITABLE
+    };
+
+    /** @brief 表格内容编辑权限上下文（由界面结合文档类型与文件系统状态填充）。 */
+    struct TableEditContext
+    {
+        bool markdownDocument = true;   /**< 当前活动文档是否为 Markdown。 */
+        bool documentLocked = false;    /**< 文档是否被锁定为只读。 */
+        bool hasFilePath = false;       /**< 是否关联磁盘文件。 */
+        bool fileReadOnly = false;      /**< 文件是否带只读属性。 */
+        bool fileWritable = true;       /**< 当前用户是否具备文件写入权限。 */
+    };
+
+    /** @brief 判定当前用户是否具备修改表格内容的权限（Markdown + 未锁定 + 文件可写）。 */
+    TableEditPermission evaluateTableEditPermission(const TableEditContext& context);
+
+    /**
+     * @brief 规范化表格单元格输入：折叠换行与制表符为空格、去除首尾空白、转义未转义竖线。
+     * @details 单元格内容必须保持单行，且未转义的 `|` 会被视为列分隔符，写回源码前统一转义。
+     */
+    std::string normalizeTableCellText(const std::string& raw);
+
+    /**
+     * @brief 更新表格网格中指定单元格的文本（覆盖槽位或越界返回 false）。
+     * @param normalizedOut 非空时输出规范化后的最终单元格文本。
+     */
+    bool updateTableGridCell(TableGrid& grid, int row, int column, const std::string& raw,
+        std::string* normalizedOut = nullptr);
+
     /** @brief 按指定风格规整代码行首缩进。 */
     std::string normalizeCodeIndent(const std::string& code, CodeIndentStyle style);
 
