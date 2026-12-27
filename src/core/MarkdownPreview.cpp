@@ -1695,15 +1695,8 @@ namespace easypad
                 nextMathRange_ = 0;
                 nextMermaidRange_ = 0;
                 MD_PARSER parser{};
-                parser.flags = MD_DIALECT_GITHUB | MD_FLAG_NOHTML;
-                if (!options_.taskLists)
-                {
-                    parser.flags &= ~static_cast<unsigned>(MD_FLAG_TASKLISTS);
-                }
-                if (options_.math)
-                {
-                    parser.flags |= MD_FLAG_LATEXMATHSPANS;
-                }
+                // 任务列表（MD_DIALECT_GITHUB 内置）、数学公式、图片与 Mermaid 均始终启用。
+                parser.flags = MD_DIALECT_GITHUB | MD_FLAG_NOHTML | MD_FLAG_LATEXMATHSPANS;
                 parser.enter_block = &PreviewBuilder::enterBlockCallback;
                 parser.leave_block = &PreviewBuilder::leaveBlockCallback;
                 parser.enter_span = &PreviewBuilder::enterSpanCallback;
@@ -1881,9 +1874,8 @@ namespace easypad
                             codeLanguage_.assign(codeDetail->lang.text, codeDetail->lang.size);
                         }
                     }
-                    // Mermaid 代码块：启用时收集源码交给预览控件绘制流程图；
-                    // 禁用时按普通代码块渲染，保持标准 Markdown 行为。
-                    if (options_.mermaid && asciiLower(codeLanguage_) == "mermaid")
+                    // Mermaid 代码块：收集源码交给预览控件绘制流程图。
+                    if (asciiLower(codeLanguage_) == "mermaid")
                     {
                         mermaidBlock_ = true;
                         mermaidSource_.clear();
@@ -2218,45 +2210,36 @@ namespace easypad
                     break;
                 }
                 case MD_SPAN_IMG:
-                    if (options_.images)
+                    flushLine();
+                    inImage_ = true;
+                    pendingImageAlt_.clear();
+                    pendingImageSrc_.clear();
+                    pendingImageTitle_.clear();
+                    if (detail != nullptr)
                     {
-                        flushLine();
-                        inImage_ = true;
-                        pendingImageAlt_.clear();
-                        pendingImageSrc_.clear();
-                        pendingImageTitle_.clear();
-                        if (detail != nullptr)
-                        {
-                            const auto* imageDetail = static_cast<const MD_SPAN_IMG_DETAIL*>(detail);
-                            pendingImageSrc_ = attributeToString(imageDetail->src);
-                            pendingImageTitle_ = attributeToString(imageDetail->title);
-                        }
+                        const auto* imageDetail = static_cast<const MD_SPAN_IMG_DETAIL*>(detail);
+                        pendingImageSrc_ = attributeToString(imageDetail->src);
+                        pendingImageTitle_ = attributeToString(imageDetail->title);
                     }
                     break;
                 case MD_SPAN_LATEXMATH:
-                    if (options_.math)
+                    if (mathDepth_ == 0)
                     {
-                        if (mathDepth_ == 0)
-                        {
-                            mathSource_.clear();
-                        }
-                        ++mathDepth_;
-                        inlineStack_.push_back(InlineKind::MATH);
+                        mathSource_.clear();
                     }
+                    ++mathDepth_;
+                    inlineStack_.push_back(InlineKind::MATH);
                     break;
                 case MD_SPAN_LATEXMATH_DISPLAY:
-                    if (options_.math)
+                    flushLine();
+                    startLine(PreviewLineStyle::MATH_DISPLAY, {});
+                    if (mathDepth_ == 0)
                     {
-                        flushLine();
-                        startLine(PreviewLineStyle::MATH_DISPLAY, {});
-                        if (mathDepth_ == 0)
-                        {
-                            mathSource_.clear();
-                        }
-                        ++mathDepth_;
-                        displayMath_ = true;
-                        inlineStack_.push_back(InlineKind::MATH);
+                        mathSource_.clear();
                     }
+                    ++mathDepth_;
+                    displayMath_ = true;
+                    inlineStack_.push_back(InlineKind::MATH);
                     break;
                 default:
                     break;
@@ -2315,7 +2298,7 @@ namespace easypad
                     break;
                 case MD_SPAN_LATEXMATH:
                 case MD_SPAN_LATEXMATH_DISPLAY:
-                    if (options_.math && mathDepth_ > 0)
+                    if (mathDepth_ > 0)
                     {
                         if (!inlineStack_.empty())
                         {
@@ -2635,7 +2618,7 @@ namespace easypad
                     prefix += markers[(lists_.size() - 1) % 3];
                 }
 
-                if (detail != nullptr && options_.taskLists)
+                if (detail != nullptr)
                 {
                     const auto* itemDetail = static_cast<const MD_BLOCK_LI_DETAIL*>(detail);
                     if (itemDetail->is_task != 0)

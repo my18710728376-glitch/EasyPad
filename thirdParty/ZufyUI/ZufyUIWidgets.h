@@ -9430,6 +9430,12 @@ namespace ZufyUI {
         void EnsureCursorVisible() { EnsureVisible_ = true; }
         float GetScrollOffsetY() const { return scrollY_; }
         float GetTargetScrollOffsetY() const { return targetScrollY_; }
+        /**
+         * @brief 绘制用内容原点 Y（已吸附到物理像素）。
+         * @details 滚动动画进度保持 float 平滑；落到绘制时统一吸附物理像素，让文本、背景带、
+         *          表格与宿主叠绘的嵌入块每帧只做整数像素平移，避免亚像素重栅格化造成字体抖动。
+         */
+        float PaintOriginY() const { return ::ZufyUI::Snap(arrangedRect_.y + 2.0f - scrollY_); }
         void SetScrollOffsetY(float v) {
             auto _rg = GuardRender();
             EnsureMetrics();
@@ -9596,7 +9602,7 @@ namespace ZufyUI {
             self->EnsureMetrics();
             int l = LineOfPos(cursorPos_), col = cursorPos_ - LineStart(l);
             float x = arrangedRect_.x + GutterWidth() + 4.0f - scrollX_;
-            float y = arrangedRect_.y + 2.0f - scrollY_ + (l < (int)self->lineY_.size() ? self->lineY_[l] : 0.0f);
+            float y = PaintOriginY() + (l < (int)self->lineY_.size() ? self->lineY_[l] : 0.0f);
             float h = (l < (int)self->lineH_.size() ? self->lineH_[l] : baseFont_.size * 1.4f);
             if (IDWriteTextLayout* lay = self->BuildLine(l)) {
                 float px = 0, py = 0; DWRITE_HIT_TEST_METRICS hm{};
@@ -9705,8 +9711,8 @@ namespace ZufyUI {
 
             D2D1_RECT_F clip = D2D1::RectF(box.left + gutter, box.top, box.left + ViewW(), box.top + ViewH());
             rt->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
-            float originX = box.left + gutter + 4.0f - scrollX_;
-            float originY = box.top + 2.0f - scrollY_;
+            const float originX = box.left + gutter + 4.0f - scrollX_;
+            const float originY = PaintOriginY();
 
             // 富文本行级背景带（代码块整块底色等），先于文字绘制
             if (!bands_.empty()) {
@@ -11365,7 +11371,7 @@ namespace ZufyUI {
         }
         // ---- 坐标 ----
         float ContentLeft() const { return arrangedRect_.x + GutterWidth() + 4.0f; }
-        float LineTop(int l) const { return arrangedRect_.y + 2.0f - scrollY_ + lineY_[l]; }
+        float LineTop(int l) const { return PaintOriginY() + lineY_[l]; }
         int PosFromPoint(float x, float y) {
             EnsureMetrics();
             int n = LineCount(); if (n == 0) return 0;

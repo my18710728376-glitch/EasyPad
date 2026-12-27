@@ -2111,22 +2111,35 @@ namespace easypad
                 return lines;
             }
 
-            const bool listMarker = allowListIndent && StartsWithListMarker(runs.front().text);
+            // 列表标记可能被拆成独立 Run（嵌套无序列表的缩进空格 / 任务列表复选框占位），
+            // 必须基于整行文本识别，否则窄宽度折行时续行会丢失悬挂缩进、掉回正文左缘。
+            bool hasTaskCheckbox = false;
+            for (const ZufyUI::TextRun& run : runs)
+            {
+                if (run.taskCheckbox)
+                {
+                    hasTaskCheckbox = true;
+                    break;
+                }
+            }
+            const bool listMarker = allowListIndent
+                && (hasTaskCheckbox || StartsWithListMarker(text));
             // 引用块折行时续行沿用首行前缀，保证块内文字左右对齐、不贴到引用线。
             const bool indentContinuation = listMarker || quoteIndent;
             std::wstring continuationIndent;
             std::size_t leadingSpaces = 0;
             if (indentContinuation)
             {
-                while (leadingSpaces < runs.front().text.size()
-                    && (runs.front().text[leadingSpaces] == L' '
-                        || runs.front().text[leadingSpaces] == L'\t'
-                        || runs.front().text[leadingSpaces] == L'\u3000'))
+                while (leadingSpaces < text.size()
+                    && (text[leadingSpaces] == L' '
+                        || text[leadingSpaces] == L'\t'
+                        || text[leadingSpaces] == L'\u3000'))
                 {
                     ++leadingSpaces;
                 }
-                continuationIndent = runs.front().text.substr(0, leadingSpaces);
-                if (listMarker)
+                continuationIndent = text.substr(0, leadingSpaces);
+                // 任务列表的复选框占位已是完整前缀宽度，再补全角空格会多缩进一格。
+                if (listMarker && !hasTaskCheckbox)
                 {
                     continuationIndent += L"\u3000";
                 }
@@ -2728,11 +2741,11 @@ namespace easypad
             {
                 return result;
             }
-            HINTERNET session = WinHttpOpen(L"EasyPad/2.5.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            HINTERNET session = WinHttpOpen(L"EasyPad/2.6.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                 WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
             if (session == nullptr)
             {
-                session = WinHttpOpen(L"EasyPad/2.5.1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                session = WinHttpOpen(L"EasyPad/2.6.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
             }
             if (session == nullptr)
@@ -3488,7 +3501,7 @@ namespace easypad
         ZufyUI::Rect CodeBlockCardRect(const PreviewEmbeddedCode& block)
         {
             const ZufyUI::Rect area = GetArrangedRect();
-            const float contentTop = area.y + 2.0f - GetScrollOffsetY();
+            const float contentTop = PaintOriginY();
             const float cardLeft = area.x + kCodeCardInsetLeft;
             const float cardRight = area.x + ViewW() - kCodeCardInsetRight;
             const float cardTop = contentTop + GetLineTopOffsetY(block.firstLine)
@@ -3503,7 +3516,7 @@ namespace easypad
         float CodeBlockHeaderCenterY(const PreviewEmbeddedCode& block)
         {
             const ZufyUI::Rect area = GetArrangedRect();
-            const float contentTop = area.y + 2.0f - GetScrollOffsetY();
+            const float contentTop = PaintOriginY();
             const float headerRowTop = contentTop + GetLineTopOffsetY(block.firstLine);
             const float dividerY = contentTop + GetLineTopOffsetY(block.firstLine + 1);
             return (headerRowTop - kCodeCardPadTop + dividerY) * 0.5f;
@@ -3576,7 +3589,7 @@ namespace easypad
                 return ZufyUI::Rect(0.0f, 0.0f, 0.0f, 0.0f);
             }
             const ZufyUI::Rect area = GetArrangedRect();
-            const float contentTop = area.y + 2.0f - GetScrollOffsetY();
+            const float contentTop = PaintOriginY();
             const float lineTop = contentTop + GetLineTopOffsetY(block.footerLine);
             const float nextTop = contentTop + GetLineTopOffsetY(block.footerLine + 1);
             const float lineHeight = std::max(28.0f, nextTop - lineTop);
@@ -3707,7 +3720,7 @@ namespace easypad
             Microsoft::WRL::ComPtr<ID2D1Factory> factory;
             renderTarget->GetFactory(factory.GetAddressOf());
             const float centerX = (contentLeft + contentRight) * 0.5f;
-            const float contentTop = area.y + 2.0f - GetScrollOffsetY();
+            const float contentTop = PaintOriginY();
             constexpr float kLineGap = 16.0f;
             constexpr float kDiamondRadius = 4.0f;
             constexpr float kLineThickness = 1.0f;
@@ -3834,7 +3847,7 @@ namespace easypad
                     continue;
                 }
                 const ZufyUI::Rect rect = CodeBlockButtonRect(block);
-                const float contentTop = area.y + 2.0f - GetScrollOffsetY();
+                const float contentTop = PaintOriginY();
                 const float dividerY = std::floor(
                     contentTop + GetLineTopOffsetY(block.firstLine + 1)) + 0.5f;
                 chromeBrush->SetColor(block.cardBorder.ToD2D());
@@ -3976,7 +3989,7 @@ namespace easypad
             const ZufyUI::Rect area = GetArrangedRect();
             const float contentLeft = area.x + 4.0f;
             const float contentWidth = std::max(0.0f, area.width - 16.0f);
-            const float contentTop = area.y + 2.0f - GetScrollOffsetY();
+            const float contentTop = PaintOriginY();
             const float top = contentTop + GetLineTopOffsetY(inlineCard_.line) + kInlineCardLinePad;
             return ZufyUI::Rect(contentLeft, top, contentWidth, inlineCard_.height);
         }
@@ -4207,7 +4220,7 @@ namespace easypad
             }
             const float contentLeft = area.x + 4.0f;
             const float contentWidth = std::max(0.0f, area.width - 16.0f);
-            const float contentTop = area.y + 2.0f - GetScrollOffsetY();
+            const float contentTop = PaintOriginY();
             // 嵌入项均按行号升序构建：先求可见行区间再二分裁剪，长文档滚动时不再逐项遍历。
             int firstVisibleLine = 0, lastVisibleLine = -1;
             GetVisibleLineRange(firstVisibleLine, lastVisibleLine);
@@ -4436,7 +4449,7 @@ namespace easypad
             {
                 return;
             }
-            const float contentTop = area.y + 2.0f - GetScrollOffsetY();
+            const float contentTop = PaintOriginY();
             renderTarget->PushAxisAlignedClip(
                 D2D1::RectF(area.x, area.y, area.x + area.width - 8.0f, area.y + area.height),
                 D2D1_ANTIALIAS_MODE_ALIASED);
@@ -5278,7 +5291,7 @@ namespace easypad
                 ExtensionDescriptor core;
                 core.id = "easypad.core";
                 core.name = "EasyPad 核心功能";
-                core.version = "2.5.1";
+                core.version = "2.6.0";
                 core.description = "内置 Markdown/Mermaid/数学公式/表格/JSON/YAML 与导出能力";
                 core.capabilities = {
                     extension::kCapabilityDocumentFormat,
@@ -6250,43 +6263,6 @@ namespace easypad
         auto settingsMenu = std::make_shared<ZufyUI::Menu>();
         settingsMenu->AddItem(L"主题预览中心…", [this]() { OpenThemeCenter(); });
         settingsMenu->AddItem(L"代码展示设置…", [this]() { OpenCodeHighlightSettings(); });
-        {
-            auto markdownMenu = std::make_shared<ZufyUI::Menu>();
-            const MarkdownRenderOptions markdownOptions = themeSystem_.MarkdownOptions();
-            markdownMenu->AddCheckItemCb(L"任务列表复选框", markdownOptions.taskLists,
-                [this](bool on)
-                {
-                    MarkdownRenderOptions options = themeSystem_.MarkdownOptions();
-                    options.taskLists = on;
-                    themeSystem_.SetMarkdownOptions(options, true);
-                    ApplyMarkdownOptions();
-                });
-            markdownMenu->AddCheckItemCb(L"数学公式", markdownOptions.math,
-                [this](bool on)
-                {
-                    MarkdownRenderOptions options = themeSystem_.MarkdownOptions();
-                    options.math = on;
-                    themeSystem_.SetMarkdownOptions(options, true);
-                    ApplyMarkdownOptions();
-                });
-            markdownMenu->AddCheckItemCb(L"图片展示", markdownOptions.images,
-                [this](bool on)
-                {
-                    MarkdownRenderOptions options = themeSystem_.MarkdownOptions();
-                    options.images = on;
-                    themeSystem_.SetMarkdownOptions(options, true);
-                    ApplyMarkdownOptions();
-                });
-            markdownMenu->AddCheckItemCb(L"Mermaid 流程图", markdownOptions.mermaid,
-                [this](bool on)
-                {
-                    MarkdownRenderOptions options = themeSystem_.MarkdownOptions();
-                    options.mermaid = on;
-                    themeSystem_.SetMarkdownOptions(options, true);
-                    ApplyMarkdownOptions();
-                });
-            settingsMenu->AddSubmenu(L"Markdown 渲染", markdownMenu);
-        }
         menuBar_->AddMenu(L"设置(S)", settingsMenu);
 
         auto helpMenu = std::make_shared<ZufyUI::Menu>();
@@ -11255,17 +11231,6 @@ namespace easypad
         return image;
     }
 
-    void App::ApplyMarkdownOptions()
-    {
-        previewNeedsRefresh_ = true;
-        TextDocument* document = ActiveDocument();
-        if (document != nullptr && document->language == TextLanguage::MARKDOWN
-            && previewCard_ && previewCard_->IsVisible())
-        {
-            BuildPreview();
-        }
-    }
-
     // ===================== 大文档预览懒加载（分块解析 + 按需追加） =====================
 
     /** @brief 触发预览懒加载的文档体积下限（字节）：超过后按块解析，滚动到附近再加载下一块。 */
@@ -13361,7 +13326,7 @@ namespace easypad
         }
 
         const PreviewRenderStyle style = BuildPreviewRenderStyle(*document, arrangedWidth);
-        MarkdownRenderOptions markdownOptions = themeSystem_.MarkdownOptions();
+        MarkdownRenderOptions markdownOptions;
         markdownOptions.collapsedDetails.assign(collapsedDetailsOffsets_.begin(),
             collapsedDetailsOffsets_.end());
 

@@ -5,7 +5,6 @@
 #include <string>
 #include <vector>
 
-#include "core/MarkdownPreview.h"
 #include "core/SyntaxHighlight.h"
 #include "core/ThemeConfig.h"
 
@@ -61,10 +60,6 @@ namespace easypad
         }
         void SetHighlightSettings(const syntax::SyntaxHighlightSettings& settings, bool save);
 
-        /** @brief Markdown 扩展渲染开关（任务列表 / 数学公式 / 图片 / Mermaid）。 */
-        const MarkdownRenderOptions& MarkdownOptions() const { return markdownOptions_; }
-        void SetMarkdownOptions(const MarkdownRenderOptions& options, bool save);
-
         /** @brief 应用强调色覆盖后的最终配置。 */
         ThemeConfig Resolved() const;
 
@@ -95,7 +90,6 @@ namespace easypad
         uint32_t accent_ = 0;
         SoftAccentSetting softAccents_[static_cast<int>(SoftAccentRole::COUNT)];
         syntax::SyntaxHighlightSettings highlightSettings_;
-        MarkdownRenderOptions markdownOptions_;
         std::filesystem::path userDir_;
         std::filesystem::path settingsPath_;
     };

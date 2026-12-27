@@ -37,7 +37,7 @@ struct CommandDescriptor {
 
 ### 1.3 应用接入
 
-`src/app/App.cpp:App::Run` 启动时幂等注册内置扩展 `easypad.core`（版本 2.5.1，声明四类能力）及 10 个内置命令描述（保存、另存为、查找、替换、复制行、注释切换、JSON/YAML 格式化、表格粘贴、导出文档包、切换预览）。后续命令面板/快捷键配置可直接从 `ExtensionRegistry::Commands()` 读取，无需硬编码菜单清单。
+`src/app/App.cpp:App::Run` 启动时幂等注册内置扩展 `easypad.core`（版本 2.6.0，声明四类能力）及 10 个内置命令描述（保存、另存为、查找、替换、复制行、注释切换、JSON/YAML 格式化、表格粘贴、导出文档包、切换预览）。后续命令面板/快捷键配置可直接从 `ExtensionRegistry::Commands()` 读取，无需硬编码菜单清单。
 
 ### 1.4 后续扩展接口规划（已预留）
 

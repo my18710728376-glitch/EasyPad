@@ -189,13 +189,9 @@ namespace easypad
         std::vector<PreviewMermaidBlock> mermaid;
     };
 
-    /** @brief Markdown 渲染功能独立开关（可逐项启用 / 禁用）。 */
+    /** @brief Markdown 预览构建时的运行时选项（仅承载预览交互状态，不属于用户配置）。 */
     struct MarkdownRenderOptions
     {
-        bool taskLists = true;   /**< 任务列表复选框。 */
-        bool math = true;        /**< 数学公式（$...$ / $$...$$）。 */
-        bool images = true;      /**< 图片展示。 */
-        bool mermaid = true;     /**< Mermaid 流程图渲染。 */
         /** @brief 需要折叠的 `<details>` 标签字节偏移；不修改源码，仅影响预览内容。 */
         std::vector<std::size_t> collapsedDetails;
     };
@@ -217,10 +213,10 @@ namespace easypad
     /**
      * @brief 使用 md4c 把 Markdown 解析为带样式的预览行。
      * @param utf8Markdown UTF-8 编码的 Markdown 文本。
-     * @param options 功能开关：任务列表、数学公式、图片与 Mermaid 可独立启用。
+     * @param options 运行时选项（仅 `<details>` 折叠状态）。
      * @details 支持标题、段落、强调、删除线、行内代码、链接、脚注、列表、任务列表、引用、
      *          代码块、表格、分隔线、数学公式、图片与 Mermaid 流程图；不输出原始 HTML，
-     *          避免预览注入；禁用某项功能时保持标准 Markdown 文本行为。
+     *          避免预览注入；任务列表、数学公式、图片与 Mermaid 作为核心能力始终启用。
      */
     PreviewDocument buildMarkdownPreview(const std::string& utf8Markdown,
         const MarkdownRenderOptions& options = {});

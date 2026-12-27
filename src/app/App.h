@@ -336,8 +336,6 @@ namespace easypad
             int lineOffset, std::vector<OutlineEntry>& target);
         /** @brief 加载预览图片（本地路径 / file:// / data URI），带缓存；失败返回空。 */
         std::shared_ptr<ZufyUI::Image> LoadPreviewImage(const std::string& source);
-        /** @brief 应用 Markdown 渲染功能开关变化并刷新预览。 */
-        void ApplyMarkdownOptions();
         /** @brief 纯文本渲染视图被点击：切换到该处的源码编辑（同一区域，无分栏）。 */
         void OnPreviewClicked(int previewPos);
         /** @brief 按渲染行定位源码位置并进入纯文本编辑状态。 */

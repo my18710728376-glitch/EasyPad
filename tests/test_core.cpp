@@ -8,6 +8,7 @@
 #include <fstream>
 #include <limits>
 #include <set>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -4258,7 +4259,7 @@ async def top_c():
     CHECK(funcs[9].bodyEndLine == 23);
 }
 
-TEST_CASE("数学公式：LaTeX 转 Unicode 与 Markdown 预览独立开关", "[markdown][math]")
+TEST_CASE("数学公式：LaTeX 转 Unicode 与 Markdown 预览渲染", "[markdown][math]")
 {
     using namespace easypad;
 
@@ -4296,26 +4297,9 @@ TEST_CASE("数学公式：LaTeX 转 Unicode 与 Markdown 预览独立开关", "[
     }
     CHECK(inlineMath);
     CHECK(displayMath);
-
-    MarkdownRenderOptions options;
-    options.math = false;
-    const PreviewDocument disabled = buildMarkdownPreview(markdown, options);
-    bool anyMathStyle = false;
-    std::wstring plain;
-    for (const PreviewLine& line : disabled.lines)
-    {
-        for (const PreviewRun& run : line.runs)
-        {
-            anyMathStyle = anyMathStyle || run.style.math;
-            plain += run.text;
-        }
-    }
-    CHECK_FALSE(anyMathStyle);
-    CHECK(plain.find(L"$E = mc^2$") != std::wstring::npos);
-    CHECK(plain.find(L"\\frac{a+b}{c}") != std::wstring::npos);
 }
 
-TEST_CASE("任务列表：复选框渲染与独立开关", "[markdown][tasklist]")
+TEST_CASE("任务列表：复选框渲染", "[markdown][tasklist]")
 {
     using namespace easypad;
 
@@ -4379,26 +4363,9 @@ TEST_CASE("任务列表：复选框渲染与独立开关", "[markdown][tasklist]
     CHECK(uncheckedBox);
     CHECK(checkedText);
     CHECK(uncheckedText);
-
-    MarkdownRenderOptions options;
-    options.taskLists = false;
-    const PreviewDocument disabled = buildMarkdownPreview(markdown, options);
-    bool anyCheckbox = false;
-    std::wstring plain;
-    for (const PreviewLine& line : disabled.lines)
-    {
-        for (const PreviewRun& run : line.runs)
-        {
-            anyCheckbox = anyCheckbox || run.style.taskCheckbox;
-            plain += run.text;
-        }
-    }
-    CHECK_FALSE(anyCheckbox);
-    CHECK(plain.find(L"[x]") != std::wstring::npos);
-    CHECK(plain.find(L"[ ]") != std::wstring::npos);
 }
 
-TEST_CASE("图片：解析图片块信息与独立开关", "[markdown][image]")
+TEST_CASE("图片：解析图片块信息", "[markdown][image]")
 {
     using namespace easypad;
 
@@ -4412,26 +4379,9 @@ TEST_CASE("图片：解析图片块信息与独立开关", "[markdown][image]")
     REQUIRE(enabled.images[0].line < static_cast<int>(enabled.lines.size()));
     CHECK(enabled.lines[static_cast<std::size_t>(enabled.images[0].line)].style
         == PreviewLineStyle::IMAGE);
-
-    MarkdownRenderOptions options;
-    options.images = false;
-    const PreviewDocument disabled = buildMarkdownPreview(markdown, options);
-    CHECK(disabled.images.empty());
-    bool hasImageLine = false;
-    std::wstring plain;
-    for (const PreviewLine& line : disabled.lines)
-    {
-        hasImageLine = hasImageLine || line.style == PreviewLineStyle::IMAGE;
-        for (const PreviewRun& run : line.runs)
-        {
-            plain += run.text;
-        }
-    }
-    CHECK_FALSE(hasImageLine);
-    CHECK(plain.find(L"替代文本") != std::wstring::npos);
 }
 
-TEST_CASE("Mermaid：流程图解析、布局与预览独立开关", "[markdown][mermaid]")
+TEST_CASE("Mermaid：流程图解析、布局与预览渲染", "[markdown][mermaid]")
 {
     using namespace easypad;
 
@@ -4481,29 +4431,6 @@ TEST_CASE("Mermaid：流程图解析、布局与预览独立开关", "[markdown]
     REQUIRE(enabled.mermaid[0].line >= 0);
     CHECK(enabled.lines[static_cast<std::size_t>(enabled.mermaid[0].line)].style
         == PreviewLineStyle::MERMAID);
-
-    MarkdownRenderOptions options;
-    options.mermaid = false;
-    const PreviewDocument disabled = buildMarkdownPreview(markdown, options);
-    CHECK(disabled.mermaid.empty());
-    bool hasCodeLine = false;
-    bool hasLabel = false;
-    std::wstring plain;
-    for (const PreviewLine& line : disabled.lines)
-    {
-        hasCodeLine = hasCodeLine || line.style == PreviewLineStyle::CODE;
-        for (const PreviewRun& run : line.runs)
-        {
-            if (run.style.codeLabel && run.text == L"mermaid")
-            {
-                hasLabel = true;
-            }
-            plain += run.text;
-        }
-    }
-    CHECK(hasCodeLine);
-    CHECK(hasLabel);
-    CHECK(plain.find(L"flowchart TD") != std::wstring::npos);
 }
 
 TEST_CASE("Mermaid 子图：解析分组框、布局包围盒与校验器注释/front-matter", "[markdown][mermaid]")
@@ -4560,7 +4487,7 @@ TEST_CASE("Mermaid 子图：解析分组框、布局包围盒与校验器注释/
     CHECK(realBroken.message.find(L"引号未闭合") != std::wstring::npos);
 }
 
-TEST_CASE("Markdown 渲染选项：默认全部启用并可独立持久化", "[settings][markdown]")
+TEST_CASE("Markdown 扩展渲染始终启用且设置不再持久化开关", "[settings][markdown]")
 {
     using namespace easypad;
 
@@ -4569,34 +4496,52 @@ TEST_CASE("Markdown 渲染选项：默认全部启用并可独立持久化", "[s
         TestTempRoot() / "easypad-markdown-options-test";
     std::error_code ignored;
     std::filesystem::remove_all(tempRoot, ignored);
-    std::filesystem::create_directories(tempRoot, ignored);
+    std::filesystem::create_directories(tempRoot / L"EasyPad", ignored);
     _wputenv_s(L"APPDATA", tempRoot.wstring().c_str());
 
+    // 旧版本遗留的 markdown 开关应被忽略，保存设置后不再写回配置文件。
+    {
+        std::ofstream stream(tempRoot / L"EasyPad" / L"settings.json",
+            std::ios::binary | std::ios::trunc);
+        stream << R"({"markdown":{"taskLists":false,"math":false,"images":false,"mermaid":false}})";
+    }
     {
         ThemeSystem system;
         system.Load();
-        const MarkdownRenderOptions defaults = system.MarkdownOptions();
-        CHECK(defaults.taskLists);
-        CHECK(defaults.math);
-        CHECK(defaults.images);
-        CHECK(defaults.mermaid);
+        system.SetWordWrap(true, true);
+        std::ifstream stream(tempRoot / L"EasyPad" / L"settings.json", std::ios::binary);
+        std::ostringstream content;
+        content << stream.rdbuf();
+        CHECK(content.str().find("\"markdown\"") == std::string::npos);
+    }
 
-        MarkdownRenderOptions custom;
-        custom.taskLists = false;
-        custom.math = true;
-        custom.images = false;
-        custom.mermaid = false;
-        system.SetMarkdownOptions(custom, true);
-    }
+    // 预览构建不再接受开关：任务列表、数学公式、图片与 Mermaid 始终渲染。
+    const std::string markdown =
+        "- [x] 已完成\n"
+        "\n"
+        "公式 $E = mc^2$\n"
+        "\n"
+        "![图片](images/demo.png)\n"
+        "\n"
+        "```mermaid\n"
+        "flowchart TD\n"
+        "  A[开始] --> B[结束]\n"
+        "```\n";
+    const PreviewDocument document = buildMarkdownPreview(markdown);
+    bool hasTask = false;
+    bool hasMath = false;
+    for (const PreviewLine& line : document.lines)
     {
-        ThemeSystem reloaded;
-        reloaded.Load();
-        const MarkdownRenderOptions loaded = reloaded.MarkdownOptions();
-        CHECK_FALSE(loaded.taskLists);
-        CHECK(loaded.math);
-        CHECK_FALSE(loaded.images);
-        CHECK_FALSE(loaded.mermaid);
+        for (const PreviewRun& run : line.runs)
+        {
+            hasTask = hasTask || run.style.taskCheckbox;
+            hasMath = hasMath || run.style.math;
+        }
     }
+    CHECK(hasTask);
+    CHECK(hasMath);
+    CHECK(document.images.size() == 1);
+    CHECK(document.mermaid.size() == 1);
 
     std::filesystem::remove_all(tempRoot, ignored);
 }
