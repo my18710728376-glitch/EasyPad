@@ -28,6 +28,7 @@ add_executable(EasyPad WIN32
     ThemeSystem.cpp
     UiTheme.cpp
     UiDialogs.cpp
+    UiMessageBox.cpp
     DiffWindow.cpp
     ViewModeToggle.cpp
     PrintService.cpp

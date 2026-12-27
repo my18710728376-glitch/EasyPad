@@ -53,6 +53,7 @@
 #include "OutlineToggleStyle.h"
 #include "PreviewTableStyle.h"
 #include "UiDialogs.h"
+#include "UiMessageBox.h"
 
 #undef min
 #undef max
@@ -9039,7 +9040,7 @@ namespace easypad
             ShowMessage(L"导出 HTML 失败", Utf8ToWide(error), ZufyUI::MessageBox::Icon::Error);
             return;
         }
-        ShowMessage(L"导出为 HTML", L"已导出：\n" + *picked, ZufyUI::MessageBox::Icon::Info);
+        ShowSuccessMessage(L"导出为 HTML", L"已导出：\n" + *picked);
     }
 
     void App::ExportDocumentBundle()
@@ -9289,7 +9290,7 @@ namespace easypad
                 + L" 张（文件不存在或下载失败，原引用保持不变）";
         }
         summary += L"。";
-        ShowMessage(L"导出文档包", summary, ZufyUI::MessageBox::Icon::Info);
+        ShowSuccessMessage(L"导出文档包", summary);
     }
 
     bool App::RefreshDocumentDirty(int index)
@@ -11653,7 +11654,7 @@ namespace easypad
             if (themeSystem_.Import(path, importedId, error))
             {
                 ApplyThemeById(importedId, true);
-                ShowMessage(L"导入主题", L"主题已导入并应用。", ZufyUI::MessageBox::Icon::Info);
+                ShowSuccessMessage(L"导入主题", L"主题已导入并应用。");
             }
             else
             {
@@ -11670,7 +11671,7 @@ namespace easypad
             std::string error;
             if (themeSystem_.Export(path, error))
             {
-                ShowMessage(L"导出主题", L"当前主题已导出为 JSON。", ZufyUI::MessageBox::Icon::Info);
+                ShowSuccessMessage(L"导出主题", L"当前主题已导出为 JSON。");
             }
             else
             {
@@ -15670,11 +15671,10 @@ namespace easypad
                 ZufyUI::MessageBox::Icon::Warning);
             return;
         }
-        ShowMessage(L"复制表格",
+        ShowSuccessMessage(L"复制表格",
             L"已复制当前表格为 CSV（" + std::to_wstring(table.rows.size()) + L" 行 × "
                 + std::to_wstring(table.alignments.empty() ? 0 : table.alignments.size())
-                + L" 列）。",
-            ZufyUI::MessageBox::Icon::Info);
+                + L" 列）。");
     }
 
     void App::ApplyMarkdownSourceEdit(std::size_t from, std::size_t to,
@@ -17073,7 +17073,7 @@ namespace easypad
                 ShowMessage(L"导出 PDF 失败", error, ZufyUI::MessageBox::Icon::Error);
                 return;
             }
-            ShowMessage(L"导出为 PDF", L"已导出：\n" + *picked, ZufyUI::MessageBox::Icon::Info);
+            ShowSuccessMessage(L"导出为 PDF", L"已导出：\n" + *picked);
             return;
         }
 
@@ -17361,8 +17361,53 @@ namespace easypad
     ZufyUI::FastButton App::ShowMessage(const std::wstring& title, const std::wstring& content,
         ZufyUI::MessageBox::Icon icon, ZufyUI::FastButton buttons)
     {
-        ZufyUI::MessageBox messageBox(&window_, title, content, icon, buttons);
-        return messageBox.GetResult();
+        CalmMessageOptions options;
+        options.title = title;
+        options.content = content;
+        switch (icon)
+        {
+        case ZufyUI::MessageBox::Icon::Warning:
+            options.kind = MessageKind::Warning;
+            break;
+        case ZufyUI::MessageBox::Icon::Error:
+            options.kind = MessageKind::Error;
+            break;
+        case ZufyUI::MessageBox::Icon::Info:
+        case ZufyUI::MessageBox::Icon::Question:
+        case ZufyUI::MessageBox::Icon::None:
+        default:
+            options.kind = MessageKind::Info;
+            break;
+        }
+        options.buttons = buttons;
+        if (ZufyUI::HasFlag(buttons, ZufyUI::FastButton::Yes))
+        {
+            options.secondaryLabel = L"取消";
+            if (title.find(L"删除") != std::wstring::npos)
+            {
+                options.primaryLabel = L"删除";
+                options.dangerLabel = L"删除";
+            }
+            else if (title.find(L"重新加载") != std::wstring::npos)
+            {
+                options.primaryLabel = L"重新加载";
+            }
+            else
+            {
+                options.primaryLabel = L"确定";
+            }
+        }
+        return ShowCalmMessageBox(window_, options);
+    }
+
+    ZufyUI::FastButton App::ShowSuccessMessage(const std::wstring& title, const std::wstring& content)
+    {
+        CalmMessageOptions options;
+        options.title = title;
+        options.content = content;
+        options.kind = MessageKind::Success;
+        options.buttons = ZufyUI::FastButton::OK;
+        return ShowCalmMessageBox(window_, options);
     }
 
     App::TextDocument* App::ActiveDocument()

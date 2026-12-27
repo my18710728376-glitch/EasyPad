@@ -19,6 +19,7 @@
 #include "AppFonts.h"
 #include "EditorHost.h"
 #include "ZDataViewer.h"
+#include "UiMessageBox.h"
 #include "UiTheme.h"
 #include "ZufyUIWindowTool.h"
 #include "core/DiffService.h"
@@ -1303,9 +1304,12 @@ namespace easypad
 
             void ShowError(const std::wstring& message)
             {
-                ZufyUI::MessageBox box(dialog_.get(), L"文档对比", message,
-                    ZufyUI::MessageBox::Icon::Error);
-                (void)box.GetResult();
+                CalmMessageOptions options;
+                options.title = L"文档对比";
+                options.content = message;
+                options.kind = MessageKind::Error;
+                options.buttons = ZufyUI::FastButton::OK;
+                ShowCalmMessageBox(*dialog_, options);
             }
 
             std::shared_ptr<DiffWindowFrame> dialog_;

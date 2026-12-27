@@ -465,6 +465,7 @@ namespace easypad
         ZufyUI::FastButton ShowMessage(const std::wstring& title, const std::wstring& content,
             ZufyUI::MessageBox::Icon icon = ZufyUI::MessageBox::Icon::None,
             ZufyUI::FastButton buttons = ZufyUI::FastButton::OK);
+        ZufyUI::FastButton ShowSuccessMessage(const std::wstring& title, const std::wstring& content);
 
         std::wstring NextUntitledName(TextLanguage language) const;
         TextDocument* ActiveDocument();
