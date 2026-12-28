@@ -86,6 +86,24 @@ namespace easypad
      */
     MarkdownEditBlock findEditableMarkdownBlockAt(const std::string& markdown, std::size_t offset);
 
+    /** @brief 可直接行内编辑的普通文本源行：整行范围、隐藏的块级前缀与可编辑正文范围。 */
+    struct MarkdownEditableLine
+    {
+        bool valid = false;
+        MarkdownEditBlockKind kind = MarkdownEditBlockKind::PARAGRAPH;
+        std::size_t lineStart = std::string::npos;      /**< 行首字节偏移。 */
+        std::size_t lineEnd = std::string::npos;        /**< 行尾字节偏移（不含换行符）。 */
+        std::size_t contentStart = std::string::npos;   /**< 去掉块级前缀后的正文起始偏移。 */
+        std::string prefix;                             /**< 标题 / 列表 / 引用 / 任务 / 脚注的块级前缀。 */
+    };
+
+    /**
+     * @brief 定位指定偏移所在的普通文本源行，供预览内联直接编辑使用。
+     * @details 仅匹配单行普通文本（含标题 / 列表项 / 引用 / 脚注定义 / 段落行），
+     *          不返回空白行、分隔线、代码块、表格或 Setext 下划线行。
+     */
+    MarkdownEditableLine findEditableMarkdownLineAt(const std::string& markdown, std::size_t offset);
+
     /** @brief 用新源码重建原 Mermaid 块，保留缩进、换行符以及块后换行。 */
     std::string rebuildMermaidBlock(const std::string& markdown,
         const MarkdownMermaidRange& range, const std::string& source);

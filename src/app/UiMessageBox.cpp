@@ -28,21 +28,21 @@ namespace easypad
         using ZufyUI::Color;
 
         constexpr UINT_PTR kAnimTimerId = 0x4D21;
-        constexpr float kCardRadius = 16.0f;
+        constexpr float kCardRadius = 12.0f;
         constexpr float kCardPadding = 22.0f;
-        constexpr float kBadgeSize = 46.0f;
-        constexpr float kBadgeRadius = 14.0f;
+        constexpr float kBadgeSize = 40.0f;
+        constexpr float kBadgeRadius = 12.0f;
         constexpr float kActionHeight = 36.0f;
         constexpr float kActionGap = 10.0f;
         constexpr float kActionPadding = 36.0f;
-        constexpr float kBodyLineHeight = 21.875f;   // 12.5px × 1.75
+        constexpr float kBodyLineHeight = 21.875f;   // 正文统一行高
         constexpr float kDetailLineHeight = 18.0f;
         constexpr float kShadowHaloDip = 72.0f;      // 软阴影外扩，窗口外扩留足绘制空间
-        constexpr float kEntryDurationMs = 220.0f;
+        constexpr float kEntryDurationMs = 165.0f;
         constexpr float kScrimDurationMs = 140.0f;
-        constexpr float kBadgeDelayMs = 40.0f;
-        constexpr float kBadgeDurationMs = 200.0f;
-        constexpr float kExitDurationMs = 120.0f;
+        constexpr float kBadgeDelayMs = 20.0f;
+        constexpr float kBadgeDurationMs = 145.0f;
+        constexpr float kExitDurationMs = 95.0f;
         constexpr float kCopyFeedbackMs = 1600.0f;
 
         // ==================== 颜色工具 ====================
@@ -569,6 +569,7 @@ namespace easypad
             float focusFade_ = 0.0f;
 
             // 时间线
+            const bool motion_ = UiMotionEnabled();
             ULONGLONG showTick_ = 0;
             ULONGLONG exitStart_ = 0;
             ULONGLONG lastTick_ = 0;
@@ -796,8 +797,8 @@ namespace easypad
         {
             cardWidth_ = cardWidth;
 
-            titleSpec_ = fonts::make(16.0f, true);
-            bodySpec_ = fonts::make(12.5f);
+            titleSpec_ = fonts::make(17.0f, true);
+            bodySpec_ = fonts::make(13.0f);
             detailSpec_ = fonts::make(11.0f, false, false, fonts::Role::CODE);
             linkSpec_ = fonts::make(11.0f);
             linkSpec_.weight = DWRITE_FONT_WEIGHT_SEMI_BOLD;
@@ -1130,6 +1131,7 @@ namespace easypad
             case MessageKind::Info:
             default: semantic = accent; break;
             }
+            if (!options_.dangerLabel.empty()) semantic = danger;
             visuals.sem = EnsureContrast(semantic, visuals.cardBottom, 2.8f);
             visuals.semSoft = WithAlpha(visuals.sem, dark ? 0.13f : 0.085f);
             visuals.semBorder = WithAlpha(visuals.sem, dark ? 0.25f : 0.19f);
@@ -1146,7 +1148,7 @@ namespace easypad
             visuals.dangerPress = MixColor(danger, black, 0.14f);
             visuals.dangerInk = ContrastInk(danger);
 
-            visuals.scrim = Color(8.0f / 255.0f, 12.0f / 255.0f, 18.0f / 255.0f, 1.0f);
+            visuals.scrim = MixColor(black, dark ? surface : text, 0.42f);
             visuals.shadow = Opaque(palette.shadow);
             return visuals;
         }
@@ -1453,7 +1455,7 @@ namespace easypad
                             visuals.ghostHoverBg.a * hover);
                         const Color pressColor = WithAlpha(visuals.ghostPressBg,
                             visuals.ghostPressBg.a * press);
-                        paint.FillRound(rect, 10.0f, MixColor(hoverColor, pressColor, press));
+                        paint.FillRound(rect, 7.0f, MixColor(hoverColor, pressColor, press));
                     }
                     paint.StrokeRound(ShrinkRect(rect, 0.5f), 9.5f,
                         MixColor(visuals.ghostBorder, visuals.ghostHoverBorder, active), 1.0f);
@@ -1472,16 +1474,16 @@ namespace easypad
                                                         : (visuals.dark ? 0.12f : 0.10f))
                             * (1.0f - press * 0.5f) * (0.85f + 0.15f * hover);
                         const D2D1_COLOR_F glow = D2D1::ColorF(base.r, base.g, base.b, glowAlpha);
-                        ZufyUI::detail::DrawSoftShadowOuter(rt, rect, 10.0f, 0.0f, 5.0f, 10.0f,
+                        ZufyUI::detail::DrawSoftShadowOuter(rt, rect, 7.0f, 0.0f, 5.0f, 10.0f,
                             glow, 12);
                     }
-                    paint.FillRound(rect, 10.0f, MixColor(MixColor(base, hoverColor, hover),
+                    paint.FillRound(rect, 7.0f, MixColor(MixColor(base, hoverColor, hover),
                         pressColor, press));
                     DrawButtonLabel(paint, action, rect, ink);
                 }
                 if (FocusOn(FocusTarget::Kind::Action, static_cast<int>(i)))
                 {
-                    DrawFocusRing(paint, rect, 10.0f, visuals, 3.0f);
+                    DrawFocusRing(paint, rect, 7.0f, visuals, 3.0f);
                 }
             }
         }
@@ -1498,7 +1500,7 @@ namespace easypad
             if (scrimK_ > 0.001f && scrimRect_.right > scrimRect_.left && scrimRect_.bottom > scrimRect_.top)
             {
                 const float centerAlpha = (visuals.dark ? 0.32f : 0.14f) * scrimK_;
-                const float edgeAlpha = (visuals.dark ? 0.58f : 0.34f) * scrimK_;
+                const float edgeAlpha = (visuals.dark ? 0.39f : 0.22f) * scrimK_;
                 const float scrimWidth = scrimRect_.right - scrimRect_.left;
                 const float scrimHeight = scrimRect_.bottom - scrimRect_.top;
                 const D2D1_POINT_2F center = D2D1::Point2F(scrimRect_.left + scrimWidth * 0.5f,
@@ -1590,15 +1592,15 @@ namespace easypad
 
         void CalmMessageWindow::UpdateTimeline(ULONGLONG now)
         {
-            const float elapsed = static_cast<float>(now - showTick_);
+            const float elapsed = motion_ ? static_cast<float>(now - showTick_) : kEntryDurationMs + kBadgeDurationMs;
             if (!dismissing_)
             {
                 scrimK_ = EaseOutCubic(std::clamp(elapsed / kScrimDurationMs, 0.0f, 1.0f));
                 const float t = std::clamp(elapsed / kEntryDurationMs, 0.0f, 1.0f);
                 const float eased = CubicBezierValue(0.22f, 0.80f, 0.24f, 1.0f, t);
                 cardAlpha_ = 0.30f + 0.70f * eased;
-                cardScale_ = 0.96f + 0.04f * eased;
-                cardOffsetY_ = 8.0f * (1.0f - eased);
+                cardScale_ = 0.985f + 0.015f * eased;
+                cardOffsetY_ = 5.0f * (1.0f - eased);
             }
             else
             {
@@ -1636,7 +1638,7 @@ namespace easypad
             UpdateTimeline(now);
             const float dt = std::clamp(static_cast<float>(now - lastTick_) / 1000.0f, 0.0f, 0.05f);
             lastTick_ = now;
-            bool active = (now - showTick_) < 260 || dismissing_;
+            bool active = (motion_ && now - showTick_ < 170) || dismissing_;
 
             auto approach = [&active, dt](float& value, float target, float speed)
             {
@@ -1965,7 +1967,7 @@ namespace easypad
             exitFromScrim_ = scrimK_;
             dismissing_ = true;
             dismissResult_ = result;
-            exitStart_ = now;
+            exitStart_ = motion_ ? now : now - static_cast<ULONGLONG>(kExitDurationMs);
             hoverAction_ = -1;
             pressedAction_ = -1;
             hoverClose_ = hoverCopy_ = false;

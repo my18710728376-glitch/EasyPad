@@ -177,21 +177,22 @@ namespace easypad
         std::shared_ptr<ZufyUI::Button> MakePrimaryButton(const std::wstring& text, float width)
         {
             auto button = std::make_shared<ZufyUI::Button>(text);
+            StyleDisabledButton(*button);
             button->SetWidth(width);
             button->SetHeight(36.0f);
             button->SetPadding(0.0f);
-            button->SetCornerRadius(10.0f);
+            button->SetCornerRadius(7.0f);
             button->SetFont(Font(12.5f, true));
             button->SetAutoSizeToText(false);
             button->SetColors(GetUiPalette().accent, GetUiPalette().accentHover, GetUiPalette().accentPressed);
-            button->SetTextColor(Hex(0xFFFFFF));
-            button->SetIconColor(Hex(0xFFFFFF));
+            button->SetTextColor(GetUiPalette().onAccent);
+            button->SetIconColor(GetUiPalette().onAccent);
             return button;
         }
 
         /** @brief 按柔色强调色重绘次要按钮；关闭时回退到强调色淡染。 */
         void ApplySoftButtonColors(const std::shared_ptr<ZufyUI::Button>& button,
-            const UiSoftAccent& soft)
+            const UiSoftAccent& soft, const UiPalette& palette = GetUiPalette())
         {
             if (button == nullptr)
             {
@@ -206,20 +207,21 @@ namespace easypad
                 return;
             }
             button->SetColors(
-                UiColor(MixThemeColor(GetUiPalette().surfaceValue, GetUiPalette().accentValue, 0.10f)),
-                UiColor(MixThemeColor(GetUiPalette().surfaceValue, GetUiPalette().accentValue, 0.18f)),
-                UiColor(MixThemeColor(GetUiPalette().surfaceValue, GetUiPalette().accentValue, 0.26f)));
-            button->SetTextColor(GetUiPalette().accentPressed);
+                UiColor(MixThemeColor(palette.surfaceValue, palette.accentValue, 0.10f)),
+                UiColor(MixThemeColor(palette.surfaceValue, palette.accentValue, 0.18f)),
+                UiColor(MixThemeColor(palette.surfaceValue, palette.accentValue, 0.26f)));
+            button->SetTextColor(palette.accentText);
         }
 
         std::shared_ptr<ZufyUI::Button> MakeSoftButton(const std::wstring& text, float width,
             SoftAccentSlot slot = SoftAccentSlot::SAGE)
         {
             auto button = std::make_shared<ZufyUI::Button>(text);
+            StyleDisabledButton(*button);
             button->SetWidth(width);
             button->SetHeight(36.0f);
             button->SetPadding(0.0f);
-            button->SetCornerRadius(10.0f);
+            button->SetCornerRadius(7.0f);
             button->SetFont(Font(12.5f, true));
             button->SetAutoSizeToText(false);
             ApplySoftButtonColors(button, GetUiPalette().soft[static_cast<int>(slot)]);
@@ -229,15 +231,16 @@ namespace easypad
         std::shared_ptr<ZufyUI::Button> MakeGhostButton(const std::wstring& text, float width)
         {
             auto button = std::make_shared<ZufyUI::Button>(text);
+            StyleDisabledButton(*button);
             button->SetWidth(width);
             button->SetHeight(36.0f);
             button->SetPadding(0.0f);
-            button->SetCornerRadius(10.0f);
+            button->SetCornerRadius(7.0f);
             button->SetFont(Font(12.5f, true));
             button->SetAutoSizeToText(false);
             button->SetColors(GetUiPalette().surface, GetUiPalette().surfaceAlt,
                 UiColor(MixThemeColor(GetUiPalette().surfaceValue, GetUiPalette().accentValue, 0.12f)));
-            button->SetTextColor(GetUiPalette().textSecondary);
+            button->SetTextColor(GetUiPalette().text);
             return button;
         }
 
@@ -260,7 +263,7 @@ namespace easypad
             {
                 if (i > 0)
                 {
-                    row->AddChild(MakeLabel(L"+", 10.5f, Hex(0xA8BECB)));
+                    row->AddChild(MakeLabel(L"+", 10.5f, GetUiPalette().textSecondary));
                 }
                 row->AddChild(MakeKeycap(keys[i]));
             }
@@ -277,17 +280,17 @@ namespace easypad
                 return nullptr;
             }
             dialog->SetResizable(false);
-            const DWORD tint = 0xFF000000u
-                | (static_cast<DWORD>(std::lround(GetUiPalette().background.b * 255.0f)) << 16)
-                | (static_cast<DWORD>(std::lround(GetUiPalette().background.g * 255.0f)) << 8)
-                | static_cast<DWORD>(std::lround(GetUiPalette().background.r * 255.0f));
-            dialog->SetBackdrop(ZufyUI::Backdrop::None, tint);
+            dialog->SetBackdrop(ZufyUI::Backdrop::None, 0xFF000000u | GetUiPalette().backgroundValue);
+            const bool motion = UiMotionEnabled();
+            dialog->SetTransitionDurations(motion ? 150 : 0, motion ? 95 : 0);
 
             auto titleBar = std::make_shared<ZufyUI::DefaultTitleBar>();
             titleBar->SetMinimizeVisible(false);
             titleBar->SetMaximizeVisible(false);
-            titleBar->SetBackgroundColor(GetUiPalette().surfaceAlt);
+            titleBar->SetBackgroundColor(GetUiPalette().surface);
             titleBar->SetTitleColor(GetUiPalette().text);
+            // The owner can change theme during a preview. Keep the glyph on the dialog palette.
+            titleBar->GetCloseButton()->SetGlyphColor(GetUiPalette().text);
             dialog->SetCustomTitleBar(titleBar);
 
             dialog->SetBorderColor(ToColorRef(GetUiPalette().border));
@@ -340,7 +343,7 @@ namespace easypad
             ZufyUI::Icon icon, const std::vector<ShortcutEntry>& entries)
         {
             auto card = std::make_shared<ZufyUI::Card>();
-            card->SetCornerRadius(12.0f);
+            card->SetCornerRadius(9.0f);
             card->SetPadding(12.0f);
             card->SetShadow(false);
             card->SetBackgroundColor(GetUiPalette().surface);
@@ -402,17 +405,6 @@ namespace easypad
             return row;
         }
 
-        // ---- 查找替换对话框设计稿配色（浅色紫调，固定主题） ----
-        constexpr int kFdAccent = 0x7A5AF8;
-        constexpr int kFdAccentHover = 0x8B6DFA;
-        constexpr int kFdAccentPressed = 0x6344E8;
-        constexpr int kFdTrack = 0xF3F0FC;
-        constexpr int kFdText = 0x33324A;
-        constexpr int kFdTextSecondary = 0x8B89A3;
-        constexpr int kFdBorder = 0xE9E5F7;
-        constexpr int kFdPlaceholder = 0xB4B1C9;
-        constexpr int kFdDivider = 0xF0EDF9;
-
         ZufyUI::Color TransparentColor()
         {
             return ZufyUI::Color::FromArgb(0, 255, 255, 255);
@@ -435,8 +427,8 @@ namespace easypad
             field.card->SetCornerRadius(8.0f);
             field.card->SetPadding(0.0f);
             field.card->SetShadow(false);
-            field.card->SetBackgroundColor(Hex(0xFFFFFF));
-            field.card->SetBorderColor(Hex(kFdBorder));
+            field.card->SetBackgroundColor(GetUiPalette().background);
+            field.card->SetBorderColor(GetUiPalette().border);
 
             auto row = std::make_shared<ZufyUI::RowBox>();
             row->SetSpacing(0.0f);
@@ -454,10 +446,10 @@ namespace easypad
             field.box->SetBorderColor(TransparentColor());
             field.box->SetHoverBackgroundColor(TransparentColor());
             field.box->SetHoverBorderColor(TransparentColor());
-            field.box->SetIndicatorColor(TransparentColor());
-            field.box->SetTextColor(Hex(kFdText));
-            field.box->SetPlaceholderColor(Hex(kFdPlaceholder));
-            field.box->SetSelectionColor(ZufyUI::Color::FromArgb(56, 122, 90, 248));
+            field.box->SetIndicatorColor(GetUiPalette().accent);
+            field.box->SetTextColor(GetUiPalette().text);
+            field.box->SetPlaceholderColor(GetUiPalette().textSecondary);
+            field.box->SetSelectionColor(UiColor(GetUiPalette().accentValue, 0.28f));
             field.box->SetHorizontalStretchWeight(1.0f);
             if (!initial.empty())
             {
@@ -468,13 +460,13 @@ namespace easypad
 
             field.clear = std::make_shared<ZufyUI::Button>();
             field.clear->SetIcon(ZufyUI::Icon::Cancel, 14.0f);
-            field.clear->SetIconColor(Hex(0xC6C3D8));
+            field.clear->SetIconColor(GetUiPalette().textSecondary);
             field.clear->SetWidth(24.0f);
             field.clear->SetHeight(24.0f);
             field.clear->SetPadding(0.0f);
             field.clear->SetCornerRadius(12.0f);
             field.clear->SetToolTip(L"清空");
-            field.clear->SetColors(TransparentColor(), Hex(0xF3F0FC), Hex(0xEDE9FB));
+            field.clear->SetColors(TransparentColor(), GetUiPalette().surfaceAlt, GetUiPalette().selected);
             row->AddChild(field.clear);
             auto trailing = std::make_shared<ZufyUI::Label>(L"");
             trailing->SetWidth(4.0f);
@@ -492,9 +484,10 @@ namespace easypad
             row->SetHeight(32.0f);
             row->SetSpacing(10.0f);
             row->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
-            auto label = MakeLabel(caption, 12.0f, Hex(kFdText));
+            auto label = MakeLabel(caption, 12.0f, GetUiPalette().text);
             label->SetWidth(64.0f);
             row->AddChild(label);
+            field.card->SetHorizontalStretchWeight(1.0f);
             row->AddChild(field.card);
             return row;
         }
@@ -512,17 +505,17 @@ namespace easypad
             item.check = std::make_shared<ZufyUI::CheckBox>(checked);
             item.check->SetSize(16.0f);
             item.check->SetCornerRadius(5.0f);
-            item.check->SetBoxColor(Hex(kFdAccent));
-            item.check->SetHoverBoxColor(Hex(kFdAccentHover));
-            item.check->SetBorderColor(Hex(0xD7D3E8));
-            item.check->SetCheckColor(Hex(0xFFFFFF));
+            item.check->SetBoxColor(GetUiPalette().accent);
+            item.check->SetHoverBoxColor(GetUiPalette().accentHover);
+            item.check->SetBorderColor(GetUiPalette().border);
+            item.check->SetCheckColor(GetUiPalette().onAccent);
 
             item.row = std::make_shared<ZufyUI::RowBox>();
             item.row->SetHeight(20.0f);
             item.row->SetSpacing(6.0f);
             item.row->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
             item.row->AddChild(item.check);
-            item.row->AddChild(MakeLabel(text, 12.0f, Hex(kFdText)));
+            item.row->AddChild(MakeLabel(text, 12.0f, GetUiPalette().text));
             return item;
         }
 
@@ -551,11 +544,11 @@ namespace easypad
             combo->SetSelectedIndex(global ? 1 : 0);
             combo->SetHeight(32.0f);
             combo->SetFont(Font(12.5f));
-            combo->SetNormalBgColor(Hex(0xFFFFFF).ToD2D());
-            combo->SetHoverBgColor(Hex(0xFBF9FF).ToD2D());
-            combo->SetHoverItemColor(Hex(0xF3F0FC).ToD2D());
-            combo->SetBorderColor(Hex(kFdBorder).ToD2D());
-            combo->SetIndicatorColor(Hex(kFdTextSecondary).ToD2D());
+            combo->SetNormalBgColor(GetUiPalette().surface.ToD2D());
+            combo->SetHoverBgColor(GetUiPalette().surfaceAlt.ToD2D());
+            combo->SetHoverItemColor(GetUiPalette().surfaceAlt.ToD2D());
+            combo->SetBorderColor(GetUiPalette().border.ToD2D());
+            combo->SetIndicatorColor(GetUiPalette().textSecondary.ToD2D());
             combo->SetHorizontalStretchWeight(1.0f);
             return combo;
         }
@@ -567,7 +560,7 @@ namespace easypad
             row->SetHeight(32.0f);
             row->SetSpacing(10.0f);
             row->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
-            auto label = MakeLabel(L"查找范围", 12.0f, Hex(kFdText));
+            auto label = MakeLabel(L"查找范围", 12.0f, GetUiPalette().text);
             label->SetWidth(64.0f);
             row->AddChild(label);
             row->AddChild(combo);
@@ -590,8 +583,8 @@ namespace easypad
             ref.card->SetCornerRadius(10.0f);
             ref.card->SetPadding(1.0f);
             ref.card->SetShadow(false);
-            ref.card->SetBackgroundColor(Hex(0xFFFFFF));
-            ref.card->SetBorderColor(Hex(kFdBorder));
+            ref.card->SetBackgroundColor(GetUiPalette().surface);
+            ref.card->SetBorderColor(GetUiPalette().border);
 
             ref.button = std::make_shared<ZufyUI::Button>(text);
             ref.button->SetWidth(width - 2.0f);
@@ -600,8 +593,8 @@ namespace easypad
             ref.button->SetCornerRadius(9.0f);
             ref.button->SetFont(Font(12.5f, true));
             ref.button->SetAutoSizeToText(false);
-            ref.button->SetColors(Hex(0xFFFFFF), Hex(0xF7F4FF), Hex(0xF0ECFD));
-            ref.button->SetTextColor(Hex(kFdText));
+            ref.button->SetColors(GetUiPalette().surface, GetUiPalette().surfaceAlt, GetUiPalette().selected);
+            ref.button->SetTextColor(GetUiPalette().text);
             ref.card->SetContent(ref.button);
             return ref;
         }
@@ -610,31 +603,32 @@ namespace easypad
             float width)
         {
             auto button = std::make_shared<ZufyUI::Button>(text);
+            StyleDisabledButton(*button);
             button->SetWidth(width);
             button->SetHeight(34.0f);
             button->SetPadding(0.0f);
-            button->SetCornerRadius(10.0f);
+            button->SetCornerRadius(7.0f);
             button->SetFont(Font(12.5f, true));
             button->SetAutoSizeToText(false);
-            button->SetColors(Hex(kFdAccent), Hex(kFdAccentHover), Hex(kFdAccentPressed));
-            button->SetTextColor(Hex(0xFFFFFF));
+            button->SetColors(GetUiPalette().accent, GetUiPalette().accentHover, GetUiPalette().accentPressed);
+            button->SetTextColor(GetUiPalette().onAccent);
             return button;
         }
 
         std::shared_ptr<ZufyUI::Label> MakeDialogDivider()
         {
-            auto divider = MakeLabel(L"", 1.0f, Hex(kFdDivider));
+            auto divider = MakeLabel(L"", 1.0f, GetUiPalette().divider);
             divider->SetHeight(1.0f);
-            divider->SetBackgroundColor(Hex(kFdDivider));
+            divider->SetBackgroundColor(GetUiPalette().divider);
             return divider;
         }
 
         std::shared_ptr<ZufyUI::Label> MakeVerticalSeparator()
         {
-            auto separator = MakeLabel(L"", 1.0f, Hex(kFdDivider));
+            auto separator = MakeLabel(L"", 1.0f, GetUiPalette().divider);
             separator->SetWidth(1.0f);
             separator->SetHeight(18.0f);
-            separator->SetBackgroundColor(Hex(kFdDivider));
+            separator->SetBackgroundColor(GetUiPalette().divider);
             return separator;
         }
 
@@ -644,14 +638,14 @@ namespace easypad
         {
             auto button = std::make_shared<ZufyUI::Button>(L"高级选项");
             button->SetIcon(ZufyUI::Icon::ChevronDown, 12.0f);
-            button->SetIconColor(Hex(kFdTextSecondary));
-            button->SetTextColor(Hex(0x5D5B73));
+            button->SetIconColor(GetUiPalette().textSecondary);
+            button->SetTextColor(GetUiPalette().textSecondary);
             button->SetFont(Font(12.0f));
             button->SetAutoSizeToText(true);
             button->SetHeight(24.0f);
             button->SetPadding(5.0f);
             button->SetCornerRadius(7.0f);
-            button->SetColors(TransparentColor(), Hex(0xF7F4FF), Hex(0xF0ECFD));
+            button->SetColors(TransparentColor(), GetUiPalette().surfaceAlt, GetUiPalette().selected);
             button->SetToolTip(L"展开更多查找说明");
             button->Connect(button->Clicked, [button, panel]()
             {
@@ -670,11 +664,11 @@ namespace easypad
             panel->SetCornerRadius(8.0f);
             panel->SetPadding(8.0f);
             panel->SetShadow(false);
-            panel->SetBackgroundColor(Hex(0xFAF8FF));
-            panel->SetBorderColor(Hex(kFdDivider));
+            panel->SetBackgroundColor(GetUiPalette().surfaceAlt);
+            panel->SetBorderColor(GetUiPalette().divider);
             panel->SetContent(MakeLabel(
                 L"换行匹配：用 \\n 表示换行；全部已打开文件：跨标签统计与替换。",
-                11.0f, Hex(kFdTextSecondary)));
+                11.0f, GetUiPalette().textSecondary));
             return panel;
         }
 
@@ -859,7 +853,7 @@ namespace easypad
         brand->SetSpacing(16.0f);
         brand->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
 
-        auto tile = MakeLabel(L"", 36.0f, Hex(0xFFFFFF));
+        auto tile = MakeLabel(L"", 36.0f, GetUiPalette().onAccent);
         tile->SetWidth(74.0f);
         tile->SetHeight(74.0f);
         tile->SetIcon(ZufyUI::Icon::Edit, 34.0f);
@@ -876,7 +870,7 @@ namespace easypad
         nameRow->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
         nameRow->AddChild(MakeLabel(L"EasyPad", 26.0f, GetUiPalette().text, true,
             fonts::Role::LATIN));
-        auto version = MakeLabel(L"v2.6.0", 10.5f, GetUiPalette().accent, true,
+        auto version = MakeLabel(L"v2.7.0", 10.5f, GetUiPalette().accentText, true,
             fonts::Role::LATIN);
         version->SetBackgroundColor(GetUiPalette().surfaceAlt);
         version->SetBackgroundCornerRadius(8.0f);
@@ -1065,11 +1059,11 @@ namespace easypad
             editTab->SetColors(editActive ? GetUiPalette().surfaceAlt : GetUiPalette().surface,
                 UiColor(MixThemeColor(GetUiPalette().surfaceValue, GetUiPalette().accentValue, 0.14f)),
                 UiColor(MixThemeColor(GetUiPalette().surfaceValue, GetUiPalette().accentValue, 0.22f)));
-            editTab->SetTextColor(editActive ? GetUiPalette().accent : GetUiPalette().textSecondary);
+            editTab->SetTextColor(editActive ? GetUiPalette().accentText : GetUiPalette().textSecondary);
             viewTab->SetColors(!editActive ? GetUiPalette().surfaceAlt : GetUiPalette().surface,
                 UiColor(MixThemeColor(GetUiPalette().surfaceValue, GetUiPalette().accentValue, 0.14f)),
                 UiColor(MixThemeColor(GetUiPalette().surfaceValue, GetUiPalette().accentValue, 0.22f)));
-            viewTab->SetTextColor(!editActive ? GetUiPalette().accent : GetUiPalette().textSecondary);
+            viewTab->SetTextColor(!editActive ? GetUiPalette().accentText : GetUiPalette().textSecondary);
         };
         applyTabStyle(true);
 
@@ -1130,9 +1124,8 @@ namespace easypad
             return;
         }
 
-        // 设计稿为浅色紫调卡片：隐藏系统标题栏，由内部页眉承担标题与关闭按钮。
+        // 内部页眉同时提供拖动区和关闭按钮。
         dialog->SetTitleBarVisible(false);
-        dialog->SetBackdrop(ZufyUI::Backdrop::None, 0xFFFCF2F5);
         // 拖动时把窗口限制在主窗口客户区内，保证不会被拖出主界面可视区域。
         dialog->SetMoveBounds(ZufyUI::Window::MoveBounds::OwnerClient);
 
@@ -1155,7 +1148,7 @@ namespace easypad
 
         auto makeStatusLabel = []()
         {
-            auto label = MakeLabel(L"", 11.0f, Hex(kFdTextSecondary));
+            auto label = MakeLabel(L"", 11.0f, GetUiPalette().textSecondary);
             label->SetHeight(18.0f);
             label->SetHorizontalStretchWeight(1.0f);
             return label;
@@ -1503,12 +1496,12 @@ namespace easypad
         header->SetSpacing(8.0f);
         header->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
         header->SetDraggable(true);
-        auto headerIcon = MakeLabel(L"", 15.0f, Hex(kFdAccent));
+        auto headerIcon = MakeLabel(L"", 15.0f, GetUiPalette().accent);
         headerIcon->SetIcon(ZufyUI::Icon::Search, 18.0f);
         headerIcon->SetWidth(20.0f);
         headerIcon->SetDraggable(true);
         header->AddChild(headerIcon);
-        auto headerTitle = MakeLabel(L"查找与替换", 15.0f, Hex(kFdText), true);
+        auto headerTitle = MakeLabel(L"查找与替换", 15.0f, GetUiPalette().text, true);
         headerTitle->SetDraggable(true);
         header->AddChild(headerTitle);
         auto headerStretch = std::make_shared<ZufyUI::Label>(L"");
@@ -1518,13 +1511,13 @@ namespace easypad
         header->AddChild(headerStretch);
         auto closeButton = std::make_shared<ZufyUI::Button>();
         closeButton->SetIcon(ZufyUI::Icon::Close, 12.0f);
-        closeButton->SetIconColor(Hex(0x7C7A90));
+        closeButton->SetIconColor(GetUiPalette().textSecondary);
         closeButton->SetWidth(24.0f);
         closeButton->SetHeight(24.0f);
         closeButton->SetPadding(0.0f);
         closeButton->SetCornerRadius(12.0f);
         closeButton->SetToolTip(L"关闭");
-        closeButton->SetColors(TransparentColor(), Hex(0xF3F0FC), Hex(0xEDE9FB));
+        closeButton->SetColors(TransparentColor(), GetUiPalette().surfaceAlt, GetUiPalette().selected);
         closeButton->Connect(closeButton->Clicked, [dialog]() { dialog->Close(); });
         header->AddChild(closeButton);
 
@@ -1548,7 +1541,7 @@ namespace easypad
             pill.button->SetWidth(148.0f);
             pill.button->SetHeight(30.0f);
             pill.button->SetPadding(0.0f);
-            pill.button->SetCornerRadius(15.0f);
+            pill.button->SetCornerRadius(6.0f);
             pill.button->SetFont(Font(12.5f, true));
             pill.button->SetAutoSizeToText(false);
             pill.column->AddChild(pill.button);
@@ -1557,10 +1550,10 @@ namespace easypad
             underlineRow->SetWidth(148.0f);
             underlineRow->SetHeight(3.0f);
             underlineRow->SetJustify(ZufyUI::Justify::Center);
-            pill.underline = MakeLabel(L"", 1.0f, Hex(kFdAccent));
+            pill.underline = MakeLabel(L"", 1.0f, GetUiPalette().accent);
             pill.underline->SetWidth(34.0f);
             pill.underline->SetHeight(2.0f);
-            pill.underline->SetBackgroundColor(Hex(kFdAccent));
+            pill.underline->SetBackgroundColor(GetUiPalette().accent);
             pill.underline->SetBackgroundCornerRadius(1.0f);
             underlineRow->AddChild(pill.underline);
             pill.column->AddChild(underlineRow);
@@ -1573,10 +1566,10 @@ namespace easypad
         auto track = std::make_shared<ZufyUI::Card>();
         track->SetWidth(304.0f);
         track->SetHeight(40.0f);
-        track->SetCornerRadius(20.0f);
+        track->SetCornerRadius(8.0f);
         track->SetPadding(3.0f);
         track->SetShadow(false);
-        track->SetBackgroundColor(Hex(kFdTrack));
+        track->SetBackgroundColor(GetUiPalette().surfaceAlt);
         track->SetBorderColor(TransparentColor());
         auto trackRow = std::make_shared<ZufyUI::RowBox>();
         trackRow->SetHeight(34.0f);
@@ -1601,15 +1594,15 @@ namespace easypad
             {
                 if (active)
                 {
-                    pill.button->SetColors(Hex(0xFFFFFF), Hex(0xFBFAFF), Hex(0xF6F3FF));
-                    pill.button->SetTextColor(Hex(kFdAccentPressed));
-                    pill.button->SetIconColor(Hex(kFdAccentPressed));
+                    pill.button->SetColors(GetUiPalette().surface, GetUiPalette().surfaceAlt, GetUiPalette().selected);
+                    pill.button->SetTextColor(GetUiPalette().accentText);
+                    pill.button->SetIconColor(GetUiPalette().accentText);
                 }
                 else
                 {
-                    pill.button->SetColors(Hex(kFdTrack), Hex(0xFAF8FF), Hex(0xEDE9FB));
-                    pill.button->SetTextColor(Hex(0x76748E));
-                    pill.button->SetIconColor(Hex(0x8A88A0));
+                    pill.button->SetColors(GetUiPalette().surfaceAlt, GetUiPalette().surfaceAlt, GetUiPalette().selected);
+                    pill.button->SetTextColor(GetUiPalette().textSecondary);
+                    pill.button->SetIconColor(GetUiPalette().textSecondary);
                 }
                 pill.underline->SetVisible(active);
             };
@@ -1624,7 +1617,8 @@ namespace easypad
         paneHost->SetVerticalStretchWeight(1.0f);
         paneHost->AddChild(findPane.root);
         paneHost->AddChild(replacePane.root);
-        replacePane.root->SetVisible(false);
+        findPane.root->SetVisible(!startOnReplace);
+        replacePane.root->SetVisible(startOnReplace);
 
         auto switchTab = [findPane, replacePane, applyTabStyle, dialog](bool findActive)
         {
@@ -1669,11 +1663,11 @@ namespace easypad
         content->AddChild(paneHost);
 
         auto card = std::make_shared<ZufyUI::Card>();
-        card->SetCornerRadius(18.0f);
+        card->SetCornerRadius(10.0f);
         card->SetPadding(0.0f);
         card->SetShadow(false);
-        card->SetBackgroundColor(Hex(0xFFFFFF));
-        card->SetBorderColor(Hex(0xF3F0FB));
+        card->SetBackgroundColor(GetUiPalette().surface);
+        card->SetBorderColor(GetUiPalette().border);
         card->SetHorizontalStretchWeight(1.0f);
         card->SetVerticalStretchWeight(1.0f);
         card->SetContent(content);
@@ -1813,7 +1807,7 @@ namespace easypad
         follow->SetLabelColor(GetUiPalette().textSecondary);
         follow->SetBoxColor(GetUiPalette().accent);
         follow->SetBorderColor(GetUiPalette().border);
-        follow->SetCheckColor(GetUiPalette().surface);
+        follow->SetCheckColor(GetUiPalette().onAccent);
         header->AddChild(follow);
 
         auto headerStretch = std::make_shared<ZufyUI::Label>(L"");
@@ -1823,6 +1817,16 @@ namespace easypad
         header->AddChild(MakeLabel(L"强调色", 11.0f, GetUiPalette().textSecondary));
 
         const uint32_t swatches[] = { 0x18BDB3, 0x3B82F6, 0x8B5CF6, 0x22C55E, 0xF59E0B, 0xEC4899 };
+        std::vector<std::shared_ptr<ZufyUI::Button>> accentButtons;
+        const wchar_t* accentNames[] = { L"青绿", L"蓝色", L"紫色", L"绿色", L"橙色", L"粉色" };
+        auto selectAccent = [&](uint32_t color)
+        {
+            host.accent = color;
+            for (size_t i = 0; i < accentButtons.size(); ++i)
+            {
+                accentButtons[i]->SetText(swatches[i] == color ? L"✓" : L"");
+            }
+        };
         for (uint32_t value : swatches)
         {
             auto swatch = std::make_shared<ZufyUI::Button>(L"");
@@ -1833,9 +1837,15 @@ namespace easypad
             swatch->SetAutoSizeToText(false);
             swatch->SetColors(UiColor(value), UiColor(MixThemeColor(value, 0xFFFFFF, 0.2f)),
                 UiColor(MixThemeColor(value, 0x000000, 0.2f)));
-            swatch->SetToolTip(L"自定义强调色");
-            swatch->Connect(swatch->Clicked, [value, &host]()
+            const std::wstring name = std::wstring(L"强调色 · ") + accentNames[accentButtons.size()];
+            swatch->SetAccessibleName(name);
+            swatch->SetToolTip(name);
+            swatch->SetTextColor(UiColor(DeriveSoftAccentFillText(value, 0xFFFFFFu)));
+            swatch->SetFont(Font(13.0f, true));
+            accentButtons.push_back(swatch);
+            swatch->Connect(swatch->Clicked, [value, &host, &selectAccent]()
             {
+                selectAccent(value);
                 if (host.onAccent)
                 {
                     host.onAccent(value);
@@ -1843,11 +1853,13 @@ namespace easypad
             });
             header->AddChild(swatch);
         }
+        selectAccent(host.accent);
         auto resetAccent = MakeGhostButton(L"默认", 54.0f);
         resetAccent->SetHeight(24.0f);
         resetAccent->SetCornerRadius(12.0f);
-        resetAccent->Connect(resetAccent->Clicked, [&host]()
+        resetAccent->Connect(resetAccent->Clicked, [&host, &selectAccent]()
         {
+            selectAccent(0);
             if (host.onAccent)
             {
                 host.onAccent(0);
@@ -2010,7 +2022,8 @@ namespace easypad
         exportButton->SetHeight(30.0f);
 
         // 主题中心自身的明暗取自打开时的活动主题：切换预览主题时对话框外观保持不变。
-        const bool dialogDark = GetUiPalette().dark;
+        const UiPalette dialogPalette = GetUiPalette();
+        const bool dialogDark = dialogPalette.dark;
         const auto softAt = [&host, dialogDark](SoftAccentSlot slot) -> UiSoftAccent
         {
             UiSoftAccent result;
@@ -2031,7 +2044,7 @@ namespace easypad
             }
             return result;
         };
-        const auto styleSoftTag = [](const std::shared_ptr<ZufyUI::Label>& tag,
+        const auto styleSoftTag = [dialogPalette](const std::shared_ptr<ZufyUI::Label>& tag,
             const UiSoftAccent& soft)
         {
             if (tag == nullptr)
@@ -2046,13 +2059,13 @@ namespace easypad
             else
             {
                 tag->SetBackgroundColor(ZufyUI::Color::FromArgb(0, 0, 0, 0));
-                tag->SetTextColor(GetUiPalette().textSecondary);
+                tag->SetTextColor(dialogPalette.textSecondary);
             }
         };
 
         refreshSoft = [&host, softRows, softAt, styleSoftTag, softPreviewButton,
             softBluePreview, softRosePreview, softSandBars, softStatusTag, softReminderTag,
-            importButton]()
+            importButton, dialogPalette]()
         {
             for (int i = 0; i < static_cast<int>(softRows.size()); ++i)
             {
@@ -2063,32 +2076,32 @@ namespace easypad
                 }
                 const ThemeCenterSoftAccent& option = host.softAccents[i];
                 const UiSoftAccent soft = softAt(option.slot);
-                ui.toggle->SetColors(soft.enabled ? soft.pageText : GetUiPalette().border,
-                    GetUiPalette().surfaceAlt, GetUiPalette().surface);
+                ui.toggle->SetColors(soft.enabled ? soft.pageText : dialogPalette.border,
+                    dialogPalette.surfaceAlt, dialogPalette.surface);
                 ui.swatch->SetColors(soft.fill,
                     UiColor(MixThemeColor(soft.fillValue, 0xFFFFFF, 0.2f)),
                     UiColor(MixThemeColor(soft.fillValue, 0x000000, 0.2f)));
-                ui.name->SetTextColor(soft.enabled ? GetUiPalette().text
-                    : GetUiPalette().textSecondary);
+                ui.name->SetTextColor(soft.enabled ? dialogPalette.text
+                    : dialogPalette.textSecondary);
             }
 
             const UiSoftAccent sage = softAt(SoftAccentSlot::SAGE);
             const UiSoftAccent blue = softAt(SoftAccentSlot::BLUE);
             const UiSoftAccent sand = softAt(SoftAccentSlot::SAND);
             const UiSoftAccent rose = softAt(SoftAccentSlot::ROSE);
-            ApplySoftButtonColors(softPreviewButton, sage);
-            ApplySoftButtonColors(importButton, sage);
+            ApplySoftButtonColors(softPreviewButton, sage, dialogPalette);
+            ApplySoftButtonColors(importButton, sage, dialogPalette);
             styleSoftTag(softBluePreview, blue);
             styleSoftTag(softRosePreview, rose);
             styleSoftTag(softStatusTag, blue);
             styleSoftTag(softReminderTag, rose);
-            const ZufyUI::Color sandColor = sand.enabled ? sand.fill : GetUiPalette().border;
+            const ZufyUI::Color sandColor = sand.enabled ? sand.fill : dialogPalette.border;
             for (const std::shared_ptr<ZufyUI::Label>& bar : softSandBars)
             {
                 bar->SetBackgroundColor(sandColor);
             }
             const ZufyUI::Color dotColor = sand.enabled ? sand.pageText
-                : GetUiPalette().textDisabled;
+                : dialogPalette.textDisabled;
             for (const SoftRowUi& ui : softRows)
             {
                 ui.dots->SetTextColor(dotColor);
@@ -2146,6 +2159,7 @@ namespace easypad
         // 因此网格放入纵向滚动容器，行数超出可视区时可滚动查看。
         auto grid = std::make_shared<ZufyUI::ColumnBox>();
         grid->SetSpacing(10.0f);
+        std::vector<std::shared_ptr<ZufyUI::Label>> selectionLabels;
         std::vector<std::shared_ptr<ZufyUI::Card>> cards;
         cards.reserve(host.items.size());
 
@@ -2153,7 +2167,7 @@ namespace easypad
         {
             const ThemeCenterItem& item = host.items[index];
             auto button = std::make_shared<ZufyUI::Button>(L"");
-            button->SetWidth(240.0f);
+            button->SetWidth(238.0f);
             button->SetHeight(142.0f);
             button->SetPadding(0.0f);
             button->SetCornerRadius(12.0f);
@@ -2218,9 +2232,9 @@ namespace easypad
             bars->AddChild(accentDot);
             miniColumn->AddChild(bars);
 
-            auto aa = MakeLabel(L"Aa  Markdown  #  {}", 12.0f, item.palette.text);
+            auto aa = MakeLabel(L"#  写作与阅读", 13.0f, item.palette.text);
             miniColumn->AddChild(aa);
-            auto comment = MakeLabel(L"// 预览与语法配色", 8.5f, item.palette.textSecondary);
+            auto comment = MakeLabel(L"const page = 1", 11.0f, item.palette.textSecondary);
             miniColumn->AddChild(comment);
             mini->SetContent(miniColumn);
             column->AddChild(mini);
@@ -2228,18 +2242,23 @@ namespace easypad
             auto footer = std::make_shared<ZufyUI::RowBox>();
             footer->SetHeight(14.0f);
             footer->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
-            footer->AddChild(MakeLabel(item.dark ? L"深色模式" : L"浅色模式", 8.5f,
-                item.palette.textSecondary));
+            auto state = MakeLabel(index == host.selected ? L"✓  当前使用" : L"点击预览",
+                10.5f, index == host.selected ? item.palette.accentText : item.palette.textSecondary);
+            state->SetThemeManaged(false);
+            selectionLabels.push_back(state);
+            footer->AddChild(state);
             column->AddChild(footer);
             card->SetContent(column);
             button->SetContent(card);
-            button->SetToolTip(item.name);
             button->SetAccessibleName(item.name);
-            button->Connect(button->Clicked, [&host, &cards, &refreshSoft, index, softStatusTag]()
+            button->Connect(button->Clicked, [&host, &cards, &selectionLabels, &refreshSoft, index, softStatusTag]()
             {
                 host.selected = index;
                 for (int i = 0; i < static_cast<int>(cards.size()); ++i)
                 {
+                    selectionLabels[i]->SetText(i == index ? L"✓  当前使用" : L"点击预览");
+                    selectionLabels[i]->SetTextColor(i == index
+                        ? host.items[i].palette.accentText : host.items[i].palette.textSecondary);
                     cards[i]->SetBorderColor(i == index
                         ? host.items[i].palette.accent : host.items[i].palette.border);
                 }
@@ -2277,14 +2296,9 @@ namespace easypad
 
         // ---- 导入导出 ----
         auto actions = std::make_shared<ZufyUI::RowBox>();
-        actions->SetHeight(32.0f);
-        actions->SetSpacing(8.0f);
+        actions->SetHeight(38.0f);
+        actions->SetSpacing(10.0f);
         actions->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
-
-        auto actionsStretch = std::make_shared<ZufyUI::Label>(L"");
-        actionsStretch->SetHeight(1.0f);
-        actionsStretch->SetHorizontalStretchWeight(1.0f);
-        actions->AddChild(actionsStretch);
 
         importButton->Connect(importButton->Clicked, [&host]()
         {
@@ -2314,36 +2328,26 @@ namespace easypad
         softStatusTag->SetText(L"当前主题：" + host.items[host.selected].name);
         refreshSoft();
         root->AddChild(statusRow);
+        auto stretch = std::make_shared<ZufyUI::Label>(L"");
+        stretch->SetHorizontalStretchWeight(1.0f);
+        actions->AddChild(stretch);
+        bool accepted = false;
+        auto cancel = MakeGhostButton(L"取消", 88.0f);
+        cancel->Connect(cancel->Clicked, [window = dialog.get()]() { window->Close(); });
+        actions->AddChild(cancel);
+        auto confirm = MakePrimaryButton(L"应用主题", 100.0f);
+        confirm->Connect(confirm->Clicked, [window = dialog.get(), &accepted]()
+        {
+            accepted = true;
+            window->Close();
+        });
+        actions->AddChild(confirm);
         root->AddChild(actions);
 
-        auto footer = std::make_shared<ZufyUI::RowBox>();
-        footer->SetHeight(38.0f);
-        footer->SetSpacing(10.0f);
-        footer->SetJustify(ZufyUI::Justify::End);
-        footer->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
-        auto cancel = MakeGhostButton(L"取消", 88.0f);
-        cancel->Connect(cancel->Clicked, [dialog, &host]()
-        {
-            if (host.onCancel)
-            {
-                host.onCancel();
-            }
-            dialog->Close();
-        });
-        footer->AddChild(cancel);
-        auto confirm = MakePrimaryButton(L"确定", 88.0f);
-        confirm->Connect(confirm->Clicked, [dialog, &host]()
-        {
-            if (host.onCommit)
-            {
-                host.onCommit();
-            }
-            dialog->Close();
-        });
-        footer->AddChild(confirm);
-        root->AddChild(footer);
-
-        RunDialog(dialog, owner);
+        RunDialog(dialog, owner, nullptr, ZufyUI::Thickness(22, 12, 22, 16), 10.0f);
+        // 关闭按钮、Esc 和点击窗口外均撤销临时预览。
+        const auto& finish = accepted ? host.onCommit : host.onCancel;
+        if (finish) finish();
     }
 
     void ShowThemeLicensesDialog(ZufyUI::Window& owner,
@@ -2380,7 +2384,7 @@ namespace easypad
                 10.0f, GetUiPalette().textSecondary));
             if (!entry.url.empty())
             {
-                column->AddChild(MakeLabel(entry.url, 9.5f, GetUiPalette().accent));
+                column->AddChild(MakeLabel(entry.url, 10.5f, GetUiPalette().accentText));
             }
             card->SetContent(column);
             list->AddChild(card);
@@ -2564,7 +2568,7 @@ namespace easypad
 
         auto save = MakePrimaryButton(confirmText, 132.0f);
         save->SetIcon(ZufyUI::Icon::Check, 14.0f);
-        save->SetIconColor(Hex(0xFFFFFF));
+        save->SetIconColor(GetUiPalette().onAccent);
         save->Connect(save->Clicked, [dialog, &choice]()
         {
             choice = ExitChoice::SAVE;
@@ -2612,6 +2616,9 @@ namespace easypad
                 edit->SetBackgroundColor(GetUiPalette().surface);
                 edit->SetBorderColor(GetUiPalette().border);
                 edit->SetTextColor(GetUiPalette().text);
+                edit->SetIndicatorColor(GetUiPalette().accent);
+                edit->SetHoverBorderColor(GetUiPalette().accent);
+                edit->SetHoverBackgroundColor(GetUiPalette().surfaceAlt);
                 edit->SetFont(Font(12.5f, false, false, fonts::Role::LATIN));
             }
         }
@@ -2716,16 +2723,23 @@ namespace easypad
         StyleComboBox(presetCombo);
         root->AddChild(MakeFormRow(L"预设样式", presetCombo, 100.0f));
 
-        auto previewLabel = MakeLabel(L"", 11.5f, GetUiPalette().textSecondary, false,
-            fonts::Role::CODE);
-        previewLabel->SetBackgroundColor(GetUiPalette().surfaceAlt);
-        previewLabel->SetBackgroundCornerRadius(10.0f);
-        previewLabel->SetPadding(ZufyUI::Thickness(14, 12, 14, 12));
-        previewLabel->SetTextOverflow(ZufyUI::Label::TextOverflow::Wrap);
-        previewLabel->SetWidth(500.0f);
-        root->AddChild(previewLabel);
+        auto preview = std::make_shared<ZufyUI::ColumnBox>();
+        preview->SetVerticalStretchWeight(1.0f);
+        preview->SetSpacing(6.0f);
+        auto summary = MakeLabel(L"", 12.0f, GetUiPalette().textSecondary);
+        summary->SetHeight(20.0f);
+        preview->AddChild(summary);
+        auto grid = std::make_shared<ZufyUI::ColumnBox>();
+        grid->SetSpacing(2.0f);
+        preview->AddChild(grid);
+        auto source = MakeLabel(L"", 11.5f, GetUiPalette().textSecondary, false, fonts::Role::CODE);
+        source->SetTextOverflow(ZufyUI::Label::TextOverflow::Ellipsis);
+        source->SetPadding(ZufyUI::Thickness(8, 4, 8, 4));
+        source->SetHeight(46.0f);
+        preview->AddChild(source);
+        root->AddChild(preview);
 
-        auto refreshPreview = [rowsBox, columnsBox, presetCombo, previewLabel]()
+        auto refreshPreview = [rowsBox, columnsBox, presetCombo, summary, grid, source]()
         {
             TableSpec spec;
             spec.rows = static_cast<int>(std::lround(rowsBox->GetValue()));
@@ -2742,7 +2756,36 @@ namespace easypad
                 spec.alignment = TableAlignment::DEFAULT;
                 break;
             }
-            previewLabel->SetText(LimitPreviewLines(buildMarkdownTable(spec), 6));
+            using Label = ZufyUI::Label;
+            const auto& p = GetUiPalette();
+            const auto align = spec.alignment == TableAlignment::CENTER ? Label::HAlign::Center
+                : spec.alignment == TableAlignment::RIGHT ? Label::HAlign::Right : Label::HAlign::Left;
+            const int visibleRows = (std::min)(3, static_cast<int>(spec.rows));
+            summary->SetText(L"表格预览    " + std::to_wstring(spec.rows) + L" 行 × "
+                + std::to_wstring(spec.columns) + L" 列" + (spec.rows > 3 ? L"    仅显示前 3 行" : L""));
+            grid->ClearChildren();
+            for (int r = 0; r < visibleRows; ++r)
+            {
+                auto row = std::make_shared<ZufyUI::RowBox>();
+                row->SetHeight(26.0f);
+                row->SetSpacing(2.0f);
+                for (int c = 0; c < static_cast<int>(spec.columns); ++c)
+                {
+                    auto cell = MakeLabel(r == 0 ? L"列 " + std::to_wstring(c + 1) : L"",
+                        11.5f, r == 0 ? p.accentText : p.text, r == 0);
+                    cell->SetHeight(26.0f);
+                    cell->SetHorizontalStretchWeight(1.0f);
+                    cell->SetAlignment(align, Label::VAlign::Center);
+                    cell->SetBackgroundColor(r == 0 ? p.selected : (r == 1 ? p.surface : p.surfaceAlt));
+                    cell->SetBackgroundCornerRadius(3);
+                    cell->SetPadding(ZufyUI::Thickness(5, 0, 5, 0));
+                    row->AddChild(cell);
+                }
+                grid->AddChild(row);
+            }
+            const auto table = buildMarkdownTable(spec);
+            source->SetText(text::utf8ToWide(table.substr(0, table.find('\n', table.find('\n') + 1))));
+            source->SetToolTip(LimitPreviewLines(table, 6));
         };
 
         rowsBox->Connect(rowsBox->ValueChanged, [refreshPreview](double) { refreshPreview(); });
@@ -3112,6 +3155,7 @@ namespace easypad
         const auto solidButton = [](const std::wstring& text, float width)
         {
             auto button = std::make_shared<ZufyUI::Button>(text);
+            StyleDisabledButton(*button);
             button->SetWidth(width);
             button->SetHeight(32.0f);
             button->SetPadding(0.0f);
@@ -3269,7 +3313,7 @@ namespace easypad
             item.box->SetBoxColor(GetUiPalette().accent);
             item.box->SetHoverBoxColor(GetUiPalette().accentHover);
             item.box->SetBorderColor(GetUiPalette().border);
-            item.box->SetCheckColor(Hex(0xFFFFFF));
+            item.box->SetCheckColor(GetUiPalette().onAccent);
             item.row = std::make_shared<ZufyUI::RowBox>();
             item.row->SetHeight(24.0f);
             item.row->SetSpacing(6.0f);
@@ -3444,7 +3488,7 @@ namespace easypad
             outCheck->SetBoxColor(GetUiPalette().accent);
             outCheck->SetHoverBoxColor(GetUiPalette().accentHover);
             outCheck->SetBorderColor(GetUiPalette().border);
-            outCheck->SetCheckColor(Hex(0xFFFFFF));
+            outCheck->SetCheckColor(GetUiPalette().onAccent);
             auto row = std::make_shared<ZufyUI::RowBox>();
             row->SetHeight(24.0f);
             row->SetSpacing(6.0f);
@@ -3598,7 +3642,7 @@ namespace easypad
         auto root = dialog->GetRootColumnBox();
         root->SetSpacing(10.0f);
 
-        auto field = MakeSearchField(L"输入命令名称、分类或 id 进行过滤…", L"");
+        auto field = MakeSearchField(L"搜索命令、分类或命令 ID", L"");
         root->AddChild(field.card);
 
         auto scroll = std::make_shared<ZufyUI::ScrollViewer>();
@@ -3606,20 +3650,42 @@ namespace easypad
         scroll->SetVerticalScrollEnabled(true);
         scroll->SetHorizontalScrollEnabled(false);
         auto list = std::make_shared<ZufyUI::ColumnBox>();
-        list->SetSpacing(6.0f);
+        list->SetSpacing(2.0f);
         scroll->SetContent(list);
         root->AddChild(scroll);
 
-        auto hint = MakeLabel(L"↑↓ 浏览列表 · 点击或回车执行首个匹配 · Esc 取消",
-            10.5f, GetUiPalette().textSecondary);
+        auto hint = MakeLabel(L"↑ ↓ 选择      Enter 执行      Esc 关闭",
+            11.5f, GetUiPalette().textSecondary);
         root->AddChild(hint);
 
+        struct Result
+        {
+            std::string id;
+            std::shared_ptr<ZufyUI::Button> button;
+            std::shared_ptr<ZufyUI::Label> title;
+        };
+        std::vector<Result> matches;
+        int selected = -1;
         std::string chosen;
-        auto firstId = std::make_shared<std::string>();
+        const auto select = [&](int next)
+        {
+            if (next < 0 || next >= static_cast<int>(matches.size())) return;
+            const auto& p = GetUiPalette();
+            if (selected >= 0)
+            {
+                matches[selected].button->SetColors(TransparentColor(), p.surface, p.selected);
+                matches[selected].title->SetTextColor(p.text);
+            }
+            selected = next;
+            matches[next].button->SetColors(p.selected, p.selected, p.surfaceAlt);
+            matches[next].title->SetTextColor(p.accentText);
+        };
         auto refresh = [&]()
         {
             list->ClearChildren();
-            firstId->clear();
+            matches.clear();
+            selected = -1;
+            scroll->ScrollTo(0, 0, false);
             std::wstring query = field.box->GetText();
             std::transform(query.begin(), query.end(), query.begin(),
                 [](wchar_t ch) { return static_cast<wchar_t>(std::towlower(ch)); });
@@ -3653,46 +3719,81 @@ namespace easypad
                 {
                     break;
                 }
-                if (firstId->empty())
-                {
-                    *firstId = entry.id;
-                }
-                std::wstring label = entry.title;
-                if (!entry.category.empty())
-                {
-                    label += L"    · " + entry.category;
-                }
+                const auto& p = GetUiPalette();
+                auto button = MakeGhostButton(L"", 512.0f);
+                button->SetHeight(36);
+                button->SetPadding(12);
+                button->SetColors(TransparentColor(), p.surface, p.selected);
+                button->SetAccessibleName(entry.title + L" " + entry.shortcut);
+                auto row = std::make_shared<ZufyUI::RowBox>();
+                row->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+                row->SetSpacing(12);
+                auto category = MakeLabel(entry.category, 11.5f, p.textSecondary);
+                category->SetWidth(48);
+                row->AddChild(category);
+                auto title = MakeLabel(entry.title, 13.0f, p.text, true);
+                title->SetHorizontalStretchWeight(1);
+                title->SetTextOverflow(ZufyUI::Label::TextOverflow::Ellipsis);
+                row->AddChild(title);
                 if (!entry.shortcut.empty())
                 {
-                    label += L"    " + entry.shortcut;
+                    auto keys = MakeLabel(entry.shortcut, 11.5f, p.textSecondary);
+                    keys->SetPadding(ZufyUI::Thickness(7, 2, 7, 2));
+                    keys->SetBackgroundCornerRadius(4);
+                    keys->SetBackgroundColor(p.surfaceAlt);
+                    row->AddChild(keys);
                 }
-                auto button = MakeGhostButton(label, 512.0f);
-                button->SetHeight(34.0f);
-                button->Connect(button->Clicked, [&chosen, dialog, entry]()
+                button->SetContent(row);
+                button->Connect(button->Clicked, [&chosen, window = dialog.get(), id = entry.id]()
                 {
-                    chosen = entry.id;
-                    dialog->Close();
+                    chosen = id;
+                    window->Close();
                 });
                 list->AddChild(button);
+                matches.push_back({entry.id, button, title});
             }
-            if (shown == 0)
+            if (matches.empty())
             {
-                list->AddChild(MakeLabel(L"没有匹配的命令", 12.0f, GetUiPalette().textSecondary));
+                list->AddChild(MakeLabel(L"没有匹配的命令，试试其他关键词", 13.0f,
+                    GetUiPalette().textSecondary));
             }
+            // An empty query must not run the first registry command on an accidental Enter.
+            else if (!query.empty()) select(0);
         };
         field.box->Connect(field.box->TextChanged, [refresh](const std::wstring&) { refresh(); });
-        field.box->Connect(field.box->ReturnPressed, [&firstId, &chosen, dialog]()
+        field.box->Connect(field.box->ReturnPressed, [&]()
         {
-            if (!firstId->empty())
+            if (selected >= 0)
             {
-                chosen = *firstId;
+                chosen = matches[selected].id;
                 dialog->Close();
             }
         });
-        field.clear->Connect(field.clear->Clicked, [field]() { field.box->SetText(L""); });
+        field.clear->Connect(field.clear->Clicked, [&]()
+        {
+            field.box->SetText(L"");
+            dialog->FocusElement(field.box.get());
+        });
+        const int keyHandler = dialog->AddKeyHandler([&](int key)
+        {
+            if ((key != VK_DOWN && key != VK_UP) || matches.empty()) return false;
+            if (dialog->GetFocusedElement() != field.box.get())
+                dialog->FocusElement(field.box.get());
+            const int last = static_cast<int>(matches.size()) - 1;
+            select(selected < 0 ? (key == VK_DOWN ? 0 : last)
+                : std::clamp(selected + (key == VK_DOWN ? 1 : -1), 0, last));
+            const auto view = scroll->GetArrangedRect();
+            const auto item = matches[selected].button->GetArrangedRect();
+            const float offset = scroll->GetScrollOffsetY();
+            if (item.y < view.y)
+                scroll->ScrollTo(0, offset + item.y - view.y, false);
+            else if (item.y + item.height > view.y + view.height)
+                scroll->ScrollTo(0, offset + item.y + item.height - view.y - view.height, false);
+            return true;
+        });
         refresh();
-
-        RunDialog(dialog, owner, field.box);
+        RunDialog(dialog, owner, field.box, ZufyUI::Thickness(20, 16, 20, 14), 10.0f);
+        dialog->RemoveKeyHandler(keyHandler);
         if (!chosen.empty() && onExecute)
         {
             onExecute(chosen);

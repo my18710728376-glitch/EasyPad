@@ -222,10 +222,18 @@ namespace easypad
         void RestorePreviewScrollAnchor(const PreviewScrollAnchor& anchor, float fallbackOffset);
         /** @brief 预览表格追加按钮：axis 0=追加行，1=追加列。 */
         void OnPreviewTableAppend(int tableId, int axis);
-        /** @brief 删除预览表格中选中的行/列：二次确认后写回源码并重渲染。 */
+        /** @brief 在预览表格指定行的上方或下方插入一行。 */
+        void OnPreviewTableInsertRow(int tableId, int row, bool below);
+        /** @brief 在预览表格指定列的左侧或右侧插入一列。 */
+        void OnPreviewTableInsertColumn(int tableId, int column, bool right);
+        /** @brief Delete 键删除入口：按当前选择分发到行 / 列 / 行列删除确认流程。 */
         void OnPreviewTableDelete();
-        /** @brief 双击预览表格中的单元格：权限检查通过后进入单元格原地编辑。 */
-        void OnPreviewTableCellDoubleClicked(int tableId, int row, int column);
+        /** @brief 按轴执行删除确认与写回（rows / columns 至少一个为 true）。 */
+        void DeletePreviewTableSelection(bool rows, bool columns);
+        /** @brief 单击预览表格中的单元格：权限检查通过后进入单元格原地编辑。 */
+        void OnPreviewTableCellClicked(int tableId, int row, int column);
+        /** @brief 在预览普通文本行上启动行内直接编辑（非块级卡片）。 */
+        void StartInlineLineEdit(std::size_t sourceOffset, int previewLine);
         /** @brief 在预览表格的指定单元格上启动原地编辑覆盖层。 */
         void StartTableCellEdit(int tableId, int row, int column);
         /** @brief 结束表格单元格编辑：写回源码并立即重渲染；cancel=true 放弃草稿。返回是否成功提交。 */
@@ -240,7 +248,7 @@ namespace easypad
         void ShowStatusFeedback(const std::wstring& text, bool error, bool warning = false);
         /** @brief 切换预览中指定代码块的折叠 / 展开状态（仅影响预览，不改源码）。 */
         void TogglePreviewCodeFold(int blockId);
-        /** @brief 预览表格右键菜单：有选中行列时提供删除入口。 */
+        /** @brief 预览表格右键菜单：提供复制选中文本、任意位置插入行列与分别删除选中行 / 列。 */
         std::shared_ptr<ZufyUI::Menu> BuildPreviewTableMenu();
 
         /** @brief 大纲中的一条标题：源码行与预览渲染行双坐标。 */
@@ -484,6 +492,8 @@ namespace easypad
         std::shared_ptr<TabScrollViewer> tabScroll_;
         std::shared_ptr<TabStripRow> tabBar_;
         std::shared_ptr<ZufyUI::RowBox> workspace_;
+        std::shared_ptr<ZufyUI::Label> sourceCaption_;
+        std::shared_ptr<ZufyUI::Label> previewCaption_;
         std::shared_ptr<ZufyUI::Card> editorPane_;
         std::shared_ptr<ZufyUI::UIElement> splitDivider_;
         std::shared_ptr<ZufyUI::Card> previewCard_;
@@ -507,6 +517,15 @@ namespace easypad
             bool active = false;
             /** @brief true 表示编辑普通 Markdown 源块（所见即所得模式），false 表示公式 / Mermaid 对象。 */
             bool blockEdit = false;
+            /** @brief true 表示在普通文本行内直接编辑单行，不生成块级卡片。 */
+            bool lineEdit = false;
+            /** @brief 行内编辑时保留在行首的块级前缀（标题 / 列表 / 引用 / 任务 / 脚注）。 */
+            std::string linePrefix;
+            /** @brief 行内编辑的源行类型与视觉参数，用于让编辑框保持与预览正文一致的外观。 */
+            MarkdownEditBlockKind lineKind = MarkdownEditBlockKind::PARAGRAPH;
+            int lineHeadingLevel = 0;
+            float lineInset = 0.0f;
+            bool lineCheckedTask = false;
             std::wstring blockLabel;
             MarkdownObjectKind kind = MarkdownObjectKind::MATH_DISPLAY;
             std::size_t sourceStart = std::string::npos;
@@ -693,6 +712,7 @@ namespace easypad
         std::shared_ptr<ZufyUI::Label> statusIssuesLabel_;
         /** @brief 状态栏左侧临时提示（表格修改保存成功 / 失败 / 权限拒绝），由定时器自动隐藏。 */
         std::shared_ptr<ZufyUI::Label> statusFeedbackLabel_;
+        std::vector<std::shared_ptr<ZufyUI::Label>> statusRules_;
         std::shared_ptr<ZufyUI::Timer> statusFeedbackTimer_;
 
         std::shared_ptr<ZufyUI::Button> newTextButton_;
@@ -726,6 +746,9 @@ namespace easypad
         std::shared_ptr<ZufyUI::Label> toolbarDividerAfterFile_;
         std::shared_ptr<ZufyUI::Label> toolbarDividerAfterHistory_;
         std::shared_ptr<ZufyUI::Label> toolbarDividerAfterFormat_;
+        std::shared_ptr<ZufyUI::Label> toolbarDividerBeforeLists_;
+        std::shared_ptr<ZufyUI::Label> toolbarDividerBeforeInsert_;
+        std::shared_ptr<ZufyUI::Label> outlineCount_;
 
         std::vector<TextDocument> documents_;
         int activeIndex_ = -1;

@@ -121,7 +121,7 @@ namespace easypad
     /** @brief 将网格模型序列化为 Markdown 表格文本（写入合并标记）。 */
     std::string serializeTableGrid(const TableGrid& grid, const std::string& eol = "\n");
 
-    /** @brief 在指定行插入空行（index 为插入后的行号，1 起保护表头）。 */
+    /** @brief 在指定行边界插入空行（index 为插入位置的行号，0 表示插在表头之前，新行成为表头）。 */
     void insertTableGridRow(TableGrid& grid, int index);
 
     /** @brief 在指定列插入空列。 */

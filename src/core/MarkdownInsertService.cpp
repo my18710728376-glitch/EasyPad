@@ -973,7 +973,7 @@ namespace easypad
     void insertTableGridRow(TableGrid& grid, int index)
     {
         const int rowCount = static_cast<int>(grid.cells.size());
-        index = std::clamp(index, 1, rowCount);
+        index = std::clamp(index, 0, rowCount);
         for (int r = 0; r < rowCount; ++r)
         {
             for (int c = 0; c < grid.columns; ++c)

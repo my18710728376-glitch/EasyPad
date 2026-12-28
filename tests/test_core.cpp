@@ -16,6 +16,7 @@
 #include "BuiltinThemes.h"
 #include "OutlineToggleStyle.h"
 #include "SidebarState.h"
+#include "WorkspaceStyle.h"
 #include "ThemeSystem.h"
 #include "core/FunctionListService.h"
 #include "ZufyUITableSelection.h"
@@ -2180,6 +2181,44 @@ TEST_CASE("表格选择：右键菜单触发的行/列选择状态", "[table][co
     CHECK_FALSE(TableSelectionContains(TableSelection{}, bodyHit(1, 1)));
 }
 
+TEST_CASE("表格追加按钮：仅命中加号本体，不误触最后一行或最后一列", "[table]")
+{
+    using namespace ZufyUI;
+
+    constexpr float left = 100.0f;
+    constexpr float top = 100.0f;
+    constexpr float right = 500.0f;
+    constexpr float bottom = 300.0f;
+    constexpr float inset = 8.0f;
+    constexpr float extent = 16.0f;
+    const auto hit = [&](float x, float y)
+    {
+        return TableAppendButtonAxisAt(x, y, left, top, right, bottom, inset, extent);
+    };
+
+    // 表格内部（含最后一行、最后一列及右下角）不触发追加。
+    CHECK(hit(300.0f, 280.0f) == -1);
+    CHECK(hit(300.0f, 299.0f) == -1);
+    CHECK(hit(499.0f, 200.0f) == -1);
+    CHECK(hit(499.0f, 299.0f) == -1);
+    CHECK(hit(300.0f, 307.0f) == -1);
+
+    // 右侧加列按钮：x=[right+inset, right+inset+extent]，垂直居中。
+    CHECK(hit(516.0f, 200.0f) == 1);
+    CHECK(hit(508.0f, 192.0f) == 1);
+    CHECK(hit(524.0f, 208.0f) == 1);
+    // 底部加行按钮：水平居中，y=[bottom+inset, bottom+inset+extent]。
+    CHECK(hit(300.0f, 316.0f) == 0);
+    CHECK(hit(292.0f, 308.0f) == 0);
+    CHECK(hit(308.0f, 324.0f) == 0);
+
+    // 按钮矩形之外的边距与邻近区域不触发追加。
+    CHECK(hit(507.0f, 200.0f) == -1);
+    CHECK(hit(516.0f, 191.0f) == -1);
+    CHECK(hit(291.0f, 316.0f) == -1);
+    CHECK(hit(300.0f, 325.0f) == -1);
+}
+
 TEST_CASE("表格：按文本选区定位行列矩形", "[table]")
 {
     using namespace easypad;
@@ -2353,6 +2392,104 @@ TEST_CASE("预览表格追加行列：格式与对齐保持", "[markdown][table]
     REQUIRE(reparsed.rows[0].size() == 3);
     REQUIRE(reparsed.rows[2].size() == 3);
     REQUIRE(reparsed.rows[2][2].empty());
+}
+
+TEST_CASE("表格网格：任意行列位置插入与删除", "[table]")
+{
+    using namespace easypad;
+
+    const std::string source =
+        "| A | B | C |\n"
+        "| --- | :---: | ---: |\n"
+        "| 1 | 2 | 3 |\n"
+        "| 4 | 5 | 6 |\n";
+    const auto makeGrid = [&]()
+    {
+        ParsedTable parsed;
+        REQUIRE(parseMarkdownTableAt(source, source.find("| 1"), parsed));
+        return buildTableGrid(parsed);
+    };
+
+    // 表头之前插入：新行成为表头，原表头顺延为数据行。
+    TableGrid beforeHeader = makeGrid();
+    insertTableGridRow(beforeHeader, 0);
+    REQUIRE(beforeHeader.cells.size() == 4);
+    CHECK(beforeHeader.cells[0][0].text.empty());
+    CHECK(beforeHeader.cells[1][0].text == "A");
+    CHECK(beforeHeader.cells[2][0].text == "1");
+
+    // 两行数据之间插入与末尾插入。
+    TableGrid middleRow = makeGrid();
+    insertTableGridRow(middleRow, 2);
+    REQUIRE(middleRow.cells.size() == 4);
+    CHECK(middleRow.cells[1][0].text == "1");
+    CHECK(middleRow.cells[2][0].text.empty());
+    CHECK(middleRow.cells[3][0].text == "4");
+    TableGrid endRow = makeGrid();
+    insertTableGridRow(endRow, 3);
+    REQUIRE(endRow.cells.size() == 4);
+    CHECK(endRow.cells[3][0].text.empty());
+    const std::string rowRebuilt = serializeTableGrid(endRow, "\n");
+    ParsedTable rowReparsed;
+    REQUIRE(parseMarkdownTableAt(rowRebuilt, 0, rowReparsed));
+    CHECK(rowReparsed.rows.size() == 4);
+    CHECK(rowReparsed.rows[2][0] == "4");
+
+    // 最左侧、两列之间与最右侧插入列，所有单元格与对齐数量同步扩展。
+    for (const int index : { 0, 2, 3 })
+    {
+        TableGrid columns = makeGrid();
+        insertTableGridColumn(columns, index);
+        REQUIRE(columns.columns == 4);
+        REQUIRE(columns.alignments.size() == 4);
+        for (const auto& row : columns.cells)
+        {
+            REQUIRE(static_cast<int>(row.size()) == 4);
+            CHECK(row[static_cast<std::size_t>(index)].text.empty());
+        }
+        ParsedTable reparsed;
+        const std::string rebuilt = serializeTableGrid(columns, "\n");
+        REQUIRE(parseMarkdownTableAt(rebuilt, 0, reparsed));
+        CHECK(reparsed.rows[0].size() == 4);
+        CHECK(reparsed.rows[2].size() == 4);
+        const PreviewDocument preview = buildMarkdownPreview(rebuilt);
+        REQUIRE(preview.tables.size() == 1);
+        CHECK(preview.tables.front().columnCount == 4);
+    }
+
+    // 删除任意数据行与首尾列。
+    TableGrid removeRows = makeGrid();
+    REQUIRE(eraseTableGridSelection(removeRows, 1, 1, -1, -1));
+    REQUIRE(removeRows.cells.size() == 2);
+    CHECK(removeRows.cells[1][0].text == "4");
+    REQUIRE(eraseTableGridSelection(removeRows, 1, 1, -1, -1));
+    CHECK(removeRows.cells.size() == 1);
+
+    TableGrid removeFirstColumn = makeGrid();
+    REQUIRE(eraseTableGridSelection(removeFirstColumn, -1, -1, 0, 0));
+    CHECK(removeFirstColumn.columns == 2);
+    CHECK(removeFirstColumn.cells[0][0].text == "B");
+    CHECK(removeFirstColumn.cells[2][1].text == "6");
+
+    TableGrid removeLastColumn = makeGrid();
+    REQUIRE(eraseTableGridSelection(removeLastColumn, -1, -1, 2, 2));
+    CHECK(removeLastColumn.columns == 2);
+    CHECK(removeLastColumn.cells[0][1].text == "B");
+    CHECK(removeLastColumn.cells[2][1].text == "5");
+
+    // 合并区域跨越插入边界时自动扩展跨度，结构仍可重新解析。
+    TableGrid merged = makeGrid();
+    REQUIRE(mergeTableGridCells(merged, 1, 0, 1, 1));
+    insertTableGridColumn(merged, 1);
+    REQUIRE(merged.columns == 4);
+    CHECK(merged.cells[1][0].hspan == 3);
+    CHECK(merged.cells[1][1].covered);
+    CHECK(merged.cells[1][3].text == "3");
+    ParsedTable mergedReparsed;
+    const std::string mergedRebuilt = serializeTableGrid(merged, "\n");
+    REQUIRE(parseMarkdownTableAt(mergedRebuilt, 0, mergedReparsed));
+    CHECK(mergedReparsed.rows.size() == 3);
+    CHECK(mergedReparsed.rows[1].size() == 4);
 }
 
 TEST_CASE("会话：多文档与未保存内容可完整还原", "[session]")
@@ -6042,6 +6179,116 @@ TEST_CASE("Markdown 所见即所得：预览行源偏移与可编辑源块定位
     CHECK(findEditableMarkdownBlockAt(special, footnoteOffset).kind == MarkdownEditBlockKind::FOOTNOTE);
 }
 
+TEST_CASE("Markdown 行内直接编辑：普通文本按单行定位并分离块级前缀", "[markdown][wysiwyg]")
+{
+    using namespace easypad;
+
+    const std::string markdown =
+        "# 标题\n"
+        "\n"
+        "第一段第一行\n"
+        "第一段第二行\n"
+        "\n"
+        "- 项目一\n"
+        "  - 子项\n"
+        "- [x] 已完成\n"
+        "\n"
+        "> 引用段落\n"
+        "> > 嵌套引用\n"
+        "\n"
+        "[^1]: 脚注内容\n"
+        "\n"
+        "```cpp\n"
+        "int x = 1;\n"
+        "```\n"
+        "\n"
+        "| 列 | 值 |\n"
+        "| --- | --- |\n"
+        "| a | b |\n"
+        "\n"
+        "---\n"
+        "\n"
+        "Setext\n"
+        "===\n";
+    const auto lineAt = [&](const std::string& token)
+    {
+        const std::size_t offset = markdown.find(token);
+        REQUIRE(offset != std::string::npos);
+        return findEditableMarkdownLineAt(markdown, offset);
+    };
+    const auto contentOf = [&](const MarkdownEditableLine& line)
+    {
+        return markdown.substr(line.contentStart, line.lineEnd - line.contentStart);
+    };
+
+    const MarkdownEditableLine heading = lineAt("标题");
+    REQUIRE(heading.valid);
+    CHECK(heading.kind == MarkdownEditBlockKind::HEADING);
+    CHECK(heading.prefix == "# ");
+    CHECK(contentOf(heading) == "标题");
+    CHECK(markdown.substr(heading.lineStart, heading.contentStart - heading.lineStart) == "# ");
+
+    // 多行段落不再整块分组：每行独立定位，前缀为空。
+    const MarkdownEditableLine paragraphLine1 = lineAt("第一段第一行");
+    REQUIRE(paragraphLine1.valid);
+    CHECK(paragraphLine1.kind == MarkdownEditBlockKind::PARAGRAPH);
+    CHECK(paragraphLine1.prefix.empty());
+    CHECK(contentOf(paragraphLine1) == "第一段第一行");
+    const MarkdownEditableLine paragraphLine2 = lineAt("第一段第二行");
+    REQUIRE(paragraphLine2.valid);
+    CHECK(contentOf(paragraphLine2) == "第一段第二行");
+    CHECK(paragraphLine2.lineStart > paragraphLine1.lineEnd);
+
+    const MarkdownEditableLine listItem = lineAt("项目一");
+    REQUIRE(listItem.valid);
+    CHECK(listItem.kind == MarkdownEditBlockKind::LIST);
+    CHECK(listItem.prefix == "- ");
+    CHECK(contentOf(listItem) == "项目一");
+    const MarkdownEditableLine nestedItem = lineAt("子项");
+    REQUIRE(nestedItem.valid);
+    CHECK(nestedItem.prefix == "  - ");
+    CHECK(contentOf(nestedItem) == "子项");
+    const MarkdownEditableLine taskItem = lineAt("已完成");
+    REQUIRE(taskItem.valid);
+    CHECK(taskItem.prefix == "- [x] ");
+    CHECK(contentOf(taskItem) == "已完成");
+
+    const MarkdownEditableLine quote = lineAt("引用段落");
+    REQUIRE(quote.valid);
+    CHECK(quote.kind == MarkdownEditBlockKind::QUOTE);
+    CHECK(quote.prefix == "> ");
+    CHECK(contentOf(quote) == "引用段落");
+    const MarkdownEditableLine nestedQuote = lineAt("嵌套引用");
+    REQUIRE(nestedQuote.valid);
+    CHECK(nestedQuote.prefix == "> > ");
+    CHECK(contentOf(nestedQuote) == "嵌套引用");
+
+    const MarkdownEditableLine footnote = lineAt("脚注内容");
+    REQUIRE(footnote.valid);
+    CHECK(footnote.kind == MarkdownEditBlockKind::FOOTNOTE);
+    CHECK(footnote.prefix == "[^1]: ");
+    CHECK(contentOf(footnote) == "脚注内容");
+
+    // 代码块、表格、分隔线与 Setext 下划线不属于可内联编辑的普通文本行。
+    CHECK_FALSE(lineAt("int x = 1;").valid);
+    CHECK_FALSE(lineAt("| a | b |").valid);
+    CHECK_FALSE(lineAt("---\n").valid);
+    CHECK_FALSE(lineAt("===").valid);
+
+    const std::string setextTitle = "Setext\n===\n";
+    const MarkdownEditableLine setextLine = findEditableMarkdownLineAt(setextTitle, 0);
+    REQUIRE(setextLine.valid);
+    CHECK(setextLine.kind == MarkdownEditBlockKind::HEADING);
+    CHECK(setextLine.prefix.empty());
+    CHECK(setextTitle.substr(setextLine.contentStart,
+        setextLine.lineEnd - setextLine.contentStart) == "Setext");
+
+    // 替换单行正文并保留块级前缀后，其余行与空行结构不变。
+    const std::string updated = markdown.substr(0, listItem.contentStart) + "更新项目"
+        + markdown.substr(listItem.lineEnd);
+    CHECK(updated.find("- 更新项目\n  - 子项") != std::string::npos);
+}
+
 TEST_CASE("表格实时编辑：权限判定、单元格规范化与网格写回", "[markdown][table][edit]")
 {
     using namespace easypad;
@@ -6118,4 +6365,36 @@ TEST_CASE("表格实时编辑：权限判定、单元格规范化与网格写回
         }
     }
     CHECK(foundUpdated);
+}
+
+TEST_CASE("Workspace keeps readable accent labels across themes", "[ui][theme]")
+{
+    using namespace easypad;
+    for (const auto& json : BuiltinThemeJson())
+    {
+        ThemeConfig config;
+        std::string error;
+        REQUIRE(ParseThemeConfig(json, config, error));
+        INFO(config.id);
+        auto ink = workspace::OnAccent(config.accent);
+        CHECK(EnsureReadableContrast(ink, config.accent, 4.5) == ink);
+    }
+    CHECK(workspace::OnAccent(0x121212) == 0xFFFFFF);
+    CHECK(workspace::OnAccent(0xFFFF00) != 0xFFFFFF);
+}
+
+TEST_CASE("Narrow split and sidebar easing have stable endpoints", "[ui][layout]")
+{
+    using namespace easypad::workspace;
+    CHECK(PaneWidth(460, 0.8f) == 230);
+    CHECK(PaneWidth(800, 0.1f) == 280);
+    CHECK(PaneWidth(800, 0.9f) == 520);
+    CHECK(PaneWidth(1000, 0.6f) == Approx(600));
+    CHECK(ReadingInset(300, true) == 0);
+    CHECK(ReadingInset(1200, false) == 170);
+    CHECK(ReadingInset(500, true) < ReadingInset(500, false));
+    CHECK(SidebarProgress(0) == 0);
+    CHECK(SidebarProgress(0.09f) == Approx(0.875));
+    CHECK(SidebarProgress(0.18f) == 1);
+    CHECK(SidebarProgress(1) == 1);
 }

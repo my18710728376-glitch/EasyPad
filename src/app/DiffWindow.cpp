@@ -79,17 +79,18 @@ namespace easypad
         {
             const UiPalette& palette = GetUiPalette();
             auto button = std::make_shared<ZufyUI::Button>(text);
+            StyleDisabledButton(*button);
             button->SetWidth(width);
             button->SetHeight(32.0f);
             button->SetPadding(0.0f);
-            button->SetCornerRadius(9.0f);
+            button->SetCornerRadius(6.0f);
             button->SetFont(Font(11.5f, true));
             button->SetAutoSizeToText(false);
             button->SetColors(
                 UiColor(MixThemeColor(palette.surfaceValue, palette.accentValue, 0.10f)),
                 UiColor(MixThemeColor(palette.surfaceValue, palette.accentValue, 0.18f)),
                 UiColor(MixThemeColor(palette.surfaceValue, palette.accentValue, 0.26f)));
-            button->SetTextColor(palette.accentPressed);
+            button->SetTextColor(palette.accentText);
             return button;
         }
 
@@ -97,10 +98,11 @@ namespace easypad
         {
             const UiPalette& palette = GetUiPalette();
             auto button = std::make_shared<ZufyUI::Button>(text);
+            StyleDisabledButton(*button);
             button->SetWidth(width);
             button->SetHeight(32.0f);
             button->SetPadding(0.0f);
-            button->SetCornerRadius(9.0f);
+            button->SetCornerRadius(6.0f);
             button->SetFont(Font(11.5f, true));
             button->SetAutoSizeToText(false);
             button->SetColors(palette.surface, palette.surfaceAlt,
@@ -198,6 +200,7 @@ namespace easypad
                 palette_ = palette;
                 host_->ApplyPalette(palette_);
                 ConfigureReadOnly();
+                SendMessageW(sciWindow_, SCI_SETSCROLLWIDTH, 1, 0);
                 SetupIndicators();
                 SetupMarkers();
                 host_->GetView()->SetFillWidth(true);
@@ -440,10 +443,10 @@ namespace easypad
             void SetupIndicators()
             {
                 const bool dark = palette_.isDark;
-                const COLORREF red = dark ? RGB(255, 128, 128) : RGB(211, 47, 47);
-                const COLORREF green = dark ? RGB(120, 214, 142) : RGB(46, 160, 67);
+                const COLORREF red = ToColorRef(GetUiPalette().danger);
+                const COLORREF green = ToColorRef(GetUiPalette().success);
                 const COLORREF current = ToColorRef(GetUiPalette().accent);
-                SetupIndicator(kModifiedIndicator, red, dark ? 70 : 52, dark ? 190 : 140);
+                SetupIndicator(kModifiedIndicator, ToColorRef(GetUiPalette().warning), dark ? 70 : 52, dark ? 190 : 140);
                 SetupIndicator(kAddedIndicator, green, dark ? 70 : 52, dark ? 190 : 140);
                 SetupIndicator(kRemovedIndicator, red, dark ? 78 : 58, dark ? 200 : 150);
                 SetupIndicator(kCurrentIndicator, current, dark ? 42 : 34, 150);
@@ -458,19 +461,24 @@ namespace easypad
                     int type;
                     COLORREF color;
                 };
+                const auto& p = GetUiPalette();
+                const auto tint = [&](ZufyUI::Color color)
+                {
+                    return ToColorRef(ZufyUI::Color::Lerp(p.surface, color, dark ? 0.17f : 0.10f));
+                };
                 const MarkerStyle styles[] = {
                     { kModifiedBackgroundMarker, SC_MARK_BACKGROUND,
-                        dark ? RGB(76, 44, 46) : RGB(253, 235, 236) },
+                        tint(p.warning) },
                     { kAddedBackgroundMarker, SC_MARK_BACKGROUND,
-                        dark ? RGB(30, 62, 42) : RGB(230, 248, 234) },
+                        tint(p.success) },
                     { kRemovedBackgroundMarker, SC_MARK_BACKGROUND,
-                        dark ? RGB(88, 36, 40) : RGB(250, 225, 227) },
+                        tint(p.danger) },
                     { kModifiedMarginMarker, SC_MARK_SMALLRECT,
-                        dark ? RGB(255, 128, 128) : RGB(214, 69, 74) },
+                        ToColorRef(p.warning) },
                     { kAddedMarginMarker, SC_MARK_SMALLRECT,
-                        dark ? RGB(120, 214, 142) : RGB(46, 160, 67) },
+                        ToColorRef(p.success) },
                     { kRemovedMarginMarker, SC_MARK_SMALLRECT,
-                        dark ? RGB(255, 105, 110) : RGB(180, 42, 52) }
+                        ToColorRef(p.danger) }
                 };
                 for (const MarkerStyle& style : styles)
                 {
@@ -701,9 +709,9 @@ namespace easypad
             std::shared_ptr<ZufyUI::Card> BuildHeader(const UiPalette& palette)
             {
                 auto card = std::make_shared<ZufyUI::Card>();
-                card->SetCornerRadius(12.0f);
+                card->SetCornerRadius(8.0f);
                 card->SetPadding(10.0f);
-                card->SetShadow(true);
+                card->SetShadow(false);
                 card->SetBackgroundColor(palette.surface);
                 card->SetBorderColor(palette.border);
 
@@ -767,6 +775,7 @@ namespace easypad
                 nextButton_->Connect(nextButton_->Clicked, [this]() { Navigate(1); });
                 actionRow->AddChild(nextButton_);
 
+                reloadButton_->SetEnabled(false);
                 prevButton_->SetEnabled(false);
                 nextButton_->SetEnabled(false);
                 column->AddChild(actionRow);
@@ -780,8 +789,8 @@ namespace easypad
             {
                 auto card = std::make_shared<ZufyUI::Card>();
                 card->SetPadding(0.0f);
-                card->SetCornerRadius(12.0f);
-                card->SetShadow(true);
+                card->SetCornerRadius(8.0f);
+                card->SetShadow(false);
                 card->SetBackgroundColor(palette.surface);
                 card->SetBorderColor(palette.border);
                 card->SetFillWidth(true);
@@ -832,8 +841,8 @@ namespace easypad
                 auto card = std::make_shared<ZufyUI::Card>();
                 card->SetWidth(300.0f);
                 card->SetPadding(0.0f);
-                card->SetCornerRadius(12.0f);
-                card->SetShadow(true);
+                card->SetCornerRadius(8.0f);
+                card->SetShadow(false);
                 card->SetBackgroundColor(palette.surface);
                 card->SetBorderColor(palette.border);
                 card->SetFillHeight(true);
@@ -883,9 +892,9 @@ namespace easypad
                 legend->SetSpacing(10.0f);
                 legend->SetMargin(ZufyUI::Thickness(12, 0, 12, 0));
                 legend->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
-                legend->AddChild(MakeLabel(L"● 修改", 10.5f, palette.danger));
-                legend->AddChild(MakeLabel(L"● 新增", 10.5f, palette.success));
-                legend->AddChild(MakeLabel(L"● 删除", 10.5f, Hex(0x9E2A33)));
+                legend->AddChild(MakeLabel(L"● 修改", 11.5f, palette.warning));
+                legend->AddChild(MakeLabel(L"● 新增", 11.5f, palette.success));
+                legend->AddChild(MakeLabel(L"● 删除", 11.5f, palette.danger));
                 auto spacer = MakeLabel(L"", 10.5f, palette.textSecondary);
                 spacer->SetHorizontalStretchWeight(1.0f);
                 legend->AddChild(spacer);
@@ -1383,14 +1392,12 @@ namespace easypad
             dialog->SetCloseOnEscape(true);
 
             const UiPalette& palette = GetUiPalette();
-            const DWORD tint = 0xFF000000u
-                | (static_cast<DWORD>(std::lround(palette.background.b * 255.0f)) << 16)
-                | (static_cast<DWORD>(std::lround(palette.background.g * 255.0f)) << 8)
-                | static_cast<DWORD>(std::lround(palette.background.r * 255.0f));
-            dialog->SetBackdrop(ZufyUI::Backdrop::None, tint);
+            dialog->SetBackdrop(ZufyUI::Backdrop::None, 0xFF000000u | palette.backgroundValue);
+            const bool motion = UiMotionEnabled();
+            dialog->SetTransitionDurations(motion ? 150 : 0, motion ? 95 : 0);
 
             auto titleBar = std::make_shared<ZufyUI::DefaultTitleBar>();
-            titleBar->SetBackgroundColor(palette.surfaceAlt);
+            titleBar->SetBackgroundColor(palette.surface);
             titleBar->SetTitleColor(palette.text);
             dialog->SetCustomTitleBar(titleBar);
 

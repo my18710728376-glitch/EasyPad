@@ -618,6 +618,7 @@ namespace easypad
             bool valid = false;
             int indent = 0;
             int contentIndent = 0;
+            std::size_t contentPos = 0;
         };
 
         ListMarkerInfo parseListMarkerInfo(std::string_view text)
@@ -690,6 +691,7 @@ namespace easypad
             info.valid = true;
             info.indent = indent;
             info.contentIndent = indent + static_cast<int>(content - pos);
+            info.contentPos = content;
             return info;
         }
 
@@ -1111,6 +1113,151 @@ namespace easypad
             ? MarkdownEditBlockKind::FOOTNOTE : MarkdownEditBlockKind::PARAGRAPH;
         result.start = lines[first].begin;
         result.end = lines[last].contentEnd;
+        return result;
+    }
+
+    MarkdownEditableLine findEditableMarkdownLineAt(const std::string& markdown,
+        std::size_t offset)
+    {
+        MarkdownEditableLine result;
+        if (markdown.empty() || offset >= markdown.size())
+        {
+            return result;
+        }
+        const MarkdownEditBlock block = findEditableMarkdownBlockAt(markdown, offset);
+        if (!block.valid || block.kind == MarkdownEditBlockKind::CODE
+            || block.kind == MarkdownEditBlockKind::TABLE
+            || block.kind == MarkdownEditBlockKind::HORIZONTAL_RULE)
+        {
+            return result;
+        }
+        const std::vector<SourceLine> lines = splitSourceLines(markdown);
+        if (lines.empty())
+        {
+            return result;
+        }
+        std::size_t lineIndex = 0;
+        {
+            std::size_t lo = 0;
+            std::size_t hi = lines.size();
+            while (lo < hi)
+            {
+                const std::size_t mid = (lo + hi) / 2;
+                if (lines[mid].begin <= offset)
+                {
+                    lo = mid + 1;
+                }
+                else
+                {
+                    hi = mid;
+                }
+            }
+            lineIndex = lo == 0 ? 0 : lo - 1;
+            if (lineIndex >= lines.size())
+            {
+                lineIndex = lines.size() - 1;
+            }
+        }
+        const SourceLine& line = lines[lineIndex];
+        const std::string_view view = sourceLineView(markdown, line);
+        if (isBlankView(view) || isSetextUnderline(view))
+        {
+            return result;
+        }
+
+        std::size_t prefixLen = 0;
+        // 块级前缀只负责定位正文起点，编辑时保持在行首并在提交时原样拼回。
+        if (isQuoteLineView(view))
+        {
+            result.kind = MarkdownEditBlockKind::QUOTE;
+            while (prefixLen < view.size())
+            {
+                std::size_t afterSpaces = prefixLen;
+                std::size_t spaces = 0;
+                while (afterSpaces < view.size() && view[afterSpaces] == ' ' && spaces < 3)
+                {
+                    ++afterSpaces;
+                    ++spaces;
+                }
+                if (afterSpaces >= view.size() || view[afterSpaces] != '>')
+                {
+                    break;
+                }
+                prefixLen = afterSpaces + 1;
+                if (prefixLen < view.size()
+                    && (view[prefixLen] == ' ' || view[prefixLen] == '\t'))
+                {
+                    ++prefixLen;
+                }
+            }
+        }
+        else if (const ListMarkerInfo marker = parseListMarkerInfo(view); marker.valid)
+        {
+            result.kind = MarkdownEditBlockKind::LIST;
+            prefixLen = marker.contentPos;
+            if (prefixLen + 2 < view.size() && view[prefixLen] == '['
+                && (view[prefixLen + 1] == ' ' || view[prefixLen + 1] == 'x'
+                    || view[prefixLen + 1] == 'X')
+                && view[prefixLen + 2] == ']'
+                && (prefixLen + 3 == view.size() || view[prefixLen + 3] == ' '
+                    || view[prefixLen + 3] == '\t'))
+            {
+                prefixLen += 3;
+                while (prefixLen < view.size()
+                    && (view[prefixLen] == ' ' || view[prefixLen] == '\t'))
+                {
+                    ++prefixLen;
+                }
+            }
+        }
+        else if (isFootnoteDefinitionLine(view))
+        {
+            result.kind = MarkdownEditBlockKind::FOOTNOTE;
+            const std::size_t close = view.find(']');
+            prefixLen = close == std::string_view::npos ? 0 : close + 2;
+            while (prefixLen < view.size()
+                && (view[prefixLen] == ' ' || view[prefixLen] == '\t'))
+            {
+                ++prefixLen;
+            }
+        }
+        else if (isAtxHeadingLine(view))
+        {
+            result.kind = MarkdownEditBlockKind::HEADING;
+            std::size_t spaces = 0;
+            while (prefixLen < view.size() && view[prefixLen] == ' ' && spaces < 3)
+            {
+                ++prefixLen;
+                ++spaces;
+            }
+            while (prefixLen < view.size() && view[prefixLen] == '#')
+            {
+                ++prefixLen;
+            }
+            while (prefixLen < view.size()
+                && (view[prefixLen] == ' ' || view[prefixLen] == '\t'))
+            {
+                ++prefixLen;
+            }
+        }
+        else
+        {
+            result.kind = block.kind;
+            while (prefixLen < view.size()
+                && (view[prefixLen] == ' ' || view[prefixLen] == '\t'))
+            {
+                ++prefixLen;
+            }
+        }
+        if (prefixLen > view.size())
+        {
+            prefixLen = view.size();
+        }
+        result.valid = true;
+        result.lineStart = line.begin;
+        result.lineEnd = line.contentEnd;
+        result.contentStart = line.begin + prefixLen;
+        result.prefix.assign(view.substr(0, prefixLen));
         return result;
     }
 }

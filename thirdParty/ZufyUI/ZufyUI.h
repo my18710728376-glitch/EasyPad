@@ -10179,7 +10179,7 @@ StyleSnapshot ResolveElementStyle(
             }
             checkWidthDip_ = hasCheck ? 33 : 0;
             float normalWidth = (float)paddingDip_ * 2 + checkWidthDip_ + maxTextWidth
-                + (maxShortcutWidth > 0 ? maxShortcutWidth + 28 : 0) + 24;
+                + (maxShortcutWidth > 0 ? maxShortcutWidth + 28 : 0) + 28;
             windowWidthDip_ = max(60, (int)ceil(max(normalWidth, maxRowWidth + paddingDip_ * 2 + 4)));
             BuildLayout();
         }

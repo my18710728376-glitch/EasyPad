@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "AppFonts.h"
+#include "UiTheme.h"
 
 #undef min
 #undef max
@@ -53,7 +54,7 @@ namespace easypad
     ViewModeToggle::ViewModeToggle()
         : CaptionButton(CaptionButton::Kind::Pin)
     {
-        SetButtonWidth(168.0f);
+        SetButtonWidth(PreferredWidth);
         SetAccessibleName(L"编辑分屏预览切换");
         RefreshToolTip();
     }
@@ -66,6 +67,7 @@ namespace easypad
             return;
         }
         mode_ = mode;
+        if (!UiMotionEnabled()) thumbProgress_ = mode_ * 0.5f;
         RefreshToolTip();
         RequestRepaint();
     }
@@ -95,15 +97,15 @@ namespace easypad
         }
         else if (mode_ == 2)
         {
-            SetToolTip(L"当前为预览视图；点击“编辑”仅显示编辑区，点击“分屏”恢复左右分栏");
+            SetToolTip(L"预览 · 切换到编辑或分屏");
         }
         else if (mode_ == 1)
         {
-            SetToolTip(L"当前为分屏视图：左侧编辑、右侧预览；也可切换为单栏编辑或单栏预览");
+            SetToolTip(L"分屏 · 左侧编辑，右侧预览");
         }
         else
         {
-            SetToolTip(L"当前为编辑视图；点击“分屏”显示左右分栏，点击“预览”仅显示预览区");
+            SetToolTip(L"编辑 · 切换到分屏或预览");
         }
         SetAccessibleDescription(GetToolTip());
     }
@@ -115,7 +117,7 @@ namespace easypad
         {
             return mode_;
         }
-        const float pillWidth = std::min(168.0f, rect.width - 4.0f);
+        const float pillWidth = std::min(PreferredWidth, rect.width - 4.0f);
         const float pillLeft = rect.x + (rect.width - pillWidth) * 0.5f;
         const float innerPadding = 2.0f;
         const float segmentWidth = (pillWidth - innerPadding * 2.0f) / 3.0f;
@@ -134,7 +136,7 @@ namespace easypad
         bool changed = false;
         changed |= Approach(hoverProgress_, (hovered_ && available_) ? 1.0f : 0.0f, 20.0f, deltaTime);
         changed |= Approach(pressProgress_, (pressed_ && available_) ? 1.0f : 0.0f, 28.0f, deltaTime);
-        changed |= Approach(thumbProgress_, static_cast<float>(mode_) * 0.5f, 15.0f, deltaTime);
+        changed |= Approach(thumbProgress_, static_cast<float>(mode_) * 0.5f, 26.0f, deltaTime);
         if (changed)
         {
             RequestRepaint();
@@ -169,9 +171,9 @@ namespace easypad
         const ZufyUI::Color secondary = theme.Get(ZufyUI::ThemeRole::TextSecondary);
         const ZufyUI::Color surface = theme.Get(ZufyUI::ThemeRole::SurfaceAlt);
         const ZufyUI::Color hoverSurface = theme.Get(ZufyUI::ThemeRole::ControlHover);
-        const ZufyUI::Color textOnAccent = ZufyUI::Color::FromArgb(255, 255, 255, 255);
+        const ZufyUI::Color textOnAccent = theme.Get(ZufyUI::ThemeRole::TextOnAccent);
 
-        const float pillWidth = std::min(168.0f, rect.width - 4.0f);
+        const float pillWidth = std::min(PreferredWidth, rect.width - 4.0f);
         const float pillHeight = 28.0f;
         const float pillLeft = rect.x + (rect.width - pillWidth) * 0.5f;
         const float pillTop = rect.y + (rect.height - pillHeight) * 0.5f;
@@ -186,7 +188,7 @@ namespace easypad
         {
             background.a = 0.55f;
         }
-        FillRoundedRect(renderTarget, pill, pillHeight * 0.5f, background, backgroundBrush_);
+        FillRoundedRect(renderTarget, pill, 8.0f, background, backgroundBrush_);
 
         const float innerPadding = 2.0f;
         const float segmentWidth = (pillWidth - innerPadding * 2.0f) / 3.0f;
@@ -207,10 +209,10 @@ namespace easypad
             thumbColor = ZufyUI::Color::Lerp(accent, theme.Get(ZufyUI::ThemeRole::AccentPressed),
                 pressProgress_ * 0.35f);
         }
-        FillRoundedRect(renderTarget, thumb, (pillHeight - innerPadding * 2.0f) * 0.5f,
+        FillRoundedRect(renderTarget, thumb, 6.0f,
             thumbColor, thumbBrush_);
 
-        ZufyUI::FontSpec fontSpec = fonts::make(11.5f);
+        ZufyUI::FontSpec fontSpec = fonts::make(12.0f);
         fontSpec.weight = DWRITE_FONT_WEIGHT_SEMI_BOLD;
         IDWriteTextFormat* format = ZufyUI::FontManager::Instance().GetFormat(fontSpec);
         if (format == nullptr)
@@ -247,8 +249,38 @@ namespace easypad
                 continue;
             }
             textBrush_->SetColor(colors[i].ToD2D());
+            const float left = pillLeft + innerPadding + segmentWidth * static_cast<float>(i);
+            const bool showIcon = segmentWidth >= 62;
+            if (showIcon)
+            {
+                const float x = left + segmentWidth * 0.5f - 15.0f;
+                const float y = pillTop + pillHeight * 0.5f;
+                const auto line = [&](float x1, float y1, float x2, float y2)
+                {
+                    renderTarget->DrawLine(D2D1::Point2F(x+x1, y+y1), D2D1::Point2F(x+x2, y+y2),
+                        textBrush_.Get(), 1.2f);
+                };
+                if (i == 0)
+                {
+                    line(-5,-4,5,-4);
+                    line(-5,0,5,0);
+                    line(-5,4,1,4);
+                }
+                else if (i == 1)
+                {
+                    renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(
+                        D2D1::RectF(x-6, y-5, x+6, y+5), 1.5f, 1.5f), textBrush_.Get(), 1.2f);
+                    line(0,-5,0,5);
+                }
+                else
+                {
+                    renderTarget->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x,y), 6.3f, 4.5f),
+                        textBrush_.Get(), 1.2f);
+                    renderTarget->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x,y), 2, 2), textBrush_.Get());
+                }
+            }
             renderTarget->DrawTextLayout(
-                D2D1::Point2F(pillLeft + innerPadding + segmentWidth * static_cast<float>(i),
+                D2D1::Point2F(left + (showIcon ? 8.5f : 0.0f),
                     pillTop + kTextOffsetY),
                 layout.Get(), textBrush_.Get());
         }

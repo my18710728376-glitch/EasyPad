@@ -34,6 +34,27 @@ namespace ZufyUI
         return inRows || inColumns;
     }
 
+    /** @brief 命中表格右侧/底部追加按钮本体：1=追加列，0=追加行，-1=未命中；表格内部区域不命中。 */
+    inline int TableAppendButtonAxisAt(float x, float y, float left, float top,
+        float right, float bottom, float inset, float extent)
+    {
+        const float columnX = right + inset;
+        const float columnY = (top + bottom) * 0.5f - extent * 0.5f;
+        if (x >= columnX && x <= columnX + extent
+            && y >= columnY && y <= columnY + extent)
+        {
+            return 1;
+        }
+        const float rowX = (left + right) * 0.5f - extent * 0.5f;
+        const float rowY = bottom + inset;
+        if (x >= rowX && x <= rowX + extent
+            && y >= rowY && y <= rowY + extent)
+        {
+            return 0;
+        }
+        return -1;
+    }
+
     /** @brief 扩展行/列选择；add=true 时保留另一轴并扩展当前轴（Ctrl 多选）。 */
     inline TableSelection ExtendTableSelection(TableSelection selection,
         const TableSelectionHit& hit, bool add)

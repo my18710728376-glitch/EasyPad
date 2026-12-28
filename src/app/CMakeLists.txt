@@ -66,6 +66,7 @@ target_compile_options(EasyPad PRIVATE
 target_link_libraries(EasyPad PRIVATE
     easypad_core
     user32
+    uxtheme
     gdi32
     gdiplus
     winspool

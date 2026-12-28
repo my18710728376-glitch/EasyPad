@@ -1,4 +1,5 @@
 #include "EditorHost.h"
+#include <uxtheme.h>
 
 #include <algorithm>
 #include <cctype>
@@ -867,6 +868,8 @@ namespace easypad
         loading_ = true;
         pendingListRenumber_ = false;
         pendingDeletedText_.clear();
+        // 让宽度跟踪从当前文档重新开始，避免短文档沿用上一个标签的横向滚动范围。
+        SendMessageW(sciWindow_, SCI_SETSCROLLWIDTH, 1, 0);
         SendMessageW(sciWindow_, SCI_SETTEXT, 0, reinterpret_cast<LPARAM>(utf8Text.c_str()));
         SendMessageW(sciWindow_, SCI_EMPTYUNDOBUFFER, 0, 0);
         SendMessageW(sciWindow_, SCI_SETSAVEPOINT, 0, 0);
@@ -1126,6 +1129,7 @@ namespace easypad
             return;
         }
 
+        SetWindowTheme(sciWindow_, palette.isDark ? L"DarkMode_Explorer" : nullptr, nullptr);
         ApplyColors();
         Recolourize();
     }

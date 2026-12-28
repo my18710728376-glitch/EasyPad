@@ -14,6 +14,7 @@ namespace easypad
     class ViewModeToggle : public ZufyUI::CaptionButton
     {
     public:
+        static constexpr float PreferredWidth = 216.0f;
         ViewModeToggle();
 
         /** @brief 点击信号：0=编辑，1=分屏，2=预览。 */

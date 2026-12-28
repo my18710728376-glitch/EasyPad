@@ -32,6 +32,9 @@ namespace easypad
     struct UiPalette
     {
         ZufyUI::Color accent;
+        ZufyUI::Color onAccent;
+        ZufyUI::Color accentText;
+        ZufyUI::Color selected;
         ZufyUI::Color accentHover;
         ZufyUI::Color accentPressed;
         ZufyUI::Color text;
@@ -54,6 +57,9 @@ namespace easypad
         uint32_t warningValue = 0xB07C2C;
     };
 
+    // Windows 的「动画效果」偏好，仅在交互开始时查询。
+    bool UiMotionEnabled();
+    void StyleDisabledButton(ZufyUI::Button& button);
     void SetUiPalette(const UiPalette& palette);
     const UiPalette& GetUiPalette();
 

@@ -17,6 +17,9 @@ namespace easypad
                 // 默认主题 forest：主题尚未应用时（如早期构造的对话框）也保持同一套配色。
                 UiPalette p;
                 p.accent = UiColor(0x287A3D);
+                p.onAccent = UiColor(0xFFFFFF);
+                p.accentText = p.accent;
+                p.selected = UiColor(0xDFEADF);
                 p.accentHover = UiColor(0x236B36);
                 p.accentPressed = UiColor(0x226633);
                 p.text = UiColor(0x303831);
@@ -53,6 +56,22 @@ namespace easypad
             }();
             return palette;
         }
+    }
+
+    bool UiMotionEnabled()
+    {
+        BOOL enabled = TRUE;
+        return !SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0) || enabled;
+    }
+
+    void StyleDisabledButton(ZufyUI::Button& button)
+    {
+        const auto& p = GetUiPalette();
+        button.SetStyleValue(ZufyUI::StyleTokens::BackgroundFillDisabled,
+            ZufyUI::StyleFill::Solid(ZufyUI::Color::Lerp(p.surface, p.surfaceAlt, 0.55f)));
+        button.SetStyleValue(ZufyUI::StyleTokens::TextColorDisabled, p.textDisabled);
+        if (auto label = button.GetLabel())
+            label->SetStyleValue(ZufyUI::StyleTokens::TextColorDisabled, p.textDisabled);
     }
 
     void SetUiPalette(const UiPalette& palette)

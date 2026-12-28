@@ -8950,6 +8950,7 @@ namespace ZufyUI {
         bool strikethrough = false;
         int mathId = -1;                                   // 行内公式占位标记（预览控件叠绘用）
         bool bulletOverlay = false;                        // 列表符号占位：保留排版宽度，由控件垂直居中叠绘
+        bool markerPrefix = false;                         // 行首标记前缀（列表符号 / 引用缩进 / 任务缩进等）
         bool taskCheckbox = false;                         // 任务复选框占位：由控件按固定尺寸矢量叠绘
         bool taskChecked = false;
         float lineHeightScale = 1.0f;                      // 单行高度倍率（仅影响该视觉行，不改字号）
@@ -9091,7 +9092,10 @@ namespace ZufyUI {
 
         using TableSelection = ::ZufyUI::TableSelection;
         const TableSelection& GetTableSelection() const { return tableSelection_; }
+        /** @brief 最近一次右键命中的表格单元格（用于按右键位置插入/删除行列）。 */
+        const TableSelectionHit& GetContextTableHit() const { return contextTableHit_; }
         void ClearTableSelection() {
+            contextTableHit_ = TableSelectionHit{};
             if (tableSelection_.Empty()) return;
             tableSelection_ = TableSelection{};
             tableDragging_ = false;
@@ -9186,6 +9190,7 @@ namespace ZufyUI {
         // ---------- 文本 ----------
         std::wstring ToPlainText() const { return text_; }
         std::wstring GetText() const { return text_; }
+        bool HasText() const { return !text_.empty(); }
         void SetPlainText(const std::wstring& t) {
             text_ = Normalize(t);
             // 内容替换会让旧选区锚点失效：若此时仍处于鼠标拖选中，
@@ -9210,6 +9215,11 @@ namespace ZufyUI {
         void SetPlaceholder(const std::wstring& p) { placeholder_ = p; RequestRepaint(); }
 
         // ---------- 只读富文本 ----------
+        /** @brief 读取指定富文本行的 Run 列表（越界返回空列表），供宿主计算行首前缀宽度等排版信息。 */
+        const std::vector<TextRun>& GetRichLineRuns(int line) const {
+            static const std::vector<TextRun> kEmpty;
+            return (line >= 0 && line < (int)rich_.size()) ? rich_[(size_t)line] : kEmpty;
+        }
         void SetRichText(const std::vector<std::vector<TextRun>>& lines) {
             auto _rg = GuardRender();
             // 增量布局复用（shape memo）：字体 / 换行上下文未变时，按行内容复用旧 DWrite 布局。
@@ -9246,6 +9256,7 @@ namespace ZufyUI {
             hoverTableId_ = -1;
             hoverAppendAxis_ = -1;
             tableSelection_ = TableSelection{};
+            contextTableHit_ = TableSelectionHit{};
             tableDragging_ = false;
             // 预览点击处理可能在 OnMouseDown → Clicked 回调里重建富文本（如勾选任务列表）。
             // 必须同时取消拖选状态，否则随后 MouseMove 会沿用重置为 0 的 selAnchor_，
@@ -9298,6 +9309,7 @@ namespace ZufyUI {
             hoverTableId_ = -1;
             hoverAppendAxis_ = -1;
             tableSelection_ = TableSelection{};
+            contextTableHit_ = TableSelectionHit{};
             tableDragging_ = false;
             EnsureVisible_ = false;
             gridCellWidthCache_.clear();
@@ -9305,7 +9317,7 @@ namespace ZufyUI {
             InvalidateLayout();
             RequestRepaint();
         }
-        void ClearRichText() { if (!rich_.empty()) { auto _rg = GuardRender(); rich_.clear(); bands_.clear(); grids_.clear(); tableMeasureCache_.clear(); hoverTableId_ = -1; hoverAppendAxis_ = -1; tableSelection_ = TableSelection{}; tableDragging_ = false; dragging_ = false; dragArm_ = false; dragMoved_ = false; RebuildLines(); InvalidateMetrics(); RequestRepaint(); } }
+        void ClearRichText() { if (!rich_.empty()) { auto _rg = GuardRender(); rich_.clear(); bands_.clear(); grids_.clear(); tableMeasureCache_.clear(); hoverTableId_ = -1; hoverAppendAxis_ = -1; tableSelection_ = TableSelection{}; contextTableHit_ = TableSelectionHit{}; tableDragging_ = false; dragging_ = false; dragArm_ = false; dragMoved_ = false; RebuildLines(); InvalidateMetrics(); RequestRepaint(); } }
         /**
          * @brief 追加一批富文本行（懒加载分块预览用），只重建新增行的度量。
          * @param lines 追加的行（每行若干 Run）；bands / grids / minHeights 中的行号相对本次追加的首行。
@@ -9611,6 +9623,17 @@ namespace ZufyUI {
                     : UIElement::LayoutParticipation::Normal);
             }
         }
+        /** @brief 是否显示内部滚动条（行内单行编辑时可关闭，避免覆盖层出现多余滚动条）。 */
+        void SetScrollBarsEnabled(bool enabled) {
+            if (scrollBarsEnabled_ == enabled) return;
+            scrollBarsEnabled_ = enabled;
+            if (!enabled) {
+                if (vBar_) vBar_->SetVisibleNoInvalidate(false);
+                if (hBar_) hBar_->SetVisibleNoInvalidate(false);
+            }
+            InvalidateLayout();
+            RequestRepaint();
+        }
 
         // ---------- UIElement ----------
         float GetDefaultHorizontalStretchWeight() const override { return 1.0f; }
@@ -9710,8 +9733,8 @@ namespace ZufyUI {
         void ArrangeOverride(const Rect& finalRect) override {
             UIElement::ArrangeOverride(finalRect);
             // 估计滚动条可见性 → 据此算换行宽度并重建度量（吃满布局对 wrap 有影响）
-            vBarVisible_ = (contentH_ > finalRect.height - 4.0f);
-            hBarVisible_ = (wrapMode_ == WrapMode::NoWrap) && (contentW_ > finalRect.width - (vBarVisible_ ? barW_ : 0.0f) - GutterWidth() - 8.0f);
+            vBarVisible_ = scrollBarsEnabled_ && (contentH_ > finalRect.height - 4.0f);
+            hBarVisible_ = scrollBarsEnabled_ && (wrapMode_ == WrapMode::NoWrap) && (contentW_ > finalRect.width - (vBarVisible_ ? barW_ : 0.0f) - GutterWidth() - 8.0f);
             float newWrapW = max(8.0f, finalRect.width - (vBarVisible_ ? barW_ : 0.0f) - GutterWidth() - 8.0f);
             if (fabs(newWrapW - wrapWidth_) > 0.01f) {   // 尺寸变化 → 换行宽度变了 → 每行布局必须重建，否则换行不更新
                 wrapWidth_ = newWrapW;
@@ -10268,9 +10291,13 @@ namespace ZufyUI {
             EnsureMetrics();
             const TableSelectionHit hit = TableHitAtPoint(x, y);
             if (hit.tableId >= 0) {
-                if (!TableSelectionContains(tableSelection_, hit)) BeginTableSelection(hit, false);
+                contextTableHit_ = hit;
+                const bool add = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                if (add) BeginTableSelection(hit, true);
+                else if (!TableSelectionContains(tableSelection_, hit)) BeginTableSelection(hit, false);
                 return false;
             }
+            contextTableHit_ = TableSelectionHit{};
             ClearTableSelection();
             return false;
         }
@@ -10484,9 +10511,9 @@ namespace ZufyUI {
         void ClearLineLayouts() { for (auto& e : lineCache_) { e.layout.Reset(); e.height = 0; e.width = 0; e.rowH = 0; } }
         // 依据当前内容尺寸更新滚动条（可见性 + 范围）。Arrange 与 Draw 都要调，否则内容变了但不改尺寸时滚动条不更新。
         void SyncBars(const Rect& r) {
-            vBarVisible_ = (contentH_ > max(0.0f, r.height - (hBarVisible_ ? barW_ : 0.0f) - 4.0f));
+            vBarVisible_ = scrollBarsEnabled_ && (contentH_ > max(0.0f, r.height - (hBarVisible_ ? barW_ : 0.0f) - 4.0f));
             // 横向条：只要内容实际宽度超视口就显示 —— 换行模式下超长不可断的单词也会溢出
-            hBarVisible_ = (contentW_ > max(0.0f, r.width - (vBarVisible_ ? barW_ : 0.0f) - GutterWidth() - 8.0f));
+            hBarVisible_ = scrollBarsEnabled_ && (contentW_ > max(0.0f, r.width - (vBarVisible_ ? barW_ : 0.0f) - GutterWidth() - 8.0f));
             ClampScroll();
             float vh = ViewH(), vw = ViewW();
             if (vBar_) { vBar_->Arrange(Rect(r.x + r.width - barW_, r.y, barW_, vh)); vBar_->SetVisibleNoInvalidate(vBarVisible_); vBar_->SetRange(scrollY_, maxScrollY_, max(0.0f, vh - 4.0f)); }
@@ -10741,24 +10768,14 @@ namespace ZufyUI {
             return y >= geo.bottom && y <= geo.bottom + g.appendButtonInset + g.appendButtonExtent + 4.0f
                 && x >= geo.left && x <= geo.right;
         }
-        /** @brief 命中追加按钮激活带：1=追加列，0=追加行，-1=未命中。 */
+        /** @brief 命中追加按钮本体：1=追加列，0=追加行，-1=未命中；不包含表格内部区域。 */
         int TableAppendAxisAt(const RichTableGrid& g, float x, float y,
             float originX, float originY) {
             if (!g.interactive) return -1;
             TableGeometry geo;
             if (!BuildTableGeometry(g, originX, originY, geo)) return -1;
-            const float band = g.appendActivationBand;
-            if (x >= geo.right - band
-                && x <= geo.right + g.appendButtonInset + g.appendButtonExtent + 4.0f
-                && y >= geo.top && y <= geo.bottom) {
-                return 1;
-            }
-            if (y >= geo.bottom - band
-                && y <= geo.bottom + g.appendButtonInset + g.appendButtonExtent + 4.0f
-                && x >= geo.left && x <= geo.right) {
-                return 0;
-            }
-            return -1;
+            return ::ZufyUI::TableAppendButtonAxisAt(x, y, geo.left, geo.top,
+                geo.right, geo.bottom, g.appendButtonInset, g.appendButtonExtent);
         }
         float TableOriginX() const {
             return arrangedRect_.x + GutterWidth() + 4.0f - scrollX_;
@@ -11644,11 +11661,13 @@ namespace ZufyUI {
         float lineSpacingScale_ = 1.0f;
         float barW_ = 10.0f;
         bool vBarVisible_ = false, hBarVisible_ = false;
+        bool scrollBarsEnabled_ = true;
         /** @brief 结构化表格的悬停状态：-1 表示未悬停，axis 0=行 1=列。 */
         int hoverTableId_ = -1;
         int hoverAppendAxis_ = -1;
         /** @brief 表格行列选择与拖拽状态。 */
         TableSelection tableSelection_;
+        TableSelectionHit contextTableHit_;
         bool tableDragging_ = false;
         bool tableDragRows_ = false;
         int tableDragAnchorRow_ = 0;
