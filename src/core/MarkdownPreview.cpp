@@ -1110,11 +1110,62 @@ namespace easypad
 
         bool CanMergePreviewRun(const PreviewRun& existing, const PreviewRun& candidate)
         {
-            return existing.style == candidate.style
+            return existing.style == candidate.style && !existing.style.footnoteRef
                 && existing.mathSource.empty() && candidate.mathSource.empty()
                 && existing.linkUrl == candidate.linkUrl
                 && existing.linkTitle == candidate.linkTitle;
         }
+
+        /** @brief 合并同风格 Run 时把源码范围扩展为包络区间，保留合并前覆盖的全部源位置。 */
+        void MergePreviewRunSource(PreviewRun& target, const PreviewRun& candidate)
+        {
+            if (candidate.sourceStart == std::string::npos
+                || candidate.sourceEnd == std::string::npos)
+            {
+                return;
+            }
+            if (target.sourceStart == std::string::npos || target.sourceEnd == std::string::npos)
+            {
+                target.sourceStart = candidate.sourceStart;
+                target.sourceEnd = candidate.sourceEnd;
+                return;
+            }
+            target.sourceStart = std::min(target.sourceStart, candidate.sourceStart);
+            target.sourceEnd = std::max(target.sourceEnd, candidate.sourceEnd);
+        }
+
+        // 同一个 Run 可能包含转义或软换行。拆分样式时按原始字符边界定位，并复用映射。
+        struct RunSourceMap
+        {
+            const std::string* markdown;
+            const PreviewRun* current = nullptr;
+            std::vector<std::size_t> boundaries;
+
+            std::size_t at(const PreviewRun& run, std::size_t index)
+            {
+                if (!markdown || run.sourceStart >= run.sourceEnd || run.sourceEnd > markdown->size())
+                    return std::string::npos;
+                if (current != &run)
+                {
+                    current = &run;
+                    boundaries = mapRenderedTextToSource(*markdown, run.sourceStart,
+                        run.sourceEnd, run.text);
+                }
+                return boundaries[index];
+            }
+
+            PreviewRun slice(const PreviewRun& run, std::size_t from, std::size_t count)
+            {
+                PreviewRun piece = run;
+                if (from || count != run.text.size())
+                {
+                    piece.text = run.text.substr(from, count);
+                    piece.sourceStart = at(run, from);
+                    piece.sourceEnd = at(run, from + count);
+                }
+                return piece;
+            }
+        };
 
         bool IsInlineSpace(wchar_t ch)
         {
@@ -1268,20 +1319,22 @@ namespace easypad
         }
 
         /** @brief 解析 <span style="color:..."> / </span>：标签从文本中剥离并给范围内 run 写入 textColor。 */
-        void ApplySpanColors(std::vector<PreviewRun>& runs)
+        void ApplySpanColors(std::vector<PreviewRun>& runs, const std::string* markdown)
         {
+            RunSourceMap sourceMap{ markdown };
             std::vector<PreviewRun> output;
             output.reserve(runs.size());
             std::vector<uint32_t> colors{ 0 };   // 栈顶为当前覆盖色，0 表示无
-            auto emit = [&output, &colors](const std::wstring& text, const PreviewRun& source)
+            auto emit = [&output, &colors, &sourceMap](const PreviewRun& source, std::size_t from,
+                std::size_t count)
             {
-                if (text.empty()) return;
-                PreviewRun candidate = source;
-                candidate.text = text;
+                if (count == 0) return;
+                PreviewRun candidate = sourceMap.slice(source, from, count);
                 candidate.style.textColor = colors.back();
                 if (!output.empty() && CanMergePreviewRun(output.back(), candidate))
                 {
-                    output.back().text += text;
+                    output.back().text += candidate.text;
+                    MergePreviewRunSource(output.back(), candidate);
                 }
                 else
                 {
@@ -1318,7 +1371,7 @@ namespace easypad
                         while (j < text.size() && IsInlineSpace(text[j])) ++j;
                         if (AsciiLowerWide(name) == L"span" && j < text.size() && text[j] == L'>')
                         {
-                            emit(text.substr(start, i - start), run);
+                            emit(run, start, i - start);
                             if (colors.size() > 1) colors.pop_back();
                             i = j + 1;
                             start = i;
@@ -1341,7 +1394,7 @@ namespace easypad
                     }
                     if (j < text.size() && text[j] == '>')
                     {
-                        emit(text.substr(start, i - start), run);
+                        emit(run, start, i - start);
                         colors.push_back(0);
                         i = j + 1;
                         start = i;
@@ -1352,7 +1405,7 @@ namespace easypad
                         const std::size_t close = text.find(L'>', j);
                         if (close != std::wstring::npos)
                         {
-                            emit(text.substr(start, i - start), run);
+                            emit(run, start, i - start);
                             colors.push_back(ParseSpanColor(text.substr(j, close - j)));
                             i = close + 1;
                             start = i;
@@ -1361,14 +1414,15 @@ namespace easypad
                     }
                     ++i;
                 }
-                emit(text.substr(start), run);
+                emit(run, start, text.size() - start);
             }
             runs = std::move(output);
         }
 
         /** @brief 把 ==文字== 转为 highlight 标记（可嵌套其他行内样式）；未闭合的 == 还原为普通文本。 */
-        void ApplyHighlightMarks(std::vector<PreviewRun>& runs)
+        void ApplyHighlightMarks(std::vector<PreviewRun>& runs, const std::string* markdown)
         {
+            RunSourceMap sourceMap{ markdown };
             auto nextCharFrom = [&runs](std::size_t runIndex, std::size_t index) -> wchar_t
             {
                 for (std::size_t r = runIndex; r < runs.size(); ++r)
@@ -1395,15 +1449,17 @@ namespace easypad
             bool open = false;
             std::size_t openOutIndex = 0;
             PreviewRun openRun;
-            auto emit = [&output](const std::wstring& text, const PreviewRun& source, bool highlight)
+            std::size_t openSourceStart = std::string::npos;
+            auto emit = [&output, &sourceMap](const PreviewRun& source, std::size_t from,
+                std::size_t count, bool highlight)
             {
-                if (text.empty()) return;
-                PreviewRun candidate = source;
-                candidate.text = text;
+                if (count == 0) return;
+                PreviewRun candidate = sourceMap.slice(source, from, count);
                 candidate.style.highlight = highlight;
                 if (!output.empty() && CanMergePreviewRun(output.back(), candidate))
                 {
-                    output.back().text += text;
+                    output.back().text += candidate.text;
+                    MergePreviewRunSource(output.back(), candidate);
                 }
                 else
                 {
@@ -1443,9 +1499,10 @@ namespace easypad
                             i += 2;   // 后面无内容或空白：按普通文本
                             continue;
                         }
-                        emit(text.substr(segmentStart, i - segmentStart), run, false);
+                        emit(run, segmentStart, i - segmentStart, false);
                         openOutIndex = output.size();
                         openRun = run;
+                        openSourceStart = sourceMap.at(run, i);
                         open = true;
                         i += 2;
                         segmentStart = i;
@@ -1456,12 +1513,12 @@ namespace easypad
                         i += 2;   // 高亮内部前面是空白的 == 不闭合
                         continue;
                     }
-                    emit(text.substr(segmentStart, i - segmentStart), run, true);
+                    emit(run, segmentStart, i - segmentStart, true);
                     open = false;
                     i += 2;
                     segmentStart = i;
                 }
-                emit(text.substr(segmentStart), run, open);
+                emit(run, segmentStart, text.size() - segmentStart, open);
             }
 
             if (open)
@@ -1474,6 +1531,7 @@ namespace easypad
                     if (!fixed.empty() && CanMergePreviewRun(fixed.back(), candidate))
                     {
                         fixed.back().text += candidate.text;
+                        MergePreviewRunSource(fixed.back(), candidate);
                     }
                     else
                     {
@@ -1488,6 +1546,16 @@ namespace easypad
                 literalRun.text = L"==";
                 literalRun.style.highlight = false;
                 literalRun.mathSource.clear();
+                if (openSourceStart != std::string::npos)
+                {
+                    literalRun.sourceStart = openSourceStart;
+                    literalRun.sourceEnd = openSourceStart + 2;
+                }
+                else
+                {
+                    literalRun.sourceStart = std::string::npos;
+                    literalRun.sourceEnd = std::string::npos;
+                }
                 pushMerged(std::move(literalRun));
                 for (std::size_t k = openOutIndex; k < output.size(); ++k)
                 {
@@ -1500,10 +1568,10 @@ namespace easypad
             runs = std::move(output);
         }
 
-        void ApplyInlineExtensions(std::vector<PreviewRun>& runs)
+        void ApplyInlineExtensions(std::vector<PreviewRun>& runs, const std::string* markdown)
         {
-            ApplySpanColors(runs);
-            ApplyHighlightMarks(runs);
+            ApplySpanColors(runs, markdown);
+            ApplyHighlightMarks(runs, markdown);
         }
 
         /**
@@ -1542,6 +1610,7 @@ namespace easypad
                 std::wstring remaining;
                 remaining.reserve(text.size());
                 std::size_t i = 0;
+                bool strippedTag = false;
                 while (i < text.size())
                 {
                     if (text[i] != L'<')
@@ -1585,6 +1654,7 @@ namespace easypad
                     }
                     hasDetailsTag = hasDetailsTag || lower == L"details";
                     hasSummaryTag = hasSummaryTag || lower == L"summary";
+                    strippedTag = true;
                     i = close + 1;
                     // 标签位于行首或空白之后时吞掉紧随的一个空白，避免残留行首空格。
                     if (i < text.size() && IsInlineSpace(text[i])
@@ -1597,6 +1667,12 @@ namespace easypad
                 if (!remaining.empty())
                 {
                     run.text = std::move(remaining);
+                    if (strippedTag)
+                    {
+                        // 剥离 HTML 标签后文本与源偏移不再一一对应，走整行回退编辑。
+                        run.sourceStart = std::string::npos;
+                        run.sourceEnd = std::string::npos;
+                    }
                     output.push_back(std::move(run));
                 }
             }
@@ -2209,7 +2285,24 @@ namespace easypad
                         }
                         PreviewInlineStyle style = inlineStyle();
                         style.footnoteRef = true;
-                        appendText(L"[" + std::to_wstring(id) + L"]", style);
+                        // md4c 的引用标签通常直接指向输入缓冲区，编号与标签不一定同长。
+                        const auto& label = refDetail->label;
+                        std::size_t start = std::string::npos, end = std::string::npos;
+                        if (markdown_ && label.text && markdown_->size() >= 3
+                            && label.text >= markdown_->data() + 2
+                            && label.text < markdown_->data() + markdown_->size())
+                        {
+                            const auto pos = static_cast<std::size_t>(label.text - markdown_->data());
+                            if (pos + label.size < markdown_->size()
+                                && markdown_->compare(pos - 2, 2, "[^") == 0
+                                && (*markdown_)[pos + label.size] == ']')
+                            {
+                                start = pos - 2;
+                                end = pos + label.size + 1;
+                                noteSourceRange(markdown_->data() + start, static_cast<MD_SIZE>(end - start));
+                            }
+                        }
+                        appendText(L"[" + std::to_wstring(id) + L"]", style, start, end);
                     }
                     break;
                 }
@@ -2378,6 +2471,15 @@ namespace easypad
                     return 0;
                 }
                 noteSourceRange(text, size);
+                std::size_t textSourceStart = std::string::npos;
+                std::size_t textSourceEnd = std::string::npos;
+                if (markdown_ != nullptr && text >= markdown_->data()
+                    && text < markdown_->data() + markdown_->size())
+                {
+                    textSourceStart = static_cast<std::size_t>(text - markdown_->data());
+                    textSourceEnd = std::min(markdown_->size(),
+                        textSourceStart + static_cast<std::size_t>(size));
+                }
 
                 if (hasFootnoteContext_ && inFootnoteDef_)
                 {
@@ -2485,16 +2587,70 @@ namespace easypad
                     }
                     else if (!inCode_)
                     {
-                        if (isBoldOnlyCurrentLine())
+                        if (options_.preserveLineBreaks || isBoldOnlyCurrentLine())
                         {
-                            // 单独成行的 **粗体标题** 后接正文：按标题断行，不与下一段合并。
+                            // 编辑视图保留软换行，阅读视图只对独立的粗体标题断行。
                             const PreviewLineStyle style = currentStyle_;
                             flushLine();
                             startLine(style, continuationPrefix_);
                         }
                         else
                         {
-                            appendText(L" ", inlineStyle());
+                            // 软换行由渲染时的单个空格承载，源范围映射到对应换行符，
+                            // 这样前后同风格 Run 仍可合并，同时点击偏移能落到正确的源行。
+                            std::size_t breakStart = std::string::npos;
+                            std::size_t breakEnd = std::string::npos;
+                            for (auto it = current_.runs.rbegin();
+                                it != current_.runs.rend(); ++it)
+                            {
+                                if (it->sourceEnd != std::string::npos)
+                                {
+                                    const std::size_t at = it->sourceEnd;
+                                    if (markdown_ != nullptr && at < markdown_->size())
+                                    {
+                                        const std::string& source = *markdown_;
+                                        std::size_t probe = at;
+                                        if (source[probe] == '\r'
+                                            && probe + 1 < source.size()
+                                            && source[probe + 1] == '\n')
+                                        {
+                                            probe += 2;
+                                        }
+                                        else if (source[probe] == '\r' || source[probe] == '\n')
+                                        {
+                                            ++probe;
+                                        }
+                                        // 续行可能带引用前缀 / 列表缩进：把前缀一并计入软换行的
+                                        // 源范围，使前后正文的 Run 源范围保持连续并可合并。
+                                        while (probe < source.size())
+                                        {
+                                            std::size_t scan = probe;
+                                            while (scan < source.size()
+                                                && (source[scan] == ' ' || source[scan] == '\t'))
+                                            {
+                                                ++scan;
+                                            }
+                                            if (scan < source.size() && source[scan] == '>')
+                                            {
+                                                ++scan;
+                                                if (scan < source.size()
+                                                    && (source[scan] == ' ' || source[scan] == '\t'))
+                                                {
+                                                    ++scan;
+                                                }
+                                                probe = scan;
+                                                continue;
+                                            }
+                                            probe = scan;
+                                            break;
+                                        }
+                                        breakStart = at;
+                                        breakEnd = probe;
+                                    }
+                                    break;
+                                }
+                            }
+                            appendText(L" ", inlineStyle(), breakStart, breakEnd);
                         }
                     }
                     return 0;
@@ -2507,11 +2663,12 @@ namespace easypad
                     {
                         PreviewInlineStyle style = inlineStyle();
                         style.code = true;
-                        appendText(text::utf8ToWide(raw), style);
+                        appendText(text::utf8ToWide(raw), style, textSourceStart, textSourceEnd);
                     }
                     return 0;
                 case MD_TEXT_ENTITY:
-                    appendNormalText(text::utf8ToWide(decodeHtmlEntity(raw)));
+                    appendNormalText(text::utf8ToWide(decodeHtmlEntity(raw)),
+                        textSourceStart, textSourceEnd);
                     return 0;
                 case MD_TEXT_LATEXMATH:
                     if (mathDepth_ > 0)
@@ -2519,11 +2676,11 @@ namespace easypad
                         mathSource_ += raw;
                         return 0;
                     }
-                    appendNormalText(text::utf8ToWide(raw));
+                    appendNormalText(text::utf8ToWide(raw), textSourceStart, textSourceEnd);
                     return 0;
                 case MD_TEXT_NORMAL:
                 default:
-                    appendNormalText(text::utf8ToWide(raw));
+                    appendNormalText(text::utf8ToWide(raw), textSourceStart, textSourceEnd);
                     return 0;
                 }
             }
@@ -2756,7 +2913,7 @@ namespace easypad
 
                 if (current_.style != PreviewLineStyle::CODE)
                 {
-                    ApplyInlineExtensions(current_.runs);
+                    ApplyInlineExtensions(current_.runs, markdown_);
                     const std::size_t detailsOffset = pendingDetailsOffsets_.empty()
                         ? std::string::npos : pendingDetailsOffsets_.front();
                     const bool collapsed = detailsOffset != std::string::npos
@@ -2839,7 +2996,12 @@ namespace easypad
                         current_.runs.pop_back();
                         continue;
                     }
-                    last.text.resize(end + 1);
+                    if (end + 1 < last.text.size())
+                    {
+                        RunSourceMap sourceMap{ markdown_ };
+                        last.sourceEnd = sourceMap.at(last, end + 1);
+                        last.text.resize(end + 1);
+                    }
                     break;
                 }
             }
@@ -2873,7 +3035,9 @@ namespace easypad
             }
 
             void appendRun(std::wstring text, const PreviewInlineStyle& style,
-                const std::wstring& linkUrl = {}, const std::wstring& linkTitle = {})
+                const std::wstring& linkUrl = {}, const std::wstring& linkTitle = {},
+                std::size_t sourceStart = std::string::npos,
+                std::size_t sourceEnd = std::string::npos)
             {
                 if (text.empty())
                 {
@@ -2884,9 +3048,12 @@ namespace easypad
                 candidate.style = style;
                 candidate.linkUrl = linkUrl;
                 candidate.linkTitle = linkTitle;
+                candidate.sourceStart = sourceStart;
+                candidate.sourceEnd = sourceEnd;
                 if (!current_.runs.empty() && CanMergePreviewRun(current_.runs.back(), candidate))
                 {
                     current_.runs.back().text += candidate.text;
+                    MergePreviewRunSource(current_.runs.back(), candidate);
                 }
                 else
                 {
@@ -2937,7 +3104,9 @@ namespace easypad
                 continuationPrefix_ = listTextIndent();
             }
 
-            void appendText(std::wstring text, const PreviewInlineStyle& style)
+            void appendText(std::wstring text, const PreviewInlineStyle& style,
+                std::size_t sourceStart = std::string::npos,
+                std::size_t sourceEnd = std::string::npos)
             {
                 if (inTable_)
                 {
@@ -2948,17 +3117,19 @@ namespace easypad
                 if (!linkStack_.empty())
                 {
                     appendRun(std::move(text), style, linkStack_.back().url,
-                        linkStack_.back().title);
+                        linkStack_.back().title, sourceStart, sourceEnd);
                 }
                 else
                 {
-                    appendRun(std::move(text), style);
+                    appendRun(std::move(text), style, {}, {}, sourceStart, sourceEnd);
                 }
             }
 
-            void appendNormalText(std::wstring text)
+            void appendNormalText(std::wstring text,
+                std::size_t sourceStart = std::string::npos,
+                std::size_t sourceEnd = std::string::npos)
             {
-                appendText(std::move(text), inlineStyle());
+                appendText(std::move(text), inlineStyle(), sourceStart, sourceEnd);
             }
 
             void appendTableText(std::wstring text, const PreviewInlineStyle& style)
@@ -3046,7 +3217,7 @@ namespace easypad
             /** @brief 剥离单元格末尾的隐形合并标记，换算跨行/跨列数。 */
             void finalizeTableCell(TableCell& cell)
             {
-                ApplyInlineExtensions(cell.runs);
+                ApplyInlineExtensions(cell.runs, nullptr);
                 int horizontal = 0;
                 int vertical = 0;
                 bool stopped = false;
@@ -3520,11 +3691,73 @@ namespace easypad
         };
     }
 
+    namespace
+    {
+        // md4c 不为段落间的空行发出回调。按真实行首恢复空行，并复用相邻的排版间隔。
+        // 用零长度源码范围标记可编辑的空段落，区别于解析器生成的装饰性 BLANK。
+        void restoreEditableLines(PreviewDocument& doc, const std::string& source, bool lastChunk)
+        {
+            std::vector<PreviewLine> lines;
+            lines.reserve(doc.lines.size());
+            std::vector<int> indices(doc.lines.size());
+            std::size_t scanned = 0;
+            auto restoreBefore = [&](std::size_t end, bool includeEnd)
+            {
+                if (end < scanned || end > source.size()) return;
+                std::vector<std::size_t> starts;
+                if (includeEnd) starts.push_back(end);
+                while (end > scanned && source[end - 1] == '\n')
+                {
+                    std::size_t pos = end - 1;
+                    if (pos > 0 && source[pos - 1] == '\r') --pos;
+                    while (pos > scanned && (source[pos - 1] == ' ' || source[pos - 1] == '\t')) --pos;
+                    if (pos && source[pos - 1] != '\n') break;
+                    starts.push_back(pos);
+                    end = pos;
+                }
+                if (starts.empty()) return;
+                if (!lines.empty() && lines.back().style == PreviewLineStyle::BLANK
+                    && lines.back().runs.empty()) lines.pop_back();
+                for (auto it = starts.rbegin(); it != starts.rend(); ++it)
+                {
+                    PreviewLine blank;
+                    blank.sourceStart = blank.sourceEnd = *it;
+                    lines.push_back(std::move(blank));
+                }
+            };
+
+            for (std::size_t i = 0; i < doc.lines.size(); ++i)
+            {
+                auto& line = doc.lines[i];
+                if (line.sourceStart != std::string::npos && line.sourceStart < source.size()
+                    && line.sourceStart >= scanned)
+                {
+                    const auto prev = line.sourceStart ? source.rfind('\n', line.sourceStart - 1)
+                                                       : std::string::npos;
+                    const auto start = prev == std::string::npos ? 0 : prev + 1;
+                    // 围栏内的空行已有专门的代码行，不能重复插入。
+                    if (line.style != PreviewLineStyle::CODE) restoreBefore(start, false);
+                    scanned = line.sourceStart + 1;
+                }
+                indices[i] = static_cast<int>(lines.size());
+                lines.push_back(std::move(line));
+            }
+            if (source.empty() || source.back() == '\n')
+                restoreBefore(source.size(), lastChunk);
+            doc.lines = std::move(lines);
+            for (auto& table : doc.tables) table.firstLine = indices.at(table.firstLine);
+            for (auto& image : doc.images) image.line = indices.at(image.line);
+            for (auto& block : doc.mermaid) block.line = indices.at(block.line);
+        }
+    }
+
     PreviewDocument buildMarkdownPreview(const std::string& utf8Markdown,
         const MarkdownRenderOptions& options)
     {
         PreviewBuilder builder(options);
-        return builder.build(utf8Markdown);
+        auto doc = builder.build(utf8Markdown);
+        if (options.preserveLineBreaks) restoreEditableLines(doc, utf8Markdown, true);
+        return doc;
     }
 
     namespace
@@ -4448,6 +4681,7 @@ namespace easypad
         }
         PreviewDocument doc = builder.build(*parseInput, false, startByte > 0,
             firstBlockId, firstQuoteId);
+        if (options.preserveLineBreaks) restoreEditableLines(doc, slice, endByte == size);
 
         if (startByte > 0)
         {
@@ -4460,10 +4694,14 @@ namespace easypad
             };
             for (PreviewLine& line : doc.lines)
             {
+                shift(line.sourceStart);
+                shift(line.sourceEnd);
                 shift(line.taskMarkerOffset);
                 shift(line.detailsOffset);
                 for (PreviewRun& run : line.runs)
                 {
+                    shift(run.sourceStart);
+                    shift(run.sourceEnd);
                     shift(run.mathSourceStart);
                     shift(run.mathSourceEnd);
                     shift(run.mathContentStart);

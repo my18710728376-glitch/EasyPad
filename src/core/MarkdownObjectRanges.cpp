@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cctype>
 
+#include "TextUtils.h"
+
 namespace easypad
 {
     namespace
@@ -1259,5 +1261,793 @@ namespace easypad
         result.contentStart = line.begin + prefixLen;
         result.prefix.assign(view.substr(0, prefixLen));
         return result;
+    }
+
+    namespace
+    {
+        struct InlineSpanInfo
+        {
+            MarkdownInlineEditKind kind = MarkdownInlineEditKind::PLAIN;
+            std::size_t start = 0;
+            std::size_t end = 0;
+            std::size_t contentStart = 0;
+            std::size_t contentEnd = 0;
+        };
+
+        bool IsAsciiSpaceByte(char ch)
+        {
+            return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+        }
+
+        bool IsAsciiAlnumByte(char ch)
+        {
+            return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z')
+                || (ch >= 'A' && ch <= 'Z') || static_cast<unsigned char>(ch) >= 0x80;
+        }
+
+        bool IsAsciiPunctByte(char ch)
+        {
+            return ch != 0 && !IsAsciiSpaceByte(ch) && !IsAsciiAlnumByte(ch);
+        }
+
+        bool IsEscapedBefore(const std::string& text, std::size_t pos, std::size_t base)
+        {
+            std::size_t backslashes = 0;
+            while (pos > base && text[pos - 1] == '\\')
+            {
+                ++backslashes;
+                --pos;
+            }
+            return (backslashes % 2) == 1;
+        }
+
+        bool EqualsIgnoreCaseAscii(const std::string& text, std::size_t pos, std::size_t end,
+            const char* word)
+        {
+            std::size_t i = 0;
+            for (; word[i] != '\0'; ++i)
+            {
+                if (pos + i >= end)
+                {
+                    return false;
+                }
+                char ch = text[pos + i];
+                if (ch >= 'A' && ch <= 'Z')
+                {
+                    ch = static_cast<char>(ch - 'A' + 'a');
+                }
+                if (ch != word[i])
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /** @brief 解析 <span ...> 开标签，返回 '>' 之后的位置；非 span 标签返回 0。 */
+        std::size_t MatchSpanOpenTag(const std::string& text, std::size_t pos, std::size_t end)
+        {
+            if (pos + 5 > end || text[pos] != '<' || !EqualsIgnoreCaseAscii(text, pos + 1, end, "span"))
+            {
+                return 0;
+            }
+            std::size_t i = pos + 5;
+            if (i >= end || (text[i] != '>' && !IsAsciiSpaceByte(text[i])))
+            {
+                return 0;
+            }
+            while (i < end && text[i] != '>')
+            {
+                if (text[i] == '<')
+                {
+                    return 0;
+                }
+                ++i;
+            }
+            return i < end ? i + 1 : 0;
+        }
+
+        /** @brief 解析 </span> 闭标签，返回 '>' 之后的位置；不匹配返回 0。 */
+        std::size_t MatchSpanCloseTag(const std::string& text, std::size_t pos, std::size_t end)
+        {
+            if (pos + 6 > end || text[pos] != '<' || text[pos + 1] != '/'
+                || !EqualsIgnoreCaseAscii(text, pos + 2, end, "span"))
+            {
+                return 0;
+            }
+            std::size_t i = pos + 6;
+            while (i < end && IsAsciiSpaceByte(text[i]))
+            {
+                ++i;
+            }
+            return (i < end && text[i] == '>') ? i + 1 : 0;
+        }
+
+        /** @brief 解析 <http://...> / <mailto:...> / <user@example.com> 自动链接。 */
+        std::size_t MatchAutolink(const std::string& text, std::size_t pos, std::size_t end)
+        {
+            if (text[pos] != '<')
+            {
+                return 0;
+            }
+            std::size_t close = pos + 1;
+            while (close < end && text[close] != '>' && !IsAsciiSpaceByte(text[close]))
+            {
+                if (text[close] == '<')
+                {
+                    return 0;
+                }
+                ++close;
+            }
+            if (close >= end || text[close] != '>')
+            {
+                return 0;
+            }
+            const std::string_view inner(text.data() + pos + 1, close - pos - 1);
+            const bool hasScheme = inner.find("://") != std::string_view::npos
+                || inner.rfind("mailto:", 0) == 0;
+            const bool looksEmail = inner.find('@') != std::string_view::npos
+                && inner.find(':') == std::string_view::npos
+                && inner.find('@') > 0 && inner.find('@') + 1 < inner.size();
+            return (hasScheme || looksEmail) ? close + 1 : 0;
+        }
+
+        std::size_t FindMatchingBracket(const std::string& text, std::size_t openPos,
+            std::size_t end)
+        {
+            std::size_t depth = 0;
+            for (std::size_t i = openPos + 1; i < end; ++i)
+            {
+                if (text[i] == '\\' && i + 1 < end)
+                {
+                    ++i;
+                    continue;
+                }
+                if (text[i] == '[')
+                {
+                    ++depth;
+                }
+                else if (text[i] == ']')
+                {
+                    if (depth == 0)
+                    {
+                        return i;
+                    }
+                    --depth;
+                }
+            }
+            return std::string::npos;
+        }
+
+        std::size_t FindMatchingParen(const std::string& text, std::size_t openPos,
+            std::size_t end)
+        {
+            std::size_t depth = 0;
+            for (std::size_t i = openPos + 1; i < end; ++i)
+            {
+                if (text[i] == '\\' && i + 1 < end)
+                {
+                    ++i;
+                    continue;
+                }
+                if (text[i] == '(')
+                {
+                    ++depth;
+                }
+                else if (text[i] == ')')
+                {
+                    if (depth == 0)
+                    {
+                        return i;
+                    }
+                    --depth;
+                }
+            }
+            return std::string::npos;
+        }
+
+        /** @brief 扫描单行内联构造（链接 / 行内代码 / span / 高亮 / 强调 / 删除线），返回含标记符的范围。 */
+        std::vector<InlineSpanInfo> ScanInlineSpans(const std::string& text,
+            std::size_t base, std::size_t end)
+        {
+            std::vector<InlineSpanInfo> spans;
+            if (base >= end || end > text.size())
+            {
+                return spans;
+            }
+            const std::size_t length = end - base;
+            std::vector<unsigned char> noMarkup(length, 0);
+            const auto blocked = [&noMarkup, base](std::size_t pos)
+            {
+                return noMarkup[pos - base] != 0;
+            };
+            const auto block = [&noMarkup, base, end](std::size_t from, std::size_t to)
+            {
+                from = std::max(from, base);
+                to = std::min(to, end);
+                for (std::size_t k = from; k < to; ++k)
+                {
+                    noMarkup[k - base] = 1;
+                }
+            };
+            struct SpanTagOpen
+            {
+                std::size_t tagStart = 0;
+                std::size_t contentStart = 0;
+            };
+            std::vector<SpanTagOpen> spanStack;
+
+            // 第一遍：反斜杠转义、行内代码、自动链接、span 标签、链接与图片。
+            std::size_t i = base;
+            while (i < end)
+            {
+                const char ch = text[i];
+                if (ch == '\\' && i + 1 < end)
+                {
+                    block(i, i + 2);
+                    i += 2;
+                    continue;
+                }
+                if (ch == '`')
+                {
+                    std::size_t run = 0;
+                    while (i + run < end && text[i + run] == '`')
+                    {
+                        ++run;
+                    }
+                    std::size_t search = i + run;
+                    std::size_t close = std::string::npos;
+                    while (search < end)
+                    {
+                        if (text[search] != '`')
+                        {
+                            ++search;
+                            continue;
+                        }
+                        std::size_t closeRun = 0;
+                        while (search + closeRun < end && text[search + closeRun] == '`')
+                        {
+                            ++closeRun;
+                        }
+                        if (closeRun == run)
+                        {
+                            close = search;
+                            break;
+                        }
+                        search += closeRun;
+                    }
+                    if (close != std::string::npos)
+                    {
+                        spans.push_back({ MarkdownInlineEditKind::CODE, i, close + run,
+                            i + run, close });
+                        block(i, close + run);
+                        i = close + run;
+                    }
+                    else
+                    {
+                        i += run;
+                    }
+                    continue;
+                }
+                if (ch == '<')
+                {
+                    if (const std::size_t tagEnd = MatchSpanOpenTag(text, i, end); tagEnd != 0)
+                    {
+                        spanStack.push_back({ i, tagEnd });
+                        block(i, tagEnd);
+                        i = tagEnd;
+                        continue;
+                    }
+                    if (const std::size_t closeEnd = MatchSpanCloseTag(text, i, end); closeEnd != 0)
+                    {
+                        if (!spanStack.empty())
+                        {
+                            const SpanTagOpen open = spanStack.back();
+                            spanStack.pop_back();
+                            spans.push_back({ MarkdownInlineEditKind::TEXT_COLOR,
+                                open.tagStart, closeEnd, open.contentStart, i });
+                        }
+                        block(i, closeEnd);
+                        i = closeEnd;
+                        continue;
+                    }
+                    if (const std::size_t autoEnd = MatchAutolink(text, i, end); autoEnd != 0)
+                    {
+                        spans.push_back({ MarkdownInlineEditKind::LINK, i, autoEnd, i + 1,
+                            autoEnd - 1 });
+                        block(i, autoEnd);
+                        i = autoEnd;
+                        continue;
+                    }
+                    ++i;
+                    continue;
+                }
+                const bool image = ch == '!' && i + 1 < end && text[i + 1] == '[';
+                if (ch == '[' || image)
+                {
+                    const std::size_t labelStart = i + (image ? 2 : 1);
+                    const std::size_t closeBracket = FindMatchingBracket(text, labelStart - 1, end);
+                    if (closeBracket != std::string::npos && closeBracket > labelStart)
+                    {
+                        if (!image && text[labelStart] == '^' && closeBracket > labelStart + 1)
+                        {
+                            spans.push_back({ MarkdownInlineEditKind::FOOTNOTE_REF, i,
+                                closeBracket + 1, labelStart + 1, closeBracket });
+                            block(i, closeBracket + 1);
+                            i = closeBracket + 1;
+                            continue;
+                        }
+                        std::size_t spanEnd = std::string::npos;
+                        std::size_t suffixStart = closeBracket + 1;
+                        if (suffixStart < end && text[suffixStart] == '(')
+                        {
+                            const std::size_t closeParen = FindMatchingParen(text, suffixStart, end);
+                            if (closeParen != std::string::npos)
+                            {
+                                spanEnd = closeParen + 1;
+                            }
+                        }
+                        else if (suffixStart < end && text[suffixStart] == '[')
+                        {
+                            const std::size_t refClose = text.find(']', suffixStart + 1);
+                            if (refClose != std::string::npos && refClose < end)
+                            {
+                                spanEnd = refClose + 1;
+                            }
+                        }
+                        if (spanEnd != std::string::npos)
+                        {
+                            const MarkdownInlineEditKind kind = image
+                                ? MarkdownInlineEditKind::IMAGE : MarkdownInlineEditKind::LINK;
+                            spans.push_back({ kind, i, spanEnd, labelStart, closeBracket });
+                            block(i, labelStart);
+                            block(closeBracket, spanEnd);
+                            if (image)
+                            {
+                                block(labelStart, closeBracket);
+                                i = spanEnd;
+                            }
+                            else
+                            {
+                                i = labelStart;   // 链接文字内部仍允许强调 / 高亮等嵌套片段
+                            }
+                            continue;
+                        }
+                    }
+                    ++i;
+                    continue;
+                }
+                ++i;
+            }
+
+            // 第二遍：高亮 ==...== 与强调 / 粗体 / 删除线分隔符配对。
+            struct DelimiterEntry
+            {
+                char ch = 0;
+                std::size_t pos = 0;
+                std::size_t count = 0;
+                bool canOpen = false;
+                bool matched = false;
+            };
+            std::vector<DelimiterEntry> stack;
+            i = base;
+            while (i < end)
+            {
+                const char ch = text[i];
+                if ((ch != '*' && ch != '_' && ch != '~' && ch != '=') || blocked(i))
+                {
+                    ++i;
+                    continue;
+                }
+                if (IsEscapedBefore(text, i, base))
+                {
+                    ++i;
+                    continue;
+                }
+                if (ch == '=')
+                {
+                    if (i + 1 >= end || text[i + 1] != '='
+                        || (i > base && text[i - 1] == '=')
+                        || (i + 2 < end && text[i + 2] == '='))
+                    {
+                        ++i;
+                        continue;
+                    }
+                    const char prev = i > base ? text[i - 1] : 0;
+                    const char next = i + 2 < end ? text[i + 2] : 0;
+                    const bool canOpen = next != 0 && !IsAsciiSpaceByte(next);
+                    const bool canClose = prev != 0 && !IsAsciiSpaceByte(prev);
+                    bool paired = false;
+                    if (canClose)
+                    {
+                        for (std::size_t k = stack.size(); k-- > 0;)
+                        {
+                            DelimiterEntry& open = stack[k];
+                            if (open.matched || !open.canOpen || open.ch != '=')
+                            {
+                                continue;
+                            }
+                            open.matched = true;
+                            spans.push_back({ MarkdownInlineEditKind::HIGHLIGHT, open.pos,
+                                i + 2, open.pos + 2, i });
+                            paired = true;
+                            break;
+                        }
+                    }
+                    if (!paired && canOpen)
+                    {
+                        stack.push_back({ '=', i, 2, true, false });
+                    }
+                    i += 2;
+                    continue;
+                }
+
+                std::size_t run = 0;
+                while (i + run < end && text[i + run] == ch && !blocked(i + run))
+                {
+                    ++run;
+                }
+                if (run == 0)
+                {
+                    ++i;
+                    continue;
+                }
+                const char prev = i > base ? text[i - 1] : 0;
+                const char next = i + run < end ? text[i + run] : 0;
+                const bool nextSpace = next == 0 || IsAsciiSpaceByte(next);
+                const bool prevSpace = prev == 0 || IsAsciiSpaceByte(prev);
+                const bool nextPunct = IsAsciiPunctByte(next);
+                const bool prevPunct = IsAsciiPunctByte(prev);
+                bool canOpen = !nextSpace && (!nextPunct || prevSpace || prevPunct);
+                bool canClose = !prevSpace && (!prevPunct || nextSpace || nextPunct);
+                if (ch == '_' && IsAsciiAlnumByte(prev) && IsAsciiAlnumByte(next))
+                {
+                    canOpen = false;
+                    canClose = false;
+                }
+                bool paired = false;
+                if (canClose)
+                {
+                    for (std::size_t k = stack.size(); k-- > 0;)
+                    {
+                        DelimiterEntry& open = stack[k];
+                        if (open.matched || !open.canOpen || open.ch != ch)
+                        {
+                            continue;
+                        }
+                        std::size_t use = std::min(open.count, run);
+                        if (ch == '~')
+                        {
+                            use = std::min<std::size_t>(use, 2);
+                        }
+                        else if (use > 2)
+                        {
+                            use = (open.count == run) ? run : 2;
+                        }
+                        if (use == 0)
+                        {
+                            continue;
+                        }
+                        MarkdownInlineEditKind kind = MarkdownInlineEditKind::EMPHASIS;
+                        if (ch == '~')
+                        {
+                            kind = MarkdownInlineEditKind::STRIKETHROUGH;
+                        }
+                        else if (use >= 2)
+                        {
+                            kind = MarkdownInlineEditKind::STRONG;
+                        }
+                        open.matched = true;
+                        spans.push_back({ kind, open.pos + (open.count - use),
+                            i + use, open.pos + open.count, i });
+                        paired = true;
+                        break;
+                    }
+                }
+                if (!paired && canOpen)
+                {
+                    stack.push_back({ ch, i, run, true, false });
+                }
+                i += run;
+            }
+            return spans;
+        }
+    }
+
+    MarkdownInlineEditSpan findMarkdownInlineEditSpanAt(const std::string& markdown,
+        std::size_t offset)
+    {
+        MarkdownInlineEditSpan result;
+        if (markdown.empty() || offset >= markdown.size())
+        {
+            return result;
+        }
+        std::size_t lineStart = offset;
+        while (lineStart > 0 && markdown[lineStart - 1] != '\n' && markdown[lineStart - 1] != '\r')
+        {
+            --lineStart;
+        }
+        std::size_t lineEnd = offset;
+        while (lineEnd < markdown.size() && markdown[lineEnd] != '\n' && markdown[lineEnd] != '\r')
+        {
+            ++lineEnd;
+        }
+        const MarkdownEditableLine line = findEditableMarkdownLineAt(markdown, offset);
+        if (!line.valid || line.contentStart < lineStart || line.contentStart > lineEnd
+            || offset < line.contentStart || offset >= lineEnd)
+        {
+            return result;
+        }
+        const std::vector<InlineSpanInfo> spans = ScanInlineSpans(markdown,
+            line.contentStart, lineEnd);
+        const InlineSpanInfo* best = nullptr;
+        for (const InlineSpanInfo& span : spans)
+        {
+            if (offset < span.start || offset >= span.end)
+            {
+                continue;
+            }
+            if (best == nullptr || (span.end - span.start) < (best->end - best->start)
+                || ((span.end - span.start) == (best->end - best->start)
+                    && span.start > best->start))
+            {
+                best = &span;
+            }
+        }
+        if (best != nullptr)
+        {
+            result.valid = true;
+            result.kind = best->kind;
+            result.start = best->start;
+            result.end = best->end;
+            result.contentStart = best->contentStart;
+            result.contentEnd = best->contentEnd;
+            return result;
+        }
+        std::size_t plainStart = line.contentStart;
+        std::size_t plainEnd = lineEnd;
+        for (const InlineSpanInfo& span : spans)
+        {
+            if (span.end <= offset)
+            {
+                plainStart = std::max(plainStart, span.end);
+            }
+            else if (span.start > offset)
+            {
+                plainEnd = std::min(plainEnd, span.start);
+            }
+        }
+        if (plainStart >= plainEnd)
+        {
+            return result;
+        }
+        // 普通文本片段去掉与相邻标记之间的分隔空白，避免整段替换时吞掉排版空格；
+        // 点击位置本身落在空白上时仍保留完整区间，保证空白处也能点击定位。
+        std::size_t trimmedStart = plainStart;
+        std::size_t trimmedEnd = plainEnd;
+        while (trimmedStart < trimmedEnd
+            && (markdown[trimmedStart] == ' ' || markdown[trimmedStart] == '\t'))
+        {
+            ++trimmedStart;
+        }
+        while (trimmedEnd > trimmedStart
+            && (markdown[trimmedEnd - 1] == ' ' || markdown[trimmedEnd - 1] == '\t'))
+        {
+            --trimmedEnd;
+        }
+        if (trimmedStart < trimmedEnd && offset >= trimmedStart && offset < trimmedEnd)
+        {
+            plainStart = trimmedStart;
+            plainEnd = trimmedEnd;
+        }
+        result.valid = true;
+        result.kind = MarkdownInlineEditKind::PLAIN;
+        result.start = plainStart;
+        result.end = plainEnd;
+        result.contentStart = plainStart;
+        result.contentEnd = plainEnd;
+        return result;
+    }
+
+    std::vector<std::size_t> mapRenderedTextToSource(const std::string& markdown,
+        std::size_t sourceStart, std::size_t sourceEnd, const std::wstring& rendered)
+    {
+        sourceStart = std::min(sourceStart, markdown.size());
+        sourceEnd = std::min(std::max(sourceEnd, sourceStart), markdown.size());
+        std::vector<std::size_t> boundaries(rendered.size() + 1, sourceStart);
+        // 普通长段落直接按 UTF-8 的字符边界前进，避免为每个字单独转码。
+        const auto utf8 = text::wideToUtf8(rendered);
+        if (sourceEnd - sourceStart == utf8.size() && markdown.compare(sourceStart, utf8.size(), utf8) == 0)
+        {
+            std::size_t byte = sourceStart;
+            for (std::size_t i = 0; i < rendered.size(); ++i)
+            {
+                const wchar_t ch = rendered[i];
+                if (ch < 0xdc00 || ch > 0xdfff)
+                    byte += ch < 0x80 ? 1 : ch < 0x800 ? 2 : ch <= 0xdbff && ch >= 0xd800 ? 4 : 3;
+                boundaries[i + 1] = byte;
+            }
+            return boundaries;
+        }
+        std::size_t sourcePos = sourceStart;
+        std::size_t renderPos = 0;
+        while (renderPos < rendered.size())
+        {
+            if (sourcePos >= sourceEnd)
+            {
+                for (std::size_t k = renderPos; k <= rendered.size(); ++k)
+                {
+                    boundaries[k] = sourceEnd;
+                }
+                return boundaries;
+            }
+            std::size_t charLength = 1;
+            const unsigned char lead = static_cast<unsigned char>(markdown[sourcePos]);
+            if ((lead & 0xE0) == 0xC0)
+            {
+                charLength = 2;
+            }
+            else if ((lead & 0xF0) == 0xE0)
+            {
+                charLength = 3;
+            }
+            else if ((lead & 0xF8) == 0xF0)
+            {
+                charLength = 4;
+            }
+            charLength = std::min(charLength, sourceEnd - sourcePos);
+            const std::wstring sourceChar = text::utf8ToWide(
+                markdown.substr(sourcePos, charLength));
+            // 软换行渲染为单个空格：直接把该空格映射到源码换行符，随后继续对齐下一行内容。
+            if (rendered[renderPos] == L' '
+                && (markdown[sourcePos] == '\n' || markdown[sourcePos] == '\r'))
+            {
+                std::size_t afterBreak = sourcePos + charLength;
+                if (markdown[sourcePos] == '\r' && afterBreak < sourceEnd
+                    && markdown[afterBreak] == '\n')
+                {
+                    ++afterBreak;
+                }
+                boundaries[renderPos] = sourcePos;
+                boundaries[renderPos + 1] = afterBreak;
+                ++renderPos;
+                sourcePos = afterBreak;
+                continue;
+            }
+            if (!sourceChar.empty()
+                && renderPos + sourceChar.size() <= rendered.size()
+                && rendered.compare(renderPos, sourceChar.size(), sourceChar) == 0)
+            {
+                boundaries[renderPos] = sourcePos;
+                for (std::size_t k = 1; k <= sourceChar.size(); ++k)
+                {
+                    boundaries[renderPos + k] = sourcePos + charLength;
+                }
+                renderPos += sourceChar.size();
+                sourcePos += charLength;
+            }
+            else
+            {
+                // 跳过源码中的语法标记 / 反斜杠 / 软换行与块前缀，边界随之前移到下一个候选字符。
+                sourcePos += charLength;
+                boundaries[renderPos] = sourcePos;
+            }
+        }
+        return boundaries;
+    }
+
+    MarkdownInlineEditSpan resolveMarkdownInlineEdit(const std::string& markdown,
+        std::size_t sourceStart, std::size_t sourceEnd, const std::wstring& rendered,
+        std::size_t glyph, std::size_t caret, std::size_t& caretByte)
+    {
+        caretByte = std::string::npos;
+        if (sourceStart >= sourceEnd || sourceEnd > markdown.size() || glyph >= rendered.size())
+        {
+            return {};
+        }
+        const auto map = mapRenderedTextToSource(markdown, sourceStart, sourceEnd, rendered);
+        const std::size_t offset = map[glyph];
+        if (offset >= sourceEnd || markdown[offset] == '\r' || markdown[offset] == '\n')
+        {
+            return {};
+        }
+        MarkdownInlineEditSpan span = findMarkdownInlineEditSpanAt(markdown, offset);
+        if (!span.valid)
+        {
+            return {};
+        }
+        if (span.kind == MarkdownInlineEditKind::PLAIN)
+        {
+            // 合并 Run 可能跨软换行、转义或隐藏语法。只让连续可见文字进入输入框。
+            span.start = std::max(span.start, sourceStart);
+            span.end = std::min(span.end, sourceEnd);
+            std::size_t first = glyph, last = glyph;
+            while (first > 0 && map[first - 1] >= span.start) --first;
+            while (last < rendered.size() && map[last] < span.end) ++last;
+            const auto visible = text::wideToUtf8(rendered.substr(first, last - first));
+            if (markdown.compare(span.start, span.end - span.start, visible) != 0)
+            {
+                // 转义反斜杠等不可见字节不随普通文字展开，也不在提交时丢失。
+                std::size_t at = glyph;
+                while (at > first && map[at] == map[at - 1]) --at;
+                first = at;
+                while (first > 0 && map[first - 1] >= span.start
+                    && map[first] - map[first - 1] == text::wideToUtf8(rendered.substr(first - 1, 1)).size())
+                    --first;
+                span.start = map[first];
+                span.end = span.start;
+                for (std::size_t k = first; k < last && map[k] == span.end; )
+                {
+                    const std::size_t count = rendered[k] >= 0xd800 && rendered[k] <= 0xdbff ? 2 : 1;
+                    const auto bytes = text::wideToUtf8(rendered.substr(k, count));
+                    if (markdown.compare(span.end, bytes.size(), bytes) != 0) break;
+                    span.end += bytes.size();
+                    k += count;
+                }
+                if (span.end <= offset) return {};
+            }
+            span.contentStart = span.start;
+            span.contentEnd = span.end;
+            // 仅引用起始正文带出 > 前缀。内部高亮、链接及后续折行独立编辑。
+            const auto line = findEditableMarkdownLineAt(markdown, offset);
+            if (line.valid && line.kind == MarkdownEditBlockKind::QUOTE
+                && span.start == line.contentStart && line.lineStart < span.start)
+            {
+                span.kind = MarkdownInlineEditKind::QUOTE;
+                span.start = line.lineStart;
+            }
+        }
+        caretByte = std::clamp(map[std::min(caret, rendered.size())], span.start, span.end);
+        return span;
+    }
+
+    MarkdownPreviousLineJoin findMarkdownPreviousLineJoin(const std::string& markdown,
+        std::size_t spanStart, std::size_t spanEnd)
+    {
+        MarkdownPreviousLineJoin join;
+        if (markdown.empty() || spanStart >= markdown.size() || spanEnd < spanStart
+            || spanEnd > markdown.size())
+        {
+            return join;
+        }
+        const MarkdownEditableLine line = findEditableMarkdownLineAt(markdown, spanStart);
+        if (!line.valid || spanStart != line.contentStart || spanEnd > line.lineEnd)
+        {
+            return join;
+        }
+        // 片段结束到行尾只允许空白：行内还有粗体 / 链接等未清空内容时不能整行合并。
+        for (std::size_t i = spanEnd; i < line.lineEnd; ++i)
+        {
+            if (markdown[i] != ' ' && markdown[i] != '\t')
+            {
+                return join;
+            }
+        }
+        if (line.lineStart == 0)
+        {
+            return join;
+        }
+        std::size_t from = line.lineStart;
+        if (markdown[from - 1] == '\n')
+        {
+            --from;
+            if (from > 0 && markdown[from - 1] == '\r')
+            {
+                --from;
+            }
+        }
+        else if (markdown[from - 1] == '\r')
+        {
+            --from;
+        }
+        else
+        {
+            return join;
+        }
+        join.valid = true;
+        join.from = from;
+        join.to = line.lineEnd;
+        join.caret = from;
+        return join;
     }
 }

@@ -765,6 +765,41 @@ namespace easypad::text
         return matches;
     }
 
+    SearchPosition locateMatch(const std::vector<MatchRanges>& files, int active,
+        std::size_t start, std::size_t end, bool advance)
+    {
+        SearchPosition result;
+        if (active < 0 || active >= static_cast<int>(files.size())) return result;
+        int prefix = 0;
+        for (int i = 0; i < static_cast<int>(files.size()); ++i)
+        {
+            if (i == active) prefix = result.total;
+            result.total += static_cast<int>(files[i].size());
+        }
+        if (!result.total) return result;
+
+        const auto& local = files[active];
+        // 输入过程中不因其他文件有匹配而切换标签。
+        if (!advance && local.empty()) return result;
+        const auto it = std::lower_bound(local.begin(), local.end(),
+            advance ? end : start, [](const auto& range, std::size_t at) { return range.first < at; });
+        int ordinal = prefix + static_cast<int>(it - local.begin());
+        if (!advance && it == local.end()) ordinal = prefix;
+        if (ordinal == result.total) ordinal = 0;
+        result.current = ordinal + 1;
+        for (int i = 0; i < static_cast<int>(files.size()); ++i)
+        {
+            if (ordinal < static_cast<int>(files[i].size()))
+            {
+                result.document = i;
+                result.index = ordinal;
+                break;
+            }
+            ordinal -= static_cast<int>(files[i].size());
+        }
+        return result;
+    }
+
     std::string replaceAllMatches(const std::string& utf8Text, const std::string& query,
         const std::string& replacement, bool matchCase, bool wholeWord, bool useRegex)
     {

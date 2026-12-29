@@ -87,6 +87,10 @@ namespace easypad
         std::wstring linkUrl;
         /** @brief 链接标题（可选，来自 [text](url "title")）。 */
         std::wstring linkTitle;
+        /** @brief 该 Run 文本内容在 Markdown 源文档中的起始字节偏移；无法对应源码时为 npos。 */
+        std::size_t sourceStart = std::string::npos;
+        /** @brief 该 Run 文本内容在 Markdown 源文档中的结束字节偏移（开区间）；无法对应源码时为 npos。 */
+        std::size_t sourceEnd = std::string::npos;
     };
 
     /** @brief 预览中的一行。 */
@@ -198,6 +202,8 @@ namespace easypad
     {
         /** @brief 需要折叠的 `<details>` 标签字节偏移；不修改源码，仅影响预览内容。 */
         std::vector<std::size_t> collapsedDetails;
+        /** @brief 所见即所得编辑时按源码保留软换行和可继续输入的空行。 */
+        bool preserveLineBreaks = false;
     };
 
     /** @brief 文档大纲中的一条标题。 */

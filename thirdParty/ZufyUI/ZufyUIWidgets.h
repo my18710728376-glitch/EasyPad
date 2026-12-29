@@ -8961,6 +8961,11 @@ namespace ZufyUI {
         std::size_t mathContentEnd = static_cast<std::size_t>(-1);
         bool mathDisplay = false;
         bool mathMultiline = false;
+        /** @brief 该 Run 文本在 Markdown 源码中的内容字节范围；无对应源码时为 npos。 */
+        std::size_t sourceStart = static_cast<std::size_t>(-1);
+        std::size_t sourceEnd = static_cast<std::size_t>(-1);
+        /** @brief 脚注引用的显示编号与源码标签可能不同。 */
+        bool footnoteRef = false;
     };
 
     /** @brief 富文本行级背景带（用于代码块、引用块等整块底色）。行号区间为闭区间。 */
@@ -9222,6 +9227,7 @@ namespace ZufyUI {
         }
         void SetRichText(const std::vector<std::vector<TextRun>>& lines) {
             auto _rg = GuardRender();
+            if (inlineObject_) SetRichInlineObject(-1, {}, nullptr);
             // 增量布局复用（shape memo）：字体 / 换行上下文未变时，按行内容复用旧 DWrite 布局。
             // 颜色、背景、占位标记不参与排版，只需刷新绘制元数据，主题切换与局部编辑无需整篇重建。
             const bool canReuse = !rich_.empty() && !lineCache_.empty()
@@ -9289,6 +9295,16 @@ namespace ZufyUI {
             richLineMinHeights_ = std::move(heights);
             metricsDirty_ = true;
             InvalidateLayout();
+            RequestRepaint();
+        }
+        // Reserve space for a multiline overlay without overwriting embedded object heights.
+        void SetInlineEditHeight(int line, float height) {
+            auto lock = GuardRender();
+            if (line == editHeightLine_ && height == editHeight_) return;
+            editHeightLine_ = line;
+            editHeight_ = height;
+            metricsAppendFrom_ = -1;
+            metricsDirty_ = true;
             RequestRepaint();
         }
         void SetRichTableGrids(std::vector<RichTableGrid> grids) {
@@ -9517,7 +9533,10 @@ namespace ZufyUI {
          * @details 滚动动画进度保持 float 平滑；落到绘制时统一吸附物理像素，让文本、背景带、
          *          表格与宿主叠绘的嵌入块每帧只做整数像素平移，避免亚像素重栅格化造成字体抖动。
          */
-        float PaintOriginY() const { return ::ZufyUI::Snap(arrangedRect_.y + 2.0f - scrollY_); }
+        float PaintOriginY() const {
+            const float y = arrangedRect_.y + 2.0f - scrollY_;
+            return inlineRowHeight_ > 0 ? y : ::ZufyUI::Snap(y);
+        }
         void SetScrollOffsetY(float v) {
             auto _rg = GuardRender();
             EnsureMetrics();
@@ -9559,6 +9578,58 @@ namespace ZufyUI {
             EnsureMetrics();
             if (line < 0 || line >= static_cast<int>(lineY_.size())) return 0.0f;
             return lineY_[(size_t)line];
+        }
+        /** @brief 当前内容总高度（DIP），供多行行内编辑框按行数扩展覆盖层。 */
+        float GetContentHeight() {
+            auto _rg = GuardRender();
+            EnsureMetrics();
+            return contentH_;
+        }
+        /** @brief 命中字形与插入点分开记录，避免字形右半侧被当成后一个 Run。 */
+        int HitTestGlyph(float x, float y) {
+            auto _rg = GuardRender();
+            int glyph = -1;
+            PosFromPoint(x, y, &glyph);
+            return glyph;
+        }
+        /** @brief 原地编辑沿用宿主行高，不额外绘制边框或背景。传 0 恢复普通模式。 */
+        void SetInlineRowHeight(float height) {
+            auto _rg = GuardRender();
+            if (inlineRowHeight_ == height) return;
+            inlineRowHeight_ = height;
+            ClearLineLayouts();
+            InvalidateMetrics();
+            RequestRepaint();
+        }
+        /** @brief 在已折行的富文本中替换一个视觉片段，原字符索引和其他行的布局保持不变。 */
+        void SetRichInlineObject(int line, DWRITE_TEXT_RANGE range, IDWriteInlineObject* object) {
+            auto _rg = GuardRender();
+            if (inlineObjectLine_ >= 0 && inlineObjectLine_ < (int)lineCache_.size())
+                lineCache_[inlineObjectLine_].layout.Reset();
+            inlineObjectLine_ = line;
+            inlineObjectRange_ = range;
+            inlineObject_ = object;
+            if (line >= 0 && line < (int)lineCache_.size()) lineCache_[line].layout.Reset();
+            RequestRepaint();
+        }
+        /** @brief 从实际字形边界取得单行片段的位置、行高和行末留白。 */
+        bool GetRichTextRangeRect(int line, int start, int length, Rect& rect, float& spare) {
+            auto _rg = GuardRender();
+            EnsureMetrics();
+            if (!IsRich() || line < 0 || line >= LineCount() || start < 0
+                || length <= 0 || start + length > LineLen(line)) return false;
+            auto* lay = EnsureMeasuredRichLine(line);
+            if (!lay) return false;
+            float x = 0, end = 0, y = 0;
+            DWRITE_HIT_TEST_METRICS hit{};
+            DWRITE_TEXT_METRICS metrics{};
+            if (FAILED(lay->HitTestTextPosition(start, FALSE, &x, &y, &hit))
+                || FAILED(lay->HitTestTextPosition(start + length - 1, TRUE, &end, &y, &hit))
+                || FAILED(lay->GetMetrics(&metrics))) return false;
+            rect = Rect(ContentLeft() - scrollX_ + min(x, end), LineTop(line),
+                fabsf(end - x), lineCache_[line].rowH);
+            spare = max(0.0f, ContentViewW() - metrics.widthIncludingTrailingWhitespace);
+            return true;
         }
         /** @brief 指定行正文字符的垂直中心（相对行顶）；用于按文字而非行盒叠绘列表符号。 */
         float GetLineTextCenterOffsetY(int line) {
@@ -9769,7 +9840,7 @@ namespace ZufyUI {
 
             // 圆角裁剪层：把背景 / 行号栏 / 正文统一裁成圆角
             ComPtr<ID2D1PathGeometry> geo;
-            if (corners.Maximum() > 0.0f)
+            if (!inlineRowHeight_ && corners.Maximum() > 0.0f)
                 geo = CreateStyleRoundedGeometry(rt, arrangedRect_, corners);
             bool layered = false;
             if (geo) {
@@ -9777,7 +9848,7 @@ namespace ZufyUI {
                 rt->PushLayer(&lp, nullptr); layered = true;
             }
 
-            // 背景 + 行号栏
+            // 背景 + 行号栏（行内编辑也填充背景，换行扩展编辑框时遮住下方预览内容）
             PaintStyleFill(rt, arrangedRect_, corners,
                 style.GetFill(StyleTokens::BackgroundFill,
                     StyleFill::Solid(bgColor_)),
@@ -9803,6 +9874,10 @@ namespace ZufyUI {
             }
 
             D2D1_RECT_F clip = D2D1::RectF(box.left + gutter, box.top, box.left + ViewW(), box.top + ViewH());
+            if (inlineRowHeight_ > 0) {
+                clip.left += 4.0f;
+                clip.right -= 3.0f;  // 行末为光标留 1 DIP
+            }
             rt->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
             const float originX = box.left + gutter + 4.0f - scrollX_;
             const float originY = PaintOriginY();
@@ -10040,7 +10115,8 @@ namespace ZufyUI {
                                 for (UINT32 i = 0; i < cnt && i < bgm.size(); ++i) {
                                     const float fontPx = runs[k].font.size > 0.0f
                                         ? runs[k].font.size : baseFont_.size;
-                                    FillSnugRunBackground(rt, bg, bgm[i], fontPx);
+                                    if (l != inlineObjectLine_ || bgm[i].isText)
+                                        FillSnugRunBackground(rt, bg, bgm[i], fontPx);
                                 }
                             }
                         }
@@ -10146,7 +10222,7 @@ namespace ZufyUI {
 
             if (layered) rt->PopLayer();
             // 边框（圆角）
-            StrokeStyleBorder(rt, arrangedRect_, corners,
+            if (!inlineRowHeight_) StrokeStyleBorder(rt, arrangedRect_, corners,
                 style.GetColor(StyleTokens::BorderColor, borderColor_),
                 style.GetFloat(StyleTokens::BorderWidth, 1.0f),
                 style.GetFloat(StyleTokens::Opacity, 1.0f));
@@ -11180,7 +11256,8 @@ namespace ZufyUI {
             lastLine = clamp((int)(itLast - lineY_.begin()) - 1, 0, n - 1);
         }
         float LineMinHeightAt(int l) const {
-            return (l >= 0 && l < (int)richLineMinHeights_.size()) ? richLineMinHeights_[(size_t)l] : 0.0f;
+            const float base = (l >= 0 && l < (int)richLineMinHeights_.size()) ? richLineMinHeights_[(size_t)l] : 0.0f;
+            return l == editHeightLine_ ? max(base, editHeight_) : base;
         }
         /**
          * @brief 懒加载估算行高与实测行高不一致时，增量修正后续行位置（stride learning）。
@@ -11274,6 +11351,12 @@ namespace ZufyUI {
                 lh = max(lh, FontLineH(fs));   // 行高按该行最大字号取
                 off += (int)r.text.size(); e.runOff.push_back(off);
             }
+            if (l == inlineObjectLine_ && inlineObject_) {
+                lay->SetInlineObject(inlineObject_.Get(), inlineObjectRange_);
+                lay->SetUnderline(FALSE, inlineObjectRange_);
+                lay->SetStrikethrough(FALSE, inlineObjectRange_);
+            }
+            if (inlineRowHeight_ > 0) lh = inlineRowHeight_;
             lh *= lineScale;   // 逐行倍率只压缩该视觉行高度，不改字号与其他样式
             lay->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, lh, lh * 0.8f);   // 行高按该行最大 Run 字号（大字号不再画到行外）
             DWRITE_TEXT_METRICS m{}; lay->GetMetrics(&m);
@@ -11281,7 +11364,7 @@ namespace ZufyUI {
             // 也不能只记 1×lh（换行后一行有多视觉行 → 下一行会叠上来）。
             e.height = (m.lineCount > 0 ? (float)m.lineCount : 1.0f) * lh;
             e.rowH = lh;   // 单视觉行高（光标/行号用）
-            e.width = m.width;
+            e.width = inlineRowHeight_ > 0 ? m.widthIncludingTrailingWhitespace + 1.0f : m.width;
             e.layout = lay;
             return e.layout.Get();
         }
@@ -11425,7 +11508,7 @@ namespace ZufyUI {
                     BuildLine(l);
                 }
                 float h = lineCache_[l].height;
-                if (l < (int)richLineMinHeights_.size()) h = max(h, richLineMinHeights_[(size_t)l]);
+                h = max(h, LineMinHeightAt(l));
                 // 结构化表格行按主题行高（含换行内容）排版；文字由单元格渲染器垂直居中
                 const int gi = lineGridIdx_[(size_t)l];
                 if (gi >= 0 && gi < (int)tableMeasureCache_.size()) {
@@ -11459,10 +11542,10 @@ namespace ZufyUI {
         // ---- 坐标 ----
         float ContentLeft() const { return arrangedRect_.x + GutterWidth() + 4.0f; }
         float LineTop(int l) const { return PaintOriginY() + lineY_[l]; }
-        int PosFromPoint(float x, float y) {
+        int PosFromPoint(float x, float y, int* glyph = nullptr) {
             EnsureMetrics();
             int n = LineCount(); if (n == 0) return 0;
-            float ly = y - arrangedRect_.y - 2.0f + scrollY_;
+            float ly = y - PaintOriginY();
             // 二分定位行：原为线性扫描，行数大时每次点击/拖选都要遍历全部行 → 拖动卡顿
             int l = (int)(std::upper_bound(lineY_.begin(), lineY_.end(), ly) - lineY_.begin()) - 1;
             if (l < 0) l = 0; else if (l > n - 1) l = n - 1;
@@ -11470,6 +11553,8 @@ namespace ZufyUI {
             float lx = x - ContentLeft() + scrollX_;
             BOOL trail = FALSE, inside = FALSE; DWRITE_HIT_TEST_METRICS hm{};
             lay->HitTestPoint(lx, ly - lineY_[l], &trail, &inside, &hm);
+            if (glyph && hm.length && lx >= hm.left && lx <= hm.left + hm.width)
+                *glyph = PosFromLineCol(l, hm.textPosition);
             int inLine = hm.textPosition + (trail ? hm.length : 0);
             return PosFromLineCol(l, inLine);
         }
@@ -11622,7 +11707,13 @@ namespace ZufyUI {
         std::wstring text_, placeholder_;
         std::vector<int> lineOffsets_;
         std::vector<std::vector<TextRun>> rich_;
+        float inlineRowHeight_ = 0;
+        int inlineObjectLine_ = -1;
+        DWRITE_TEXT_RANGE inlineObjectRange_{};
+        ComPtr<IDWriteInlineObject> inlineObject_;
         std::vector<RichLineBand> bands_;
+        int editHeightLine_ = -1;
+        float editHeight_ = 0.0f;
         std::vector<float> richLineMinHeights_;
         std::vector<RichTableGrid> grids_;
         std::vector<LineEntry> lineCache_;
@@ -11927,9 +12018,9 @@ namespace ZufyUI {
             float scale = w->GetDpiScale() / 96.0f;   // DIP → 物理像素
             int sx = origin.x + (int)lround((arrangedRect_.x + e.x) * scale);
             int sy = origin.y + (int)lround((arrangedRect_.y + arrangedRect_.height) * scale);
-            openIndex_ = idx;   // 打开成功后才标记“按下”
-            e.menu->ShowAt(sx, sy);   // ShowAt 会先关掉上一个菜单 → 切换生效
-            if (detail::g_activeMenu == nullptr) openIndex_ = -1;   // 打开失败 → 不留按下态
+            e.menu->ShowAt(sx, sy);
+            // ShowAt closes the previous popup synchronously before creating the new one.
+            openIndex_ = detail::g_activeMenu ? idx : -1;
             RequestRepaint();
         }
         std::vector<Entry> entries_;

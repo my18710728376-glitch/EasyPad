@@ -4819,6 +4819,129 @@ TEST_CASE("Mermaid 流程图：inline 标签连线完整与菱形端点", "[mark
     }
 }
 
+TEST_CASE("Mermaid 流程图：分叉汇合连线不交叉且不穿过节点", "[markdown][mermaid][layout]")
+{
+    using namespace easypad;
+
+    const std::string source =
+        "flowchart TD\n"
+        "  A[Base 新建 K3s] --> C[集群能力检查]\n"
+        "  B[现场已有 K3s] --> C\n"
+        "  C --> D[预置引导镜像和站点证书]\n"
+        "  D --> E[启动 Harbor 及其依赖]\n"
+        "  E --> F[导入平台镜像并验证节点拉取]\n"
+        "  F --> G[Keycloak 与数据库]\n"
+        "  F --> H[Prometheus]\n"
+        "  F --> I[Rancher 与 kkrepo]\n"
+        "  H --> K[Perses 与看板]\n"
+        "  G --> J[Manager 与 Dashboard]\n"
+        "  G --> L[配置已确认的 SSO 客户端]\n"
+        "  J --> L\n"
+        "  K --> L\n"
+        "  I --> L\n"
+        "  L --> M[离线业务验收]\n";
+    MermaidFlowchart chart;
+    REQUIRE(parseMermaidFlowchart(source, chart));
+    const MermaidLayout layout = layoutMermaidFlowchart(chart, 720.0f, 16.0f);
+    REQUIRE(layout.nodes.size() == chart.nodes.size());
+    REQUIRE(layout.edges.size() == chart.edges.size());
+
+    const auto cubicAt = [](const MermaidLayoutEdge& edge, float t)
+    {
+        const float u = 1.0f - t;
+        return std::pair<float, float>(
+            u * u * u * edge.x1 + 3.0f * u * u * t * edge.control1X
+                + 3.0f * u * t * t * edge.control2X + t * t * t * edge.x2,
+            u * u * u * edge.y1 + 3.0f * u * u * t * edge.control1Y
+                + 3.0f * u * t * t * edge.control2Y + t * t * t * edge.y2);
+    };
+    const auto orient = [](float ax, float ay, float bx, float by, float cx, float cy)
+    {
+        return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    };
+    for (std::size_t a = 0; a < layout.edges.size(); ++a)
+    {
+        for (std::size_t b = a + 1; b < layout.edges.size(); ++b)
+        {
+            const MermaidEdge& ea = chart.edges[a];
+            const MermaidEdge& eb = chart.edges[b];
+            if (ea.from == eb.from || ea.from == eb.to || ea.to == eb.from || ea.to == eb.to)
+            {
+                continue;
+            }
+            bool crossed = false;
+            for (int i = 1; i < 20 && !crossed; ++i)
+            {
+                for (int j = 1; j < 20 && !crossed; ++j)
+                {
+                    const auto p1 = cubicAt(layout.edges[a], (i - 1) / 20.0f);
+                    const auto p2 = cubicAt(layout.edges[a], i / 20.0f);
+                    const auto p3 = cubicAt(layout.edges[b], (j - 1) / 20.0f);
+                    const auto p4 = cubicAt(layout.edges[b], j / 20.0f);
+                    const float o1 = orient(p1.first, p1.second, p2.first, p2.second,
+                        p3.first, p3.second);
+                    const float o2 = orient(p1.first, p1.second, p2.first, p2.second,
+                        p4.first, p4.second);
+                    const float o3 = orient(p3.first, p3.second, p4.first, p4.second,
+                        p1.first, p1.second);
+                    const float o4 = orient(p3.first, p3.second, p4.first, p4.second,
+                        p2.first, p2.second);
+                    crossed = ((o1 > 0.01f && o2 < -0.01f) || (o1 < -0.01f && o2 > 0.01f))
+                        && ((o3 > 0.01f && o4 < -0.01f) || (o3 < -0.01f && o4 > 0.01f));
+                }
+            }
+            CHECK_FALSE(crossed);
+        }
+    }
+    for (std::size_t i = 0; i < layout.edges.size(); ++i)
+    {
+        const MermaidEdge& edge = chart.edges[i];
+        for (std::size_t node = 0; node < layout.nodes.size(); ++node)
+        {
+            if (static_cast<int>(node) == edge.from || static_cast<int>(node) == edge.to)
+            {
+                continue;
+            }
+            const MermaidLayoutNode& box = layout.nodes[node];
+            bool inside = false;
+            for (int step = 1; step < 20; ++step)
+            {
+                const auto p = cubicAt(layout.edges[i], step / 20.0f);
+                if (p.first > box.x + 4.0f && p.first < box.x + box.width - 4.0f
+                    && p.second > box.y + 4.0f && p.second < box.y + box.height - 4.0f)
+                {
+                    inside = true;
+                    break;
+                }
+            }
+            CHECK_FALSE(inside);
+        }
+    }
+    int ssoNode = -1;
+    for (std::size_t i = 0; i < chart.nodes.size(); ++i)
+    {
+        if (chart.nodes[i].label == L"配置已确认的 SSO 客户端")
+        {
+            ssoNode = static_cast<int>(i);
+        }
+    }
+    REQUIRE(ssoNode >= 0);
+    std::vector<float> ssoPorts;
+    for (std::size_t i = 0; i < layout.edges.size(); ++i)
+    {
+        if (chart.edges[i].to == ssoNode)
+        {
+            ssoPorts.push_back(layout.edges[i].x2);
+        }
+    }
+    REQUIRE(ssoPorts.size() == 4);
+    std::sort(ssoPorts.begin(), ssoPorts.end());
+    for (std::size_t i = 1; i < ssoPorts.size(); ++i)
+    {
+        CHECK(ssoPorts[i] - ssoPorts[i - 1] > 4.0f);
+    }
+}
+
 TEST_CASE("任务列表：标记偏移与点击切换写回", "[markdown][tasklist]")
 {
     using namespace easypad;
@@ -6289,6 +6412,394 @@ TEST_CASE("Markdown 行内直接编辑：普通文本按单行定位并分离块
     CHECK(updated.find("- 更新项目\n  - 子项") != std::string::npos);
 }
 
+TEST_CASE("Markdown 行内片段编辑：源码映射与点击片段精确定位", "[markdown][wysiwyg]")
+{
+    using namespace easypad;
+
+    // 预览 Run 记录内容源码范围，可直接定位回 Markdown。
+    const std::string inlineSource =
+        "前 **粗体** 中 ==高亮== 后 [链接](https://example.com) 与 `代码` 和 CODE\\_PLAN\n";
+    const PreviewDocument inlineDoc = buildMarkdownPreview(inlineSource);
+    const PreviewLine* paragraph = nullptr;
+    for (const PreviewLine& line : inlineDoc.lines)
+    {
+        if (line.style == PreviewLineStyle::PARAGRAPH)
+        {
+            paragraph = &line;
+            break;
+        }
+    }
+    REQUIRE(paragraph != nullptr);
+    const auto findRun = [paragraph](const std::wstring& token) -> const PreviewRun*
+    {
+        for (const PreviewRun& run : paragraph->runs)
+        {
+            if (run.text.find(token) != std::wstring::npos)
+            {
+                return &run;
+            }
+        }
+        return nullptr;
+    };
+    const PreviewRun* boldRun = findRun(L"粗体");
+    REQUIRE(boldRun != nullptr);
+    REQUIRE(boldRun->sourceStart != std::string::npos);
+    CHECK(inlineSource.substr(boldRun->sourceStart, boldRun->sourceEnd - boldRun->sourceStart)
+        == "粗体");
+    const PreviewRun* highlightRun = findRun(L"高亮");
+    REQUIRE(highlightRun != nullptr);
+    CHECK(inlineSource.substr(highlightRun->sourceStart,
+        highlightRun->sourceEnd - highlightRun->sourceStart) == "高亮");
+    const PreviewRun* linkRun = findRun(L"链接");
+    REQUIRE(linkRun != nullptr);
+    CHECK(inlineSource.substr(linkRun->sourceStart, linkRun->sourceEnd - linkRun->sourceStart)
+        == "链接");
+    const PreviewRun* codeRun = findRun(L"代码");
+    REQUIRE(codeRun != nullptr);
+    CHECK(inlineSource.substr(codeRun->sourceStart, codeRun->sourceEnd - codeRun->sourceStart)
+        == "代码");
+    // 反斜杠转义合并为同风格 Run 时保留源码包络范围，点击映射跳过转义符。
+    const PreviewRun* escapedRun = findRun(L"CODE_PLAN");
+    REQUIRE(escapedRun != nullptr);
+    const std::vector<std::size_t> escapedMap = mapRenderedTextToSource(inlineSource,
+        escapedRun->sourceStart, escapedRun->sourceEnd, escapedRun->text);
+    REQUIRE(escapedMap.size() == escapedRun->text.size() + 1);
+    const std::size_t escapedAt = escapedRun->text.find(L"CODE_PLAN");
+    REQUIRE(escapedAt != std::wstring::npos);
+    CHECK(std::wstring(escapedRun->text.begin() + escapedAt,
+        escapedRun->text.begin() + escapedAt + 9) == L"CODE_PLAN");
+    CHECK(inlineSource[escapedMap[escapedAt + 4]] == '_');
+    CHECK(inlineSource[escapedMap[escapedAt + 5]] == 'P');
+
+    // 软换行 + 引用前缀合并 Run：两行文字都能定位到各自源行。
+    const std::string quoteSource = "> 引用第一行\n> 引用第二行\n";
+    const PreviewDocument quoteDoc = buildMarkdownPreview(quoteSource);
+    const PreviewLine* quoteLine = nullptr;
+    for (const PreviewLine& line : quoteDoc.lines)
+    {
+        if (line.style == PreviewLineStyle::QUOTE && !line.runs.empty()
+            && line.runs.back().text.find(L"引用第一行 引用第二行") != std::wstring::npos)
+        {
+            quoteLine = &line;
+            break;
+        }
+    }
+    REQUIRE(quoteLine != nullptr);
+    const PreviewRun& quoteRun = quoteLine->runs.back();
+    const std::vector<std::size_t> quoteMap = mapRenderedTextToSource(quoteSource,
+        quoteRun.sourceStart, quoteRun.sourceEnd, quoteRun.text);
+    const std::size_t secondLineAt = quoteRun.text.find(L"引用第二行");
+    REQUIRE(secondLineAt != std::wstring::npos);
+    CHECK(quoteMap[secondLineAt] == quoteSource.rfind("引用第二行"));
+
+    // 无前缀的软换行段落同样把渲染空格映射到换行符，第二行文字定位到第二行源码。
+    const std::string softSource = "这是第一行软换行\n这是第二行软换行\n";
+    const PreviewDocument softDoc = buildMarkdownPreview(softSource);
+    const PreviewRun* softRun = nullptr;
+    for (const PreviewLine& line : softDoc.lines)
+    {
+        if (line.style != PreviewLineStyle::PARAGRAPH)
+        {
+            continue;
+        }
+        for (const PreviewRun& run : line.runs)
+        {
+            if (run.text.find(L"这是第一行软换行 这是第二行软换行") != std::wstring::npos)
+            {
+                softRun = &run;
+                break;
+            }
+        }
+        if (softRun != nullptr)
+        {
+            break;
+        }
+    }
+    REQUIRE(softRun != nullptr);
+    const std::vector<std::size_t> softMap = mapRenderedTextToSource(softSource,
+        softRun->sourceStart, softRun->sourceEnd, softRun->text);
+    const std::size_t softSecondAt = softRun->text.find(L"这是第二行");
+    REQUIRE(softSecondAt != std::wstring::npos);
+    CHECK(softMap[softSecondAt] == softSource.rfind("这是第二行"));
+    const MarkdownInlineEditSpan softFirstSpan = findMarkdownInlineEditSpanAt(softSource, 0);
+    REQUIRE(softFirstSpan.valid);
+    CHECK(softSource.substr(softFirstSpan.start, softFirstSpan.end - softFirstSpan.start)
+        == "这是第一行软换行");
+    const MarkdownInlineEditSpan softSecondSpan = findMarkdownInlineEditSpanAt(softSource,
+        softSource.rfind("这是第二行"));
+    REQUIRE(softSecondSpan.valid);
+    CHECK(softSource.substr(softSecondSpan.start, softSecondSpan.end - softSecondSpan.start)
+        == "这是第二行软换行");
+
+    // 点击定位：普通文本只返回当前行内容范围。
+    const std::string line = "第一段第一行\n第一段第二行\n";
+    const MarkdownInlineEditSpan firstLineSpan = findMarkdownInlineEditSpanAt(line, 2);
+    REQUIRE(firstLineSpan.valid);
+    CHECK(firstLineSpan.kind == MarkdownInlineEditKind::PLAIN);
+    CHECK(line.substr(firstLineSpan.start, firstLineSpan.end - firstLineSpan.start)
+        == "第一段第一行");
+    const std::size_t secondLineOffset = line.find("段第二");
+    const MarkdownInlineEditSpan secondLineSpan = findMarkdownInlineEditSpanAt(line,
+        secondLineOffset);
+    REQUIRE(secondLineSpan.valid);
+    CHECK(line.substr(secondLineSpan.start, secondLineSpan.end - secondLineSpan.start)
+        == "第一段第二行");
+
+    const std::string rich =
+        "前 **粗体** 中 ==高亮== 后 [链接](https://example.com \"标题\") 与 `代码` "
+        "和 <span style=\"color:#ff0000\">红字</span> 及 ~~删除~~ 和 *斜体*。\n";
+    const auto spanAtText = [&rich](const std::string& token)
+    {
+        const std::size_t offset = rich.find(token);
+        REQUIRE(offset != std::string::npos);
+        return findMarkdownInlineEditSpanAt(rich, offset);
+    };
+    const auto spanText = [&rich](const MarkdownInlineEditSpan& span)
+    {
+        return span.start == std::string::npos ? std::string()
+            : rich.substr(span.start, span.end - span.start);
+    };
+
+    const MarkdownInlineEditSpan plainSpan = spanAtText("中 ");
+    REQUIRE(plainSpan.valid);
+    CHECK(plainSpan.kind == MarkdownInlineEditKind::PLAIN);
+    CHECK(spanText(plainSpan) == "中");
+
+    const MarkdownInlineEditSpan boldSpan = spanAtText("粗体");
+    REQUIRE(boldSpan.valid);
+    CHECK(boldSpan.kind == MarkdownInlineEditKind::STRONG);
+    CHECK(spanText(boldSpan) == "**粗体**");
+
+    const MarkdownInlineEditSpan highlightSpan = spanAtText("高亮");
+    REQUIRE(highlightSpan.valid);
+    CHECK(highlightSpan.kind == MarkdownInlineEditKind::HIGHLIGHT);
+    CHECK(spanText(highlightSpan) == "==高亮==");
+
+    const MarkdownInlineEditSpan linkSpan = spanAtText("链接");
+    REQUIRE(linkSpan.valid);
+    CHECK(linkSpan.kind == MarkdownInlineEditKind::LINK);
+    CHECK(spanText(linkSpan) == "[链接](https://example.com \"标题\")");
+
+    const MarkdownInlineEditSpan codeSpan = spanAtText("代码");
+    REQUIRE(codeSpan.valid);
+    CHECK(codeSpan.kind == MarkdownInlineEditKind::CODE);
+    CHECK(spanText(codeSpan) == "`代码`");
+
+    const MarkdownInlineEditSpan colorSpan = spanAtText("红字");
+    REQUIRE(colorSpan.valid);
+    CHECK(colorSpan.kind == MarkdownInlineEditKind::TEXT_COLOR);
+    CHECK(spanText(colorSpan) == "<span style=\"color:#ff0000\">红字</span>");
+
+    const MarkdownInlineEditSpan strikeSpan = spanAtText("删除");
+    REQUIRE(strikeSpan.valid);
+    CHECK(strikeSpan.kind == MarkdownInlineEditKind::STRIKETHROUGH);
+    CHECK(spanText(strikeSpan) == "~~删除~~");
+
+    const MarkdownInlineEditSpan emSpan = spanAtText("斜体");
+    REQUIRE(emSpan.valid);
+    CHECK(emSpan.kind == MarkdownInlineEditKind::EMPHASIS);
+    CHECK(spanText(emSpan) == "*斜体*");
+
+    // 嵌套：高亮内点击返回高亮，粗体其他部分点击返回整个粗体区间。
+    const std::string nested = "前 **粗体 ==高亮== 粗体** 后\n";
+    const MarkdownInlineEditSpan nestedHighlight = findMarkdownInlineEditSpanAt(nested,
+        nested.find("高亮"));
+    REQUIRE(nestedHighlight.valid);
+    CHECK(nestedHighlight.kind == MarkdownInlineEditKind::HIGHLIGHT);
+    CHECK(nested.substr(nestedHighlight.start,
+        nestedHighlight.end - nestedHighlight.start) == "==高亮==");
+    const MarkdownInlineEditSpan nestedBold = findMarkdownInlineEditSpanAt(nested, 4);
+    REQUIRE(nestedBold.valid);
+    CHECK(nestedBold.kind == MarkdownInlineEditKind::STRONG);
+    CHECK(nested.substr(nestedBold.start, nestedBold.end - nestedBold.start)
+        == "**粗体 ==高亮== 粗体**");
+    // 链接内粗体：点击粗体只切换粗体，点击普通链接文字切换整个链接。
+    const std::string linkedBold = "[普通 **粗体** 链接](https://example.com)\n";
+    const MarkdownInlineEditSpan innerBold = findMarkdownInlineEditSpanAt(linkedBold,
+        linkedBold.find("粗体"));
+    REQUIRE(innerBold.valid);
+    CHECK(linkedBold.substr(innerBold.start, innerBold.end - innerBold.start) == "**粗体**");
+    const MarkdownInlineEditSpan outerLink = findMarkdownInlineEditSpanAt(linkedBold,
+        linkedBold.find("普通"));
+    REQUIRE(outerLink.valid);
+    CHECK(outerLink.kind == MarkdownInlineEditKind::LINK);
+    CHECK(linkedBold.substr(outerLink.start, outerLink.end - outerLink.start)
+        == "[普通 **粗体** 链接](https://example.com)");
+
+    // 块级前缀不纳入编辑片段；标题、列表、引用只在正文范围内定位。
+    const std::string prefixed = "# 标题 ==高亮==\n\n- [x] 列表 **粗体**\n\n> 引用 `代码`\n";
+    const MarkdownInlineEditSpan headingSpan = findMarkdownInlineEditSpanAt(prefixed,
+        prefixed.find("标题"));
+    REQUIRE(headingSpan.valid);
+    CHECK(prefixed.substr(headingSpan.start, headingSpan.end - headingSpan.start) == "标题");
+    const MarkdownInlineEditSpan taskSpan = findMarkdownInlineEditSpanAt(prefixed,
+        prefixed.find("列表"));
+    REQUIRE(taskSpan.valid);
+    CHECK(prefixed.substr(taskSpan.start, taskSpan.end - taskSpan.start) == "列表");
+    const MarkdownInlineEditSpan quoteSpan = findMarkdownInlineEditSpanAt(prefixed,
+        prefixed.find("引用"));
+    REQUIRE(quoteSpan.valid);
+    CHECK(prefixed.substr(quoteSpan.start, quoteSpan.end - quoteSpan.start) == "引用");
+    CHECK_FALSE(findMarkdownInlineEditSpanAt(prefixed, prefixed.find("- [x]")).valid);
+
+    // 转义标记符按普通文本处理。
+    const std::string escaped = "字面 \\*星号\\* 与 ==高亮==\n";
+    const MarkdownInlineEditSpan escapedSpan = findMarkdownInlineEditSpanAt(escaped,
+        escaped.find("星号"));
+    REQUIRE(escapedSpan.valid);
+    CHECK(escapedSpan.kind == MarkdownInlineEditKind::PLAIN);
+    CHECK(escaped.substr(escapedSpan.start, escapedSpan.end - escapedSpan.start)
+        == "字面 \\*星号\\* 与");
+}
+
+TEST_CASE("预览行内编辑按命中字形展开，普通正文限于原折行", "[markdown][inline-edit]")
+{
+    using namespace easypad;
+    std::size_t caret = 0;
+    const std::string source = "前文==高亮==[链接](https://example.org/abc)正文继续\r\n";
+    const auto plain = resolveMarkdownInlineEdit(source, 0, 6, L"前文", 1, 2, caret);
+    REQUIRE(plain.valid);
+    CHECK(plain.kind == MarkdownInlineEditKind::PLAIN);
+    CHECK(plain.end == 6);
+    CHECK(caret == 6);
+    const auto highlight = resolveMarkdownInlineEdit(source, 8, 14, L"高亮", 1, 2, caret);
+    REQUIRE(highlight.valid);
+    CHECK(highlight.kind == MarkdownInlineEditKind::HIGHLIGHT);
+    CHECK(source.substr(highlight.start, highlight.end - highlight.start) == "==高亮==");
+    CHECK(caret == 14);
+    const auto label = source.find("链接");
+    const auto link = resolveMarkdownInlineEdit(source, label, label + 6, L"链接", 0, 1, caret);
+    REQUIRE(link.valid);
+    CHECK(link.kind == MarkdownInlineEditKind::LINK);
+    CHECK(source.substr(link.start, link.end - link.start) == "[链接](https://example.org/abc)");
+    const auto second = source.find("继续");
+    const auto wrapped = resolveMarkdownInlineEdit(source, second, second + 6, L"继续", 0, 1, caret);
+    REQUIRE(wrapped.valid);
+    CHECK(wrapped.start == second);
+    CHECK(wrapped.end == source.size() - 2);
+    CHECK(caret == second + 3);
+    CHECK_FALSE(resolveMarkdownInlineEdit(source, second, second + 6, L"继续", 2, 2, caret).valid);
+
+    const std::string quote = "> > 引用 ==重点== 与正文";
+    const auto prefix = resolveMarkdownInlineEdit(quote, 4, 11, L"引用 ", 0, 1, caret);
+    REQUIRE(prefix.valid);
+    CHECK(prefix.kind == MarkdownInlineEditKind::QUOTE);
+    CHECK(quote.substr(prefix.start, prefix.end - prefix.start) == "> > 引用");
+    const auto at = quote.find("重点");
+    const auto nested = resolveMarkdownInlineEdit(quote, at, at + 6, L"重点", 0, 0, caret);
+    REQUIRE(nested.valid);
+    CHECK(nested.kind == MarkdownInlineEditKind::HIGHLIGHT);
+    CHECK(nested.start == at - 2);
+
+    const std::string soft = "第一行\r\n第二行";
+    CHECK_FALSE(resolveMarkdownInlineEdit(soft, 0, soft.size(), L"第一行 第二行", 3, 3, caret).valid);
+    const auto next = resolveMarkdownInlineEdit(soft, 0, soft.size(), L"第一行 第二行", 4, 5, caret);
+    REQUIRE(next.valid);
+    CHECK(next.start == soft.find("第二行"));
+    CHECK(next.end == soft.size());
+
+    const std::string escaped = "前\\*正文\\*后";
+    const auto literal = resolveMarkdownInlineEdit(escaped, 0, escaped.size(), L"前*正文*后", 2, 3, caret);
+    REQUIRE(literal.valid);
+    CHECK(escaped.substr(literal.start, literal.end - literal.start) == "*正文");
+    CHECK(caret == escaped.find("文"));
+}
+
+TEST_CASE("转义和软换行后的高亮保持原始字节范围", "[markdown][inline-edit]")
+{
+    using namespace easypad;
+    const std::string source = "前\\*文\r\n继续 ==高亮== 后文😀\n";
+    const auto preview = buildMarkdownPreview(source);
+    REQUIRE_FALSE(preview.lines.empty());
+    bool found = false;
+    for (const auto& run : preview.lines.front().runs)
+    {
+        if (run.style.highlight)
+        {
+            found = true;
+            REQUIRE(run.sourceStart == source.find("高亮"));
+            CHECK(run.sourceEnd == run.sourceStart + 6);
+        }
+    }
+    CHECK(found);
+    const std::string emoji = "a😀文";
+    const auto map = mapRenderedTextToSource(emoji, 0, emoji.size(), L"a😀文");
+    CHECK(map.back() == emoji.size());
+    CHECK(map[3] == emoji.find("文"));
+}
+
+TEST_CASE("预览脚注编号独立映射到对应的引用标签", "[markdown][inline-edit]")
+{
+    using namespace easypad;
+    const std::string source = "正文[^first][^second]结束\n\n[^first]: 甲\n[^second]: 乙\n";
+    const auto preview = buildMarkdownPreview(source);
+    REQUIRE_FALSE(preview.lines.empty());
+    std::vector<std::string> labels;
+    for (const auto& run : preview.lines.front().runs)
+    {
+        if (!run.style.footnoteRef) continue;
+        REQUIRE(run.sourceStart < run.sourceEnd);
+        REQUIRE(run.sourceEnd <= source.size());
+        const auto span = findMarkdownInlineEditSpanAt(source, run.sourceStart);
+        REQUIRE(span.valid);
+        CHECK(span.kind == MarkdownInlineEditKind::FOOTNOTE_REF);
+        labels.push_back(source.substr(span.start, span.end - span.start));
+    }
+    REQUIRE(labels.size() == 2);
+    CHECK(labels[0] == "[^first]");
+    CHECK(labels[1] == "[^second]");
+}
+
+TEST_CASE("Markdown 预览行首退格：整行合并到上一行末尾的范围规划", "[markdown][wysiwyg]")
+{
+    using namespace easypad;
+
+    const std::string markdown = "第一行\n第二行\n\n第三行\n";
+    const std::size_t secondStart = markdown.find("第二行");
+    const std::size_t secondEnd = secondStart + std::string("第二行").size();
+    const MarkdownPreviousLineJoin join = findMarkdownPreviousLineJoin(markdown,
+        secondStart, secondEnd);
+    REQUIRE(join.valid);
+    CHECK(join.from == markdown.find("第一行") + std::string("第一行").size());
+    CHECK(join.to == secondEnd);
+    CHECK(join.caret == join.from);
+    const std::string merged = markdown.substr(0, join.from) + markdown.substr(join.to);
+    CHECK(merged == "第一行\n\n第三行\n");
+
+    // 第一行前面没有上一行，不能继续向上合并。
+    CHECK_FALSE(findMarkdownPreviousLineJoin(markdown, 0,
+        markdown.find('\n')).valid);
+    // 片段只覆盖行内部分内容（同一行后面还有粗体等）时不能整行合并。
+    const std::string mixed = "第一行\n前 **粗体** 后\n";
+    const std::size_t mixedContent = findEditableMarkdownLineAt(mixed, mixed.find("前")).contentStart;
+    const std::size_t prefixEnd = mixed.find(" **粗体**");
+    CHECK_FALSE(findMarkdownPreviousLineJoin(mixed, mixedContent, prefixEnd).valid);
+    // 行尾空白可随整行一起清除，合并范围覆盖到当前行尾。
+    const std::string trailing = "第一行\n第二行   \n";
+    const std::size_t trailingStart = trailing.find("第二行");
+    const MarkdownPreviousLineJoin withSpaces = findMarkdownPreviousLineJoin(trailing,
+        trailingStart, trailingStart + std::string("第二行").size());
+    REQUIRE(withSpaces.valid);
+    CHECK(withSpaces.to == trailingStart + std::string("第二行   ").size());
+    // CRLF 文档删除 \r\n 与当前行，只留下上一行及其后的换行。
+    const std::string crlf = "a\r\nb\r\n";
+    const MarkdownPreviousLineJoin crlfJoin = findMarkdownPreviousLineJoin(crlf, 3, 4);
+    REQUIRE(crlfJoin.valid);
+    CHECK(crlfJoin.from == 1);
+    CHECK(crlfJoin.to == 4);
+    CHECK(crlfJoin.caret == 1);
+    CHECK(crlf.substr(0, crlfJoin.from) + crlf.substr(crlfJoin.to) == "a\r\n");
+    // 带块级前缀的列表行：从正文起点到行尾可整行合并，前缀随行一起移除。
+    const std::string list = "上一行\n- 项目\n";
+    const std::size_t itemStart = list.find("项目");
+    const MarkdownEditableLine itemLine = findEditableMarkdownLineAt(list, itemStart);
+    REQUIRE(itemLine.valid);
+    const MarkdownPreviousLineJoin listJoin = findMarkdownPreviousLineJoin(list,
+        itemStart, itemLine.lineEnd);
+    REQUIRE(listJoin.valid);
+    CHECK((list.substr(0, listJoin.from) + list.substr(listJoin.to)) == "上一行\n");
+}
+
 TEST_CASE("表格实时编辑：权限判定、单元格规范化与网格写回", "[markdown][table][edit]")
 {
     using namespace easypad;
@@ -6397,4 +6908,65 @@ TEST_CASE("Narrow split and sidebar easing have stable endpoints", "[ui][layout]
     CHECK(SidebarProgress(0.09f) == Approx(0.875));
     CHECK(SidebarProgress(0.18f) == 1);
     CHECK(SidebarProgress(1) == 1);
+}
+
+TEST_CASE("Search position follows source ranges and wraps across tabs")
+{
+    using namespace easypad;
+    const std::vector<text::MatchRanges> files = {
+        text::findAllMatches("**中文** [中文](url)", "中文", true, false),
+        {}, {{3, 6}}
+    };
+    auto hit = text::locateMatch(files, 0, 0, 0, false);
+    CHECK(hit.total == 3);
+    CHECK(hit.current == 1);
+    const auto first = files[0].front();
+    CHECK(text::locateMatch(files, 0, first.first, first.second, false).current == 1);
+    CHECK(text::locateMatch(files, 0, first.first, first.second, true).current == 2);
+    hit = text::locateMatch(files, 0, 0, files[0].back().second, true);
+    CHECK(hit.document == 2);
+    CHECK(hit.current == 3);
+    CHECK(text::locateMatch(files, 2, 3, 6, true).current == 1);
+    CHECK(text::locateMatch(files, 1, 0, 0, false).current == 0);
+    CHECK(text::locateMatch({{}}, 0, 0, 0, true).total == 0);
+    CHECK(text::locateMatch({{{2, 4}, {6, 8}}}, 0, 2, 2, true).current == 1);
+}
+
+TEST_CASE("Live Markdown keeps soft breaks and editable empty lines at physical offsets")
+{
+    using namespace easypad;
+    MarkdownRenderOptions live;
+    live.preserveLineBreaks = true;
+    for (const auto& eol : { std::string("\n"), std::string("\r\n") })
+    {
+        const auto source = eol + "甲" + eol + "乙" + eol + eol + eol + "丙" + eol + eol;
+        const auto doc = buildMarkdownPreview(source, live);
+        REQUIRE(doc.lines.size() == 8);
+        std::size_t start = 0;
+        for (const auto& line : doc.lines)
+        {
+            CHECK(line.sourceStart == start);
+            if (line.runs.empty()) CHECK(line.sourceEnd == start);
+            const auto next = source.find('\n', start);
+            start = next == std::string::npos ? source.size() : next + 1;
+        }
+        const auto compact = buildMarkdownPreview("a" + eol + "b");
+        CHECK(compact.lines.size() == 1);
+        const auto tail = buildMarkdownPreview("abc" + eol, live);
+        REQUIRE(tail.lines.size() == 2);
+        CHECK(tail.lines.back().sourceStart == 3 + eol.size());
+    }
+    CHECK(buildMarkdownPreview("", live).lines.size() == 1);
+    CHECK(buildMarkdownPreview("\n\n", live).lines.size() == 3);
+    const std::string table = "a\n\n\n| x | y |\n|---|---|\n| a | b |\n\nend";
+    const auto model = buildMarkdownPreview(table, live);
+    REQUIRE(model.tables.size() == 1);
+    CHECK(model.lines.at(model.tables.front().firstLine).style == PreviewLineStyle::TABLE_HEADER);
+    const std::string source = "abc\n\nxyz\n\n";
+    const auto first = buildMarkdownPreviewChunk(source, 0, 5, live);
+    const auto last = buildMarkdownPreviewChunk(source, 5, source.size(), live);
+    REQUIRE(first.document.lines.size() == 2);
+    REQUIRE(last.document.lines.size() == 3);
+    CHECK(last.document.lines.front().sourceStart == 5);
+    CHECK(last.document.lines.back().sourceStart == source.size());
 }

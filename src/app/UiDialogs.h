@@ -81,7 +81,8 @@ namespace easypad
     /** @brief 一次查找跳转的结果。 */
     struct SearchHit
     {
-        bool found = false;
+        int current = 0;
+        int total = 0;
         std::wstring location;   /**< 命中的文件名称，用于状态提示。 */
     };
 
@@ -91,19 +92,19 @@ namespace easypad
         std::wstring initialQuery;
         std::wstring initialReplacement;
         SearchOptions initialOptions;
-        std::function<int(const std::wstring& query, const SearchOptions& options)> countAll;
+        std::function<SearchHit(const std::wstring&, const SearchOptions&, bool advance)> search;
         /** @brief 全局查找：把结果写入主界面底部结果面板，返回命中数量。 */
         std::function<int(const std::wstring& query, const SearchOptions& options)> showGlobalResults;
         /** @brief 关键字变化时静默刷新已显示的全局结果面板（面板隐藏时忽略）。 */
         std::function<void(const std::wstring& query, const SearchOptions& options)> refreshGlobalResults;
-        /** @brief 高亮当前文件全部匹配（全局范围仅统计），返回命中数量。 */
-        std::function<int(const std::wstring& query, const SearchOptions& options)> findAll;
-        std::function<SearchHit(const std::wstring& query, const SearchOptions& options)> findNext;
         std::function<int(const std::wstring& query, const std::wstring& replacement,
             const SearchOptions& options)> replaceCurrent;
         std::function<int(const std::wstring& query, const std::wstring& replacement,
             const SearchOptions& options)> replaceAll;
     };
+
+    /** @brief 主窗口切换文件或从结果列表定位后，同步已打开的查找窗口。 */
+    bool RefreshFindDialog();
 
     /** @brief 关于 EasyPad 对话框。 */
     void ShowAboutDialog(ZufyUI::Window& owner,

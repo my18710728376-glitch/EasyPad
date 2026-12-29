@@ -7308,7 +7308,12 @@ StyleSnapshot ResolveElementStyle(
                 // 点在已打开的菜单（独立菜单 / 右键菜单 / 子菜单）里 → 交给菜单自己处理，主窗口不插手、也不关菜单
                 if (detail::IsPointInActiveMenuPopup(spt)) return 0;
                 if (activeMenuRoot_) { CloseActiveMenuWindow(); }
-                OnMouseDown(PixelToDipX(GET_X_LPARAM(lParam)), PixelToDipY(GET_Y_LPARAM(lParam)));
+                const float x = PixelToDipX(GET_X_LPARAM(lParam));
+                const float y = PixelToDipY(GET_Y_LPARAM(lParam));
+                // Let the menu bar handle toggling and switching. Other clicks dismiss immediately.
+                if (detail::g_activeMenu && (!menuBar_ || !menuBar_->HitTest(x, y)))
+                    detail::CloseAllOpenMenus();
+                OnMouseDown(x, y);
                 return 0;
             }
             case WM_LBUTTONUP:
@@ -9731,30 +9736,28 @@ StyleSnapshot ResolveElementStyle(
             AdjustToWorkArea(screenX, screenY);            // 按工作区避让
             screenX_ = screenX; screenY_ = screenY;
             HWND h = GetHwnd();
-            if (h) SetWindowPos(h, HWND_TOPMOST, screenX - shadowDip_, screenY - shadowDip_, 0, 0,
-                                SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            if (!h) return;
+            const int shadow = MulDiv(shadowDip_, PopupDpi(), 96);
+            SetWindowPos(h, HWND_TOPMOST, screenX - shadow, screenY - shadow, 0, 0,
+                         SWP_NOSIZE | SWP_NOACTIVATE);
+            // ShowNoActivate prepares the first frame while the popup is still hidden.
             ShowNoActivate();
-            if (!parent_) detail::g_activeMenu = this;   // 根弹出层登记，供窗口转发键盘
-            // 淡入：由菜单窗口的 WM_TIMER(animTimerId_) 每 10ms 推进透明度。
-            // 注意：菜单窗口自身的 WM_PAINT 在"主窗口有持续动画"时可能被压后，所以这里先同步画一帧把内容渲染好；
-            // 之后淡入只改 DComp 透明度，不需要重绘。（WM_TIMER 已不再被 present 循环饿死。）
-            SetContentOpacity(0.0f);
-            if (h) RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
-            StartFade();
+            if (!parent_) detail::g_activeMenu = this;
             openedTick_ = GetTickCount();
             prevLButtonDown_ = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;   // 记录开菜单瞬间左键的真实状态（右键弹菜单时通常为松开）
             if (standalone_ && h) SetTimer(h, kPollTimerId, 30, nullptr);
         }
         void Hide() {
-            StopFade();
             HWND h = GetHwnd();
             if (h) { KillTimer(h, kPollTimerId); ShowWindow(h, SW_HIDE); }
             if (childPopup_) childPopup_->Hide();
         }
         void CloseAll() {
+            // The standalone holder may outlive the HWND until the next ShowAt.
+            if (closed_) return;
+            closed_ = true;
             if (!parent_ && detail::g_activeMenu == this) detail::g_activeMenu = nullptr;
             OnPopupClosed();
-            StopFade();
             HWND h = GetHwnd();
             if (h) { KillTimer(h, kPollTimerId); DestroyWindow(h); }   // 只销毁 HWND
             if (childPopup_) childPopup_->CloseAll();                  // 递归关闭子窗口 HWND（不在此析构对象）
@@ -9772,15 +9775,15 @@ StyleSnapshot ResolveElementStyle(
 
         // 屏幕点是否在“本弹出层 + 其子弹出层”的窗口矩形内（供主窗口判断“只有点菜单外才关菜单”）
         bool IsPointInPopupTree(POINT ptScreen) {
-            HWND h = GetHwnd();
-            if (h) {
-                RECT rc; GetWindowRect(h, &rc);
-                int s = MulDiv(shadowDip_, (int)GetDpiScale(), 96);   // 用"内容"矩形（去掉阴影外扩），避免把阴影带当成菜单内
-                RECT content = { rc.left + s, rc.top + s, rc.right - s, rc.bottom - s };
-                if (PtInRect(&content, ptScreen)) return true;
-            }
-            if (childPopup_ && childPopup_->IsPointInPopupTree(ptScreen)) return true;
-            return false;
+            return IsPointInPopupContent(ptScreen) ||
+                   (childPopup_ && childPopup_->IsPointInPopupTree(ptScreen));
+        }
+        bool IsPointInPopupContent(POINT ptScreen) const {
+            RECT rc{};
+            if (!GetHwnd() || !GetWindowRect(GetHwnd(), &rc)) return false;
+            const int shadow = MulDiv(shadowDip_, PopupDpi(), 96);
+            InflateRect(&rc, -shadow, -shadow);
+            return PtInRect(&rc, ptScreen) != FALSE;
         }
 
     protected:
@@ -9794,13 +9797,6 @@ StyleSnapshot ResolveElementStyle(
         bool WantBackdrop()  const override { return false; }
 
         bool OnWindowTimer(int id) override {
-            if (id == (int)animTimerId_) {
-                if (!animating_) { HWND h = GetHwnd(); if (h) KillTimer(h, animTimerId_); return true; }
-                fade_ += 0.18f;
-                if (fade_ >= 1.0f) { fade_ = 1.0f; animating_ = false; HWND h = GetHwnd(); if (h) KillTimer(h, animTimerId_); }
-                SetContentOpacity(fade_);
-                return true;
-            }
             if (id == (int)kPollTimerId) {
                 if (!standalone_) return true;
                 if (GetAsyncKeyState(VK_ESCAPE) & 0x8000) { CloseAll(); return true; }
@@ -9817,8 +9813,6 @@ StyleSnapshot ResolveElementStyle(
         }
         virtual bool OnPopupTimer(int id) { (void)id; return false; }
 
-        void StartFade() { animating_ = true; fade_ = 0.0f; HWND h = GetHwnd(); if (h) SetTimer(h, animTimerId_, 10, nullptr); }
-        void StopFade() { animating_ = false; HWND h = GetHwnd(); if (h) KillTimer(h, animTimerId_); }
         void SetChildPopup(std::unique_ptr<MenuWindowBase> c) {
             if (childPopup_) { childPopup_->CloseAll(); childPopup_.reset(); }
             childPopup_ = std::move(c);
@@ -9844,7 +9838,6 @@ StyleSnapshot ResolveElementStyle(
         int  ContentWidthDip()  const { return contentWidthDip_; }
         int  ContentHeightDip() const { return contentHeightDip_; }
         int  PopupDpi() const { return (int)GetDpiScale(); }
-        static constexpr UINT_PTR kAnimTimerId = 4;
         static constexpr UINT_PTR kPollTimerId = 6;
 
         int contentWidthDip_ = 0, contentHeightDip_ = 0;
@@ -9852,16 +9845,13 @@ StyleSnapshot ResolveElementStyle(
         int screenX_ = 0, screenY_ = 0;
         int shadowDip_ = 10;
         bool standalone_ = false;
-        bool animating_ = false;
-        float fade_ = 1.0f;
+        bool closed_ = false;
         DWORD openedTick_ = 0;
         bool prevLButtonDown_ = true;
 
         std::unique_ptr<MenuWindowBase> childPopup_;
         MenuWindowBase* parent_ = nullptr;
 
-    private:
-        static constexpr UINT_PTR animTimerId_ = 4;
     };
 
     // ============================================================================
@@ -9997,8 +9987,12 @@ StyleSnapshot ResolveElementStyle(
         void RenderContent(ID2D1DeviceContext* rt) override { DrawMenuBody(rt); }
 
         bool OnWindowMessage(UINT msg, WPARAM wParam, LPARAM lParam, LRESULT* result) override {
-            (void)result;
             switch (msg) {
+            case WM_NCHITTEST:
+                // The shadow overlaps the menu bar. Pass clicks through to the underlying window.
+                *result = IsPointInPopupContent({ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) })
+                    ? HTCLIENT : HTTRANSPARENT;
+                return true;
             case WM_MOUSEMOVE:   OnMenuMouseMove(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)); return true;
             case WM_MOUSELEAVE:  OnMenuMouseLeave(); return true;
             case WM_LBUTTONDOWN: OnMenuMouseDown(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)); return true;
@@ -10028,7 +10022,7 @@ StyleSnapshot ResolveElementStyle(
         }
 
     private:
-        static constexpr UINT_PTR kSubmenuTimerId = 1;
+        static constexpr UINT_PTR kSubmenuTimerId = 2;   // Timer 1 belongs to Window frame retries.
         static constexpr UINT_PTR kSubmenuHideTimerId = 3;
         static constexpr int kSubmenuDelayMs = 300;
         static constexpr int kSubmenuHideDelayMs = 300;

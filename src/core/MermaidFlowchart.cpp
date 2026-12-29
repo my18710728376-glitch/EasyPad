@@ -691,8 +691,19 @@ namespace easypad
             nodeHeights[static_cast<std::size_t>(i)] = height;
         }
 
-        // 分层：最长路径（迭代次数限制避免环导致死循环）
-        std::vector<int> layers(static_cast<std::size_t>(nodeCount), 0);
+        // 分层：按到汇点的最长路径反向分层，让跨层连线贴近后继而不是穿越中间层
+        std::vector<int> distToSink(static_cast<std::size_t>(nodeCount), 0);
+        std::vector<bool> connected(static_cast<std::size_t>(nodeCount), false);
+        for (const MermaidEdge& edge : chart.edges)
+        {
+            if (edge.from < 0 || edge.from >= nodeCount || edge.to < 0 || edge.to >= nodeCount
+                || edge.from == edge.to)
+            {
+                continue;
+            }
+            connected[static_cast<std::size_t>(edge.from)] = true;
+            connected[static_cast<std::size_t>(edge.to)] = true;
+        }
         for (int pass = 0; pass < nodeCount; ++pass)
         {
             bool changed = false;
@@ -703,11 +714,11 @@ namespace easypad
                 {
                     continue;
                 }
-                const int candidate = layers[static_cast<std::size_t>(edge.from)] + 1;
+                const int candidate = distToSink[static_cast<std::size_t>(edge.to)] + 1;
                 if (candidate < nodeCount
-                    && layers[static_cast<std::size_t>(edge.to)] < candidate)
+                    && distToSink[static_cast<std::size_t>(edge.from)] < candidate)
                 {
-                    layers[static_cast<std::size_t>(edge.to)] = candidate;
+                    distToSink[static_cast<std::size_t>(edge.from)] = candidate;
                     changed = true;
                 }
             }
@@ -715,6 +726,17 @@ namespace easypad
             {
                 break;
             }
+        }
+        int maxDist = 0;
+        for (const int dist : distToSink)
+        {
+            maxDist = std::max(maxDist, dist);
+        }
+        std::vector<int> layers(static_cast<std::size_t>(nodeCount), 0);
+        for (int i = 0; i < nodeCount; ++i)
+        {
+            layers[static_cast<std::size_t>(i)] = connected[static_cast<std::size_t>(i)]
+                ? maxDist - distToSink[static_cast<std::size_t>(i)] : 0;
         }
         int maxLayer = 0;
         for (const int layer : layers)
@@ -733,11 +755,18 @@ namespace easypad
         constexpr float kLayerGap = 58.0f;
         const bool horizontal = chart.direction == MermaidDirection::LR
             || chart.direction == MermaidDirection::RL;
+        const bool reverseFlow = chart.direction == MermaidDirection::BT
+            || chart.direction == MermaidDirection::RL;
         float totalWidth = 0.0f;
         float totalHeight = 0.0f;
 
-        if (!horizontal)
+        const auto assignPositions = [&]()
         {
+            std::fill(placed.begin(), placed.end(), MermaidLayoutNode{});
+            totalWidth = 0.0f;
+            totalHeight = 0.0f;
+            if (!horizontal)
+            {
             // TD / BT：每层一行（超宽时层内换行），各行水平居中
             struct SubRow
             {
@@ -876,23 +905,237 @@ namespace easypad
                 bandTop += band.height + kLayerGap;
             }
             totalHeight = std::max(0.0f, bandTop - kLayerGap);
+            }
+
+            // 方向翻转：BT 纵向镜像，RL 横向镜像
+            if (chart.direction == MermaidDirection::BT)
+            {
+                for (MermaidLayoutNode& node : placed)
+                {
+                    node.y = totalHeight - node.y - node.height;
+                }
+            }
+            else if (chart.direction == MermaidDirection::RL)
+            {
+                for (MermaidLayoutNode& node : placed)
+                {
+                    node.x = totalWidth - node.x - node.width;
+                }
+            }
+        };
+        assignPositions();
+
+        // 层内排序：按相邻层连线重心收敛，再按交叉与中间节点遮挡代价做相邻交换
+        const auto crossCenter = [&](int node) -> float
+        {
+            const MermaidLayoutNode& nodeGeom = placed[static_cast<std::size_t>(node)];
+            return horizontal
+                ? nodeGeom.y + nodeGeom.height * 0.5f
+                : nodeGeom.x + nodeGeom.width * 0.5f;
+        };
+        for (int pass = 0; pass < 4; ++pass)
+        {
+            assignPositions();
+            float minCross = 0.0f;
+            float maxCross = 0.0f;
+            for (int node = 0; node < nodeCount; ++node)
+            {
+                minCross = std::min(minCross, crossCenter(node));
+                maxCross = std::max(maxCross, crossCenter(node));
+            }
+            const float span = std::max(1.0f, maxCross - minCross);
+            const bool useUpstream = (pass % 2 == 0) != reverseFlow;
+            for (std::vector<int>& row : layerNodes)
+            {
+                if (row.size() < 2)
+                {
+                    continue;
+                }
+                std::vector<std::pair<float, int>> scored;
+                scored.reserve(row.size());
+                float minScore = 0.0f;
+                float maxScore = 0.0f;
+                for (const int node : row)
+                {
+                    float sum = 0.0f;
+                    float weight = 0.0f;
+                    for (const MermaidEdge& edge : chart.edges)
+                    {
+                        if (edge.from < 0 || edge.from >= nodeCount
+                            || edge.to < 0 || edge.to >= nodeCount || edge.from == edge.to)
+                        {
+                            continue;
+                        }
+                        int neighbor = -1;
+                        if (useUpstream)
+                        {
+                            neighbor = reverseFlow
+                                ? (edge.from == node ? edge.to : -1)
+                                : (edge.to == node ? edge.from : -1);
+                        }
+                        else
+                        {
+                            neighbor = reverseFlow
+                                ? (edge.to == node ? edge.from : -1)
+                                : (edge.from == node ? edge.to : -1);
+                        }
+                        if (neighbor < 0 || layers[static_cast<std::size_t>(neighbor)]
+                            == layers[static_cast<std::size_t>(node)])
+                        {
+                            continue;
+                        }
+                        const float distance = static_cast<float>(
+                            std::abs(layers[static_cast<std::size_t>(neighbor)]
+                                - layers[static_cast<std::size_t>(node)]));
+                        sum += (crossCenter(neighbor) - minCross) / span / distance;
+                        weight += 1.0f / distance;
+                    }
+                    const float score = weight > 0.0f ? sum / weight
+                        : (crossCenter(node) - minCross) / span;
+                    minScore = std::min(minScore, score);
+                    maxScore = std::max(maxScore, score);
+                    scored.emplace_back(score, node);
+                }
+                if (maxScore - minScore < 0.001f)
+                {
+                    continue;
+                }
+                std::sort(scored.begin(), scored.end(),
+                    [](const std::pair<float, int>& a, const std::pair<float, int>& b)
+                    {
+                        return a.first < b.first
+                            || (a.first == b.first && a.second < b.second);
+                    });
+                for (std::size_t i = 0; i < row.size(); ++i)
+                {
+                    row[i] = scored[i].second;
+                }
+            }
         }
 
-        // 方向翻转：BT 纵向镜像，RL 横向镜像
-        if (chart.direction == MermaidDirection::BT)
+        // shortcut: 超过规模上限时跳过 O(E^2) 局部交换，保留重心排序结果。
+        if (nodeCount <= 120 && chart.edges.size() <= 400)
         {
-            for (MermaidLayoutNode& node : placed)
+            const auto nodeCenter = [&](int node) -> std::pair<float, float>
             {
-                node.y = totalHeight - node.y - node.height;
+                const MermaidLayoutNode& nodeGeom = placed[static_cast<std::size_t>(node)];
+                return { nodeGeom.x + nodeGeom.width * 0.5f,
+                    nodeGeom.y + nodeGeom.height * 0.5f };
+            };
+            const auto orderCost = [&]() -> float
+            {
+                float cost = 0.0f;
+                for (std::size_t i = 0; i < chart.edges.size(); ++i)
+                {
+                    const MermaidEdge& a = chart.edges[i];
+                    if (a.from < 0 || a.from >= nodeCount || a.to < 0 || a.to >= nodeCount)
+                    {
+                        continue;
+                    }
+                    const auto [ax, ay] = nodeCenter(a.from);
+                    const auto [bx, by] = nodeCenter(a.to);
+                    for (std::size_t j = i + 1; j < chart.edges.size(); ++j)
+                    {
+                        const MermaidEdge& b = chart.edges[j];
+                        if (b.from < 0 || b.from >= nodeCount || b.to < 0 || b.to >= nodeCount
+                            || a.from == b.from || a.from == b.to || a.to == b.from
+                            || a.to == b.to)
+                        {
+                            continue;
+                        }
+                        const auto [cx, cy] = nodeCenter(b.from);
+                        const auto [dx, dy] = nodeCenter(b.to);
+                        const auto orient = [](float px, float py, float qx, float qy,
+                            float rx, float ry)
+                        {
+                            return (qx - px) * (ry - py) - (qy - py) * (rx - px);
+                        };
+                        const float o1 = orient(ax, ay, bx, by, cx, cy);
+                        const float o2 = orient(ax, ay, bx, by, dx, dy);
+                        const float o3 = orient(cx, cy, dx, dy, ax, ay);
+                        const float o4 = orient(cx, cy, dx, dy, bx, by);
+                        if (((o1 > 0.01f && o2 < -0.01f) || (o1 < -0.01f && o2 > 0.01f))
+                            && ((o3 > 0.01f && o4 < -0.01f) || (o3 < -0.01f && o4 > 0.01f)))
+                        {
+                            cost += 10.0f;
+                        }
+                    }
+                }
+                for (const MermaidEdge& e : chart.edges)
+                {
+                    if (e.from < 0 || e.from >= nodeCount || e.to < 0 || e.to >= nodeCount)
+                    {
+                        continue;
+                    }
+                    const int fromLayer = layers[static_cast<std::size_t>(e.from)];
+                    const int toLayer = layers[static_cast<std::size_t>(e.to)];
+                    if (std::abs(fromLayer - toLayer) < 2)
+                    {
+                        continue;
+                    }
+                    const auto [x1, y1] = nodeCenter(e.from);
+                    const auto [x2, y2] = nodeCenter(e.to);
+                    const int low = std::min(fromLayer, toLayer);
+                    const int high = std::max(fromLayer, toLayer);
+                    for (int node = 0; node < nodeCount; ++node)
+                    {
+                        if (node == e.from || node == e.to)
+                        {
+                            continue;
+                        }
+                        const int nodeLayer = layers[static_cast<std::size_t>(node)];
+                        if (nodeLayer <= low || nodeLayer >= high)
+                        {
+                            continue;
+                        }
+                        const MermaidLayoutNode& box = placed[static_cast<std::size_t>(node)];
+                        for (int step = 1; step < 20; ++step)
+                        {
+                            const float t = step / 20.0f;
+                            const float px = x1 + (x2 - x1) * t;
+                            const float py = y1 + (y2 - y1) * t;
+                            if (px > box.x + 4.0f && px < box.x + box.width - 4.0f
+                                && py > box.y + 4.0f && py < box.y + box.height - 4.0f)
+                            {
+                                cost += 3.0f;
+                                break;
+                            }
+                        }
+                    }
+                }
+                return cost;
+            };
+            for (int pass = 0; pass < 8; ++pass)
+            {
+                assignPositions();
+                float bestCost = orderCost();
+                bool improved = false;
+                for (std::vector<int>& row : layerNodes)
+                {
+                    for (std::size_t i = 0; i + 1 < row.size(); ++i)
+                    {
+                        std::swap(row[i], row[i + 1]);
+                        assignPositions();
+                        const float candidate = orderCost();
+                        if (candidate + 0.001f < bestCost)
+                        {
+                            bestCost = candidate;
+                            improved = true;
+                        }
+                        else
+                        {
+                            std::swap(row[i], row[i + 1]);
+                            assignPositions();
+                        }
+                    }
+                }
+                if (!improved)
+                {
+                    break;
+                }
             }
         }
-        else if (chart.direction == MermaidDirection::RL)
-        {
-            for (MermaidLayoutNode& node : placed)
-            {
-                node.x = totalWidth - node.x - node.width;
-            }
-        }
+        assignPositions();
 
         layout.width = totalWidth;
         layout.height = totalHeight;
@@ -919,12 +1162,65 @@ namespace easypad
             const float ty = std::abs(dy) > 0.01f ? halfHeight / std::abs(dy) : 1.0e9f;
             return std::min(std::min(tx, ty), 1.0f);
         };
-        for (const MermaidEdge& edge : chart.edges)
+
+        std::vector<std::size_t> validEdges;
+        std::vector<std::vector<std::size_t>> outgoing(static_cast<std::size_t>(nodeCount));
+        std::vector<std::vector<std::size_t>> incoming(static_cast<std::size_t>(nodeCount));
+        for (std::size_t i = 0; i < chart.edges.size(); ++i)
         {
+            const MermaidEdge& edge = chart.edges[i];
             if (edge.from < 0 || edge.from >= nodeCount || edge.to < 0 || edge.to >= nodeCount)
             {
                 continue;
             }
+            validEdges.push_back(i);
+            outgoing[static_cast<std::size_t>(edge.from)].push_back(i);
+            incoming[static_cast<std::size_t>(edge.to)].push_back(i);
+        }
+        auto edgeCrossCenter = [&](std::size_t index, bool targetSide) -> float
+        {
+            const MermaidEdge& edge = chart.edges[index];
+            return crossCenter(targetSide ? edge.to : edge.from);
+        };
+        std::vector<float> outOffsets(chart.edges.size(), 0.0f);
+        std::vector<float> inOffsets(chart.edges.size(), 0.0f);
+        const auto portOffset = [&](const MermaidLayoutNode& box, std::size_t rank,
+            std::size_t count) -> float
+        {
+            if (count <= 1)
+            {
+                return 0.0f;
+            }
+            const float span = (horizontal ? box.height : box.width) * 0.72f;
+            return ((rank + 0.5f) / static_cast<float>(count) - 0.5f) * span;
+        };
+        for (int node = 0; node < nodeCount; ++node)
+        {
+            std::vector<std::size_t>& outs = outgoing[static_cast<std::size_t>(node)];
+            std::sort(outs.begin(), outs.end(), [&](std::size_t a, std::size_t b)
+            {
+                return edgeCrossCenter(a, true) < edgeCrossCenter(b, true);
+            });
+            for (std::size_t rank = 0; rank < outs.size(); ++rank)
+            {
+                outOffsets[outs[rank]] = portOffset(
+                    placed[static_cast<std::size_t>(node)], rank, outs.size());
+            }
+            std::vector<std::size_t>& ins = incoming[static_cast<std::size_t>(node)];
+            std::sort(ins.begin(), ins.end(), [&](std::size_t a, std::size_t b)
+            {
+                return edgeCrossCenter(a, false) < edgeCrossCenter(b, false);
+            });
+            for (std::size_t rank = 0; rank < ins.size(); ++rank)
+            {
+                inOffsets[ins[rank]] = portOffset(
+                    placed[static_cast<std::size_t>(node)], rank, ins.size());
+            }
+        }
+
+        for (const std::size_t edgeIndex : validEdges)
+        {
+            const MermaidEdge& edge = chart.edges[edgeIndex];
             const MermaidLayoutNode& source = placed[static_cast<std::size_t>(edge.from)];
             const MermaidLayoutNode& target = placed[static_cast<std::size_t>(edge.to)];
             const float cx1 = source.x + source.width * 0.5f;
@@ -938,21 +1234,149 @@ namespace easypad
             result.y1 = cy1;
             result.x2 = cx2;
             result.y2 = cy2;
+            result.control1X = cx1;
+            result.control1Y = cy1;
+            result.control2X = cx2;
+            result.control2Y = cy2;
             if (std::abs(dx) > 0.01f || std::abs(dy) > 0.01f)
             {
-                const float startT = boundaryScale(
-                    chart.nodes[static_cast<std::size_t>(edge.from)].shape, source, dx, dy);
-                result.x1 = cx1 + dx * startT;
-                result.y1 = cy1 + dy * startT;
-
-                const float endT = boundaryScale(
-                    chart.nodes[static_cast<std::size_t>(edge.to)].shape, target, dx, dy);
-                result.x2 = cx2 - dx * endT;
-                result.y2 = cy2 - dy * endT;
-                result.labelX = (result.x1 + result.x2) * 0.5f;
-                result.labelY = (result.y1 + result.y2) * 0.5f;
+                if (!horizontal)
+                {
+                    const float sign = dy >= 0.0f ? 1.0f : -1.0f;
+                    const float outX = outOffsets[edgeIndex];
+                    const float inX = inOffsets[edgeIndex];
+                    const float outY = sign * source.height * 0.5f;
+                    const float inY = -sign * target.height * 0.5f;
+                    const float startT = boundaryScale(
+                        chart.nodes[static_cast<std::size_t>(edge.from)].shape, source, outX, outY);
+                    const float endT = boundaryScale(
+                        chart.nodes[static_cast<std::size_t>(edge.to)].shape, target, inX, inY);
+                    result.x1 = cx1 + outX * startT;
+                    result.y1 = cy1 + outY * startT;
+                    result.x2 = cx2 + inX * endT;
+                    result.y2 = cy2 + inY * endT;
+                    const float bend = std::max(24.0f,
+                        std::abs(result.y2 - result.y1) * 0.5f) * sign;
+                    result.control1X = result.x1;
+                    result.control1Y = result.y1 + bend;
+                    result.control2X = result.x2;
+                    result.control2Y = result.y2 - bend;
+                }
+                else
+                {
+                    const float sign = dx >= 0.0f ? 1.0f : -1.0f;
+                    const float outY = outOffsets[edgeIndex];
+                    const float inY = inOffsets[edgeIndex];
+                    const float outX = sign * source.width * 0.5f;
+                    const float inX = -sign * target.width * 0.5f;
+                    const float startT = boundaryScale(
+                        chart.nodes[static_cast<std::size_t>(edge.from)].shape, source, outX, outY);
+                    const float endT = boundaryScale(
+                        chart.nodes[static_cast<std::size_t>(edge.to)].shape, target, inX, inY);
+                    result.x1 = cx1 + outX * startT;
+                    result.y1 = cy1 + outY * startT;
+                    result.x2 = cx2 + inX * endT;
+                    result.y2 = cy2 + inY * endT;
+                    const float bend = std::max(24.0f,
+                        std::abs(result.x2 - result.x1) * 0.5f) * sign;
+                    result.control1X = result.x1 + bend;
+                    result.control1Y = result.y1;
+                    result.control2X = result.x2 - bend;
+                    result.control2Y = result.y2;
+                }
+                result.labelX = (result.x1 + 3.0f * result.control1X
+                    + 3.0f * result.control2X + result.x2) * 0.125f;
+                result.labelY = (result.y1 + 3.0f * result.control1Y
+                    + 3.0f * result.control2Y + result.y2) * 0.125f;
             }
             layout.edges.push_back(result);
+        }
+
+        // 跨层长边若擦过中间节点，微调控制点绕开，避免连线被节点遮挡后看似粘连。
+        const auto hitsObstacle = [&](const MermaidLayoutEdge& geom, int fromNode,
+            int toNode) -> bool
+        {
+            const int low = std::min(layers[static_cast<std::size_t>(fromNode)],
+                layers[static_cast<std::size_t>(toNode)]);
+            const int high = std::max(layers[static_cast<std::size_t>(fromNode)],
+                layers[static_cast<std::size_t>(toNode)]);
+            for (int node = 0; node < nodeCount; ++node)
+            {
+                if (node == fromNode || node == toNode)
+                {
+                    continue;
+                }
+                const int nodeLayer = layers[static_cast<std::size_t>(node)];
+                if (nodeLayer <= low || nodeLayer >= high)
+                {
+                    continue;
+                }
+                const MermaidLayoutNode& box = placed[static_cast<std::size_t>(node)];
+                for (int step = 1; step < 20; ++step)
+                {
+                    const float t = step / 20.0f;
+                    const float u = 1.0f - t;
+                    const float px = u * u * u * geom.x1 + 3.0f * u * u * t * geom.control1X
+                        + 3.0f * u * t * t * geom.control2X + t * t * t * geom.x2;
+                    const float py = u * u * u * geom.y1 + 3.0f * u * u * t * geom.control1Y
+                        + 3.0f * u * t * t * geom.control2Y + t * t * t * geom.y2;
+                    if (px > box.x + 4.0f && px < box.x + box.width - 4.0f
+                        && py > box.y + 4.0f && py < box.y + box.height - 4.0f)
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        };
+        for (std::size_t k = 0; k < validEdges.size(); ++k)
+        {
+            const MermaidEdge& edge = chart.edges[validEdges[k]];
+            MermaidLayoutEdge& geom = layout.edges[k];
+            if (!hitsObstacle(geom, edge.from, edge.to))
+            {
+                continue;
+            }
+            const MermaidLayoutEdge original = geom;
+            bool avoided = false;
+            for (const float delta : {16.0f, -16.0f, 32.0f, -32.0f, 48.0f, -48.0f,
+                    72.0f, -72.0f})
+            {
+                geom = original;
+                if (!horizontal)
+                {
+                    geom.control1X += delta;
+                    geom.control2X += delta;
+                    if (geom.control1X < 0.0f || geom.control2X < 0.0f
+                        || geom.control1X > totalWidth || geom.control2X > totalWidth)
+                    {
+                        continue;
+                    }
+                }
+                else
+                {
+                    geom.control1Y += delta;
+                    geom.control2Y += delta;
+                    if (geom.control1Y < 0.0f || geom.control2Y < 0.0f
+                        || geom.control1Y > totalHeight || geom.control2Y > totalHeight)
+                    {
+                        continue;
+                    }
+                }
+                if (!hitsObstacle(geom, edge.from, edge.to))
+                {
+                    geom.labelX = (geom.x1 + 3.0f * geom.control1X
+                        + 3.0f * geom.control2X + geom.x2) * 0.125f;
+                    geom.labelY = (geom.y1 + 3.0f * geom.control1Y
+                        + 3.0f * geom.control2Y + geom.y2) * 0.125f;
+                    avoided = true;
+                    break;
+                }
+            }
+            if (!avoided)
+            {
+                geom = original;
+            }
         }
 
         // 子图分组框：按成员节点包围盒生成，顶部预留标题区域，并归一化到非负坐标。

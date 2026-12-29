@@ -72,6 +72,19 @@ namespace easypad::text
         const std::string& utf8Text, const std::string& query,
         bool matchCase, bool wholeWord, bool useRegex = false);
 
+    using MatchRanges = std::vector<std::pair<std::size_t, std::size_t>>;
+    struct SearchPosition
+    {
+        int document = -1;
+        int index = -1;
+        int current = 0;
+        int total = 0;
+    };
+
+    // 按标签顺序编号。刷新保留当前命中，下一处从选区末尾开始，最后一个文件之后回绕。
+    SearchPosition locateMatch(const std::vector<MatchRanges>& files, int active,
+        std::size_t start, std::size_t end, bool advance);
+
     /** @brief 替换全部匹配并返回新文本；正则模式替换串支持 $1..$9 / $& / $$。 */
     std::string replaceAllMatches(const std::string& utf8Text, const std::string& query,
         const std::string& replacement, bool matchCase, bool wholeWord, bool useRegex = false);

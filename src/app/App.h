@@ -234,6 +234,17 @@ namespace easypad
         void OnPreviewTableCellClicked(int tableId, int row, int column);
         /** @brief 在预览普通文本行上启动行内直接编辑（非块级卡片）。 */
         void StartInlineLineEdit(std::size_t sourceOffset, int previewLine);
+        /** @brief 在预览中只把点击处的行内片段（普通文本 / 高亮 / 链接等）切换为源码编辑。 */
+        bool SyncInlineSpanEdit(const std::string& markdown, int previewLine);
+        void StartInlineSpanEdit(const std::string& markdown, const MarkdownInlineEditSpan& span,
+            std::size_t clickSourceOffset, int previewLine);
+        /** @brief 行内编辑框开头继续退格：整行清空后删除换行并定位到上一行末尾。 */
+        bool HandleInlineBackspaceAtStart();
+        /** @brief 结构编辑后重开光标所在位置的行内片段编辑；无法定位时返回 false。 */
+        bool OpenInlineEditAtSourceCaret(const std::string& markdown, std::size_t caretPos);
+        /** @brief 应用行内结构编辑（合并行等），重建预览并在指定源码光标处继续编辑。 */
+        void ApplyInlineStructuralEdit(std::size_t from, std::size_t to,
+            const std::string& replacement, std::size_t caretPos);
         /** @brief 在预览表格的指定单元格上启动原地编辑覆盖层。 */
         void StartTableCellEdit(int tableId, int row, int column);
         /** @brief 结束表格单元格编辑：写回源码并立即重渲染；cancel=true 放弃草稿。返回是否成功提交。 */
@@ -466,9 +477,12 @@ namespace easypad
         /** @brief 组装查找/替换两个选项卡共用的后端回调。 */
         FindReplaceHost BuildFindReplaceHost();
         /** @brief 统计当前查询的匹配数量，并刷新编辑器高亮。 */
-        int CountSearchMatches(const std::wstring& query, const SearchOptions& options);
-        /** @brief 查找下一个匹配；范围选项为全局时跨所有已打开文件。 */
-        SearchHit FindNextSearchHit(const std::wstring& query, const SearchOptions& options);
+        SearchHit SearchDocuments(const std::wstring& query, const SearchOptions& options,
+            bool advance);
+        void UpdatePreviewSearch(bool reveal);
+        std::vector<std::pair<std::size_t, std::size_t>> previewMatches_;
+        int previewMatchIndex_ = -1;
+        int previewMatchDocument_ = -1;
 
         ZufyUI::FastButton ShowMessage(const std::wstring& title, const std::wstring& content,
             ZufyUI::MessageBox::Icon icon = ZufyUI::MessageBox::Icon::None,
@@ -519,6 +533,10 @@ namespace easypad
             bool blockEdit = false;
             /** @brief true 表示在普通文本行内直接编辑单行，不生成块级卡片。 */
             bool lineEdit = false;
+            /** @brief true 表示只编辑点击处的行内片段，其余内容保持 Markdown 渲染。 */
+            bool spanEdit = false;
+            bool spanPlain = false;
+            std::size_t spanAnchor = std::string::npos;
             /** @brief 行内编辑时保留在行首的块级前缀（标题 / 列表 / 引用 / 任务 / 脚注）。 */
             std::string linePrefix;
             /** @brief 行内编辑的源行类型与视觉参数，用于让编辑框保持与预览正文一致的外观。 */

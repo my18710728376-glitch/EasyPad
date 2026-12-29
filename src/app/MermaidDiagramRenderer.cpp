@@ -214,19 +214,11 @@ namespace easypad
                 const float width = edge.style == MermaidEdgeStyle::THICK ? 2.6f : 1.6f;
                 ID2D1StrokeStyle* stroke = edge.style == MermaidEdgeStyle::DASHED
                     ? dashStyle.Get() : nullptr;
-                // 平滑曲线连线：沿主轴方向设置贝塞尔控制点（参考 Mermaid 曲线风格）。
-                D2D1_POINT_2F control1 = D2D1::Point2F(x1, y1);
-                D2D1_POINT_2F control2 = D2D1::Point2F(x2, y2);
-                if (std::abs(dx) >= std::abs(dy))
-                {
-                    control1 = D2D1::Point2F(x1 + dx * 0.5f, y1);
-                    control2 = D2D1::Point2F(x2 - dx * 0.5f, y2);
-                }
-                else
-                {
-                    control1 = D2D1::Point2F(x1, y1 + dy * 0.5f);
-                    control2 = D2D1::Point2F(x2, y2 - dy * 0.5f);
-                }
+                // 平滑曲线连线：使用布局计算的独立端口与贝塞尔控制点。
+                D2D1_POINT_2F control1 = D2D1::Point2F(
+                    originX + geom.control1X, originY + geom.control1Y);
+                D2D1_POINT_2F control2 = D2D1::Point2F(
+                    originX + geom.control2X, originY + geom.control2Y);
                 bool drewPath = false;
                 if (factory)
                 {

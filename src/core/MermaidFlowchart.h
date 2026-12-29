@@ -88,6 +88,10 @@ namespace easypad
         float y1 = 0.0f;
         float x2 = 0.0f;
         float y2 = 0.0f;
+        float control1X = 0.0f;
+        float control1Y = 0.0f;
+        float control2X = 0.0f;
+        float control2Y = 0.0f;
         float labelX = 0.0f;
         float labelY = 0.0f;
     };
