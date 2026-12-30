@@ -1068,10 +1068,8 @@ namespace easypad
                     StartTableCellEdit(i, 0, 0);
                     return;
                 }
-            const auto block = findEditableMarkdownBlockAt(source, start);
-            if (block.valid && block.kind == MarkdownEditBlockKind::CODE)
-                StartInlineBlockEdit(block.start, block.end, EditableBlockCardLabel(block.kind));
-            else if (next != start) ResumeMarkdownLine(next, false);
+            if (!EnterMarkdownCodeBlock(source, start, 1) && next != start)
+                ResumeMarkdownLine(next, false);
             return;
         }
         // 合并单元格只在左上角有编辑入口。

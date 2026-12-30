@@ -241,6 +241,7 @@ namespace easypad
             std::size_t clickSourceOffset, int previewLine);
         /** @brief 行内编辑态的方向键跨片段导航：离开当前块并自动进入相邻块（特殊块进入源码态）。 */
         bool NavigateInlineEdit(int dx, int dy);
+        bool EnterMarkdownCodeBlock(const std::string& markdown, std::size_t offset, int direction);
         /** @brief 行内编辑框开头继续退格：整行清空后删除换行并定位到上一行末尾。 */
         bool HandleInlineBackspaceAtStart();
         /** @brief 结构编辑后重开光标所在位置的行内片段编辑；无法定位时返回 false。 */

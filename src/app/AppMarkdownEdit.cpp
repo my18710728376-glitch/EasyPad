@@ -784,9 +784,30 @@ namespace easypad
         PostMessageW(window_.GetHwnd(), kFocusInlineEditorMessage, 0, 0);
     }
 
+    bool App::EnterMarkdownCodeBlock(const std::string& markdown, std::size_t offset, int direction)
+    {
+        if (offset >= markdown.size()) return false;
+        const auto block = findEditableMarkdownBlockAt(markdown, offset);
+        if (!block.valid || block.kind != MarkdownEditBlockKind::CODE) return false;
+        MarkdownMermaidRange range;
+        // Mermaid 范围包含行尾，连续两个图表的边界可能重合。用围栏内部字节定位。
+        if (findMermaidBlockAt(markdown, block.start + 1, range) && range.start == block.start)
+            StartInlineMermaidEdit(range);
+        else
+            StartInlineBlockEdit(block.start, block.end, EditableBlockCardLabel(block.kind));
+        if (!inlineEdit_.active) return false;
+        inlineSourceEdit_->navigatingBlock = true;
+        inlineSourceEdit_->SetCursorPosition(direction > 0 ? 0
+            : static_cast<int>(inlineSourceEdit_->GetText().size()));
+        inlineSourceEdit_->EnsureCursorVisible();
+        window_.FocusElement(inlineSourceEdit_.get());
+        return true;
+    }
+
     bool App::NavigateInlineEdit(int dx, int dy)
     {
-        if (!inlineEdit_.active || !(inlineEdit_.lineEdit || inlineEdit_.spanEdit)
+        const bool fromBlock = inlineEdit_.blockEdit || inlineEdit_.kind == MarkdownObjectKind::MERMAID;
+        if (!inlineEdit_.active || !(inlineEdit_.lineEdit || inlineEdit_.spanEdit || (fromBlock && dy))
             || !editor_ || !previewEdit_ || !inlineSourceEdit_ || !wysiwygEnabled_)
         {
             return false;
@@ -903,7 +924,10 @@ namespace easypad
             {
                 if (auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_))
                 {
-                    preview->EnsureInlineEditorVisible();
+                    if (inlineEdit_.blockEdit || inlineEdit_.kind == MarkdownObjectKind::MERMAID)
+                        preview->EnsureInlineCardVisible();
+                    else
+                        preview->EnsureInlineEditorVisible();
                 }
                 window_.FocusElement(inlineSourceEdit_.get());
             }
@@ -1056,6 +1080,7 @@ namespace easypad
             {
                 return false;
             }
+            if (previewMermaidRanges_.count(line)) return true;
             for (const auto& run : preview->GetRichLineRuns(line))
             {
                 if (!run.markerPrefix && !run.taskCheckbox && !run.text.empty()
@@ -1079,8 +1104,11 @@ namespace easypad
             {
                 return true;   // 空行
             }
-            return findEditableMarkdownLineAt(markdownBefore,
-                std::min(anchor, markdownBefore.empty() ? 0 : markdownBefore.size() - 1)).valid;
+            if (anchor == markdownBefore.size())
+                return anchor == 0 || markdownBefore.back() == '\n';
+            const auto block = findEditableMarkdownBlockAt(markdownBefore, anchor);
+            return (block.valid && block.kind == MarkdownEditBlockKind::CODE)
+                || findEditableMarkdownLineAt(markdownBefore, anchor).valid;
         };
 
         // 横向移动：左右跨片段。
@@ -1177,8 +1205,8 @@ namespace easypad
         }
 
         // 纵向移动：按当前预览行的渲染列定位目标行，并沿方向寻找最近的可编辑行。
-        int currentFirst = state.previewFirstLine;
-        int currentLast = state.previewLastLine;
+        int currentFirst = fromBlock ? state.cardLine : state.previewFirstLine;
+        int currentLast = fromBlock ? state.cardLine : state.previewLastLine;
         if (currentFirst < 0)
         {
             for (int line = 0; line < preview->LineCount(); ++line)
@@ -1213,7 +1241,7 @@ namespace easypad
             currentLast = currentFirst;
         }
 
-        int desiredColumn = state.spanFirstColumn;
+        int desiredColumn = fromBlock ? inlineSourceEdit_->GetCursorColumn() : state.spanFirstColumn;
         if (state.lineEdit)
         {
             int prefixChars = 0;
@@ -1299,10 +1327,13 @@ namespace easypad
             const auto anchorIt = previewLineSourceOffsets_.find(line);
             if (anchorIt != previewLineSourceOffsets_.end()
                 && anchorIt->second != std::string::npos
-                && anchorIt->second >= lo && anchorIt->second <= hi)
+                && anchorIt->second >= lo && (fromBlock ? anchorIt->second < hi : anchorIt->second <= hi))
             {
                 hit = true;
             }
+            const auto diagram = previewMermaidRanges_.find(line);
+            if (diagram != previewMermaidRanges_.end() && diagram->second.sourceStart == lo)
+                hit = true;
             if (!hit)
             {
                 for (const auto& run : preview->GetRichLineRuns(line))
@@ -1338,6 +1369,10 @@ namespace easypad
                 return false;
             }
             const auto anchorIt = previewLineSourceOffsets_.find(targetLine);
+            const auto diagram = previewMermaidRanges_.find(targetLine);
+            const auto offset = diagram != previewMermaidRanges_.end() ? diagram->second.sourceStart
+                : (anchorIt == previewLineSourceOffsets_.end() ? std::string::npos : anchorIt->second);
+            if (EnterMarkdownCodeBlock(markdown, offset, dy)) return true;
             // 标题 / 列表 / 引用等带块级前缀的行：进入时以完整源码显示（含前缀标记）。
             if (anchorIt != previewLineSourceOffsets_.end()
                 && anchorIt->second != std::string::npos
@@ -1451,26 +1486,28 @@ namespace easypad
             return false;
         };
 
-        if (dy < 0)
+        // 离开源码卡片时越过排版空行；没有更多正文时，仍可停在末尾空行继续输入。
+        int blank = -1;
+        const int first = dy < 0 ? resumeFirst - 1 : resumeLast + 1;
+        for (int line = first; line >= 0 && line < preview->LineCount(); line += dy)
         {
-            for (int line = resumeFirst - 1; line >= 0; --line)
+            const auto anchor = previewLineSourceOffsets_.find(line);
+            if (fromBlock && anchor != previewLineSourceOffsets_.end())
             {
-                if (startOnPreviewLine(line, desiredColumn))
+                const auto pos = anchor->second;
+                if (pos <= markdown.size() && (!pos || markdown[pos - 1] == '\n'))
                 {
-                    return settleFocus();
+                    const auto content = markdown.find_first_not_of(" \t", pos);
+                    if (content == std::string::npos || markdown[content] == '\r' || markdown[content] == '\n')
+                    {
+                        if (blank < 0) blank = line;
+                        continue;
+                    }
                 }
             }
+            if (startOnPreviewLine(line, desiredColumn)) return settleFocus();
         }
-        else
-        {
-            for (int line = resumeLast + 1; line < preview->LineCount(); ++line)
-            {
-                if (startOnPreviewLine(line, desiredColumn))
-                {
-                    return settleFocus();
-                }
-            }
-        }
+        if (blank >= 0) startOnPreviewLine(blank, desiredColumn);
         return settleFocus();
     }
 
@@ -2023,6 +2060,7 @@ namespace easypad
     void App::OnInlineSourceChanged(const std::wstring& draft)
     {
         CloseMarkdownInsertMenu();
+        inlineSourceEdit_->navigatingBlock = false;
         if (inlineUpdatingSource_ || !inlineEdit_.active) return;
         if (inlineEdit_.spanEdit || inlineEdit_.lineEdit)
         {
@@ -2138,7 +2176,12 @@ namespace easypad
             if (state.mermaidRange.start != std::string::npos
                 && state.mermaidRange.end <= markdown.size())
             {
-                replacement = rebuildMermaidBlock(markdown, state.mermaidRange, draft);
+                // 只经过图表时保留原始缩进、空白和换行，不让方向键产生修改记录。
+                const auto initial = trimMarkdownObjectSource(markdown.substr(state.contentStart,
+                    state.contentEnd - state.contentStart));
+                replacement = text::sameTextIgnoringEol(initial, draft)
+                    ? markdown.substr(state.sourceStart, state.sourceEnd - state.sourceStart)
+                    : rebuildMermaidBlock(markdown, state.mermaidRange, draft);
             }
         }
         else
