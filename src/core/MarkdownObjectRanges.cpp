@@ -938,7 +938,42 @@ namespace easypad
         }
 
         // 缩进代码块（4 空格 / Tab 开头）。
-        if (leadingIndent(viewAt(lineIndex)) >= 4)
+        // 三级及更深层级的列表项同样带有 4 空格以上缩进，需先确认它是否隶属于上文的列表项，
+        // 避免被误判为缩进代码块而无法进入行内实时编辑。
+        bool indentedCode = leadingIndent(viewAt(lineIndex)) >= 4;
+        if (indentedCode)
+        {
+            const ListMarkerInfo marker = parseListMarkerInfo(viewAt(lineIndex));
+            if (marker.valid)
+            {
+                for (std::size_t probe = lineIndex; probe > 0;)
+                {
+                    --probe;
+                    const std::string_view previous = viewAt(probe);
+                    if (isBlankView(previous))
+                    {
+                        continue;
+                    }
+                    const ListMarkerInfo parent = parseListMarkerInfo(previous);
+                    if (parent.valid)
+                    {
+                        if (parent.indent < marker.indent
+                            && marker.indent >= parent.contentIndent
+                            && marker.indent < parent.contentIndent + 4)
+                        {
+                            indentedCode = false;
+                            break;
+                        }
+                        continue;
+                    }
+                    if (leadingIndent(previous) == 0 || isBlockStarter(probe))
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+        if (indentedCode)
         {
             std::size_t first = lineIndex;
             while (first > 0 && !isBlankView(viewAt(first - 1))
@@ -1752,6 +1787,18 @@ namespace easypad
             }
             return spans;
         }
+    }
+
+    bool endsWithCompletedMarkdownSpan(const std::string& line)
+    {
+        if (line.empty()) return false;
+        const auto span = findMarkdownInlineEditSpanAt(line, line.size() - 1);
+        if (!span.valid || span.kind == MarkdownInlineEditKind::PLAIN || span.end != line.size())
+            return false;
+        const char marker = line.back();
+        if ((marker == '*' || marker == '_' || marker == '~' || marker == '`')
+            && span.start > 0 && line[span.start - 1] == marker) return false;
+        return true;
     }
 
     MarkdownInlineEditSpan findMarkdownInlineEditSpanAt(const std::string& markdown,

@@ -6705,6 +6705,44 @@ TEST_CASE("预览行内编辑按命中字形展开，普通正文限于原折行
     CHECK(caret == escaped.find("文"));
 }
 
+TEST_CASE("第三级及更深层级的无序列表可进入实时行内编辑", "[markdown][wysiwyg]")
+{
+    using namespace easypad;
+
+    const std::string markdown = "- 一级\n  - 二级\n    - 三级\n      - 四级\n";
+    const std::size_t third = markdown.find("三级");
+    REQUIRE(third != std::string::npos);
+    const MarkdownEditableLine thirdLine = findEditableMarkdownLineAt(markdown, third);
+    REQUIRE(thirdLine.valid);
+    CHECK(thirdLine.kind == MarkdownEditBlockKind::LIST);
+    CHECK(thirdLine.prefix == "    - ");
+    CHECK(markdown.substr(thirdLine.contentStart, thirdLine.lineEnd - thirdLine.contentStart)
+        == "三级");
+    const MarkdownInlineEditSpan thirdSpan = findMarkdownInlineEditSpanAt(markdown, third);
+    REQUIRE(thirdSpan.valid);
+    CHECK(thirdSpan.kind == MarkdownInlineEditKind::PLAIN);
+    CHECK(markdown.substr(thirdSpan.start, thirdSpan.end - thirdSpan.start) == "三级");
+
+    const std::size_t fourth = markdown.find("四级");
+    REQUIRE(fourth != std::string::npos);
+    const MarkdownEditableLine fourthLine = findEditableMarkdownLineAt(markdown, fourth);
+    REQUIRE(fourthLine.valid);
+    CHECK(fourthLine.kind == MarkdownEditBlockKind::LIST);
+    CHECK(fourthLine.prefix == "      - ");
+
+    // 空白行分隔的更深层级列表项仍属于列表；顶层 4 空格缩进的列表样式文本仍按缩进代码块处理。
+    const std::string spaced = "- 一级\n  - 二级\n\n    - 三级\n";
+    const MarkdownEditableLine spacedThird = findEditableMarkdownLineAt(spaced,
+        spaced.find("三级"));
+    REQUIRE(spacedThird.valid);
+    CHECK(spacedThird.kind == MarkdownEditBlockKind::LIST);
+
+    const std::string code = "    - 不是列表\n";
+    const std::size_t codeOffset = code.find("- 不是");
+    CHECK_FALSE(findEditableMarkdownLineAt(code, codeOffset).valid);
+    CHECK(findEditableMarkdownBlockAt(code, codeOffset).kind == MarkdownEditBlockKind::CODE);
+}
+
 TEST_CASE("转义和软换行后的高亮保持原始字节范围", "[markdown][inline-edit]")
 {
     using namespace easypad;
@@ -6969,4 +7007,42 @@ TEST_CASE("Live Markdown keeps soft breaks and editable empty lines at physical 
     REQUIRE(last.document.lines.size() == 3);
     CHECK(last.document.lines.front().sourceStart == 5);
     CHECK(last.document.lines.back().sourceStart == source.size());
+}
+
+TEST_CASE("Live Markdown waits for complete inline delimiters", "[markdown][inline-edit]")
+{
+    using namespace easypad;
+    CHECK(endsWithCompletedMarkdownSpan("中文 ==高亮=="));
+    CHECK(endsWithCompletedMarkdownSpan("# **标题**"));
+    CHECK(endsWithCompletedMarkdownSpan("[链接](https://example.com)"));
+    CHECK(endsWithCompletedMarkdownSpan("`code`"));
+    CHECK_FALSE(endsWithCompletedMarkdownSpan("**粗体*"));
+    CHECK_FALSE(endsWithCompletedMarkdownSpan("==高亮="));
+    CHECK_FALSE(endsWithCompletedMarkdownSpan("[链接](https://example.com"));
+    CHECK_FALSE(endsWithCompletedMarkdownSpan("普通文字"));
+}
+
+TEST_CASE("Markdown table at EOF has one editable landing line in live preview", "[markdown][table]")
+{
+    using namespace easypad;
+    MarkdownRenderOptions options;
+    options.preserveLineBreaks = true;
+    for (const auto& eol : { std::string("\n"), std::string("\r\n") })
+    {
+        const auto table = buildMarkdownTable({}, eol);
+        const auto following = buildMarkdownPreview(table + eol + "正文", options);
+        REQUIRE(following.tables.size() == 1);
+        CHECK(following.tables.front().rowCount == 3);
+        REQUIRE_FALSE(following.lines.empty());
+        CHECK(following.lines.back().sourceStart == table.size() + eol.size());
+        for (const auto& source : { table, table + eol })
+        {
+            const auto preview = buildMarkdownPreview(source, options);
+            REQUIRE(preview.tables.size() == 1);
+            REQUIRE_FALSE(preview.lines.empty());
+            CHECK(preview.lines.back().sourceStart == source.size());
+            CHECK(preview.lines.back().sourceEnd == source.size());
+            CHECK(preview.lines.back().runs.empty());
+        }
+    }
 }

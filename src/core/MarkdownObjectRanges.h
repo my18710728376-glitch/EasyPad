@@ -140,6 +140,9 @@ namespace easypad
      */
     MarkdownInlineEditSpan findMarkdownInlineEditSpanAt(const std::string& markdown, std::size_t offset);
 
+    /** 输入到行尾的标记是否完整闭合，避免把尚未写完的双星号当成斜体。 */
+    bool endsWithCompletedMarkdownSpan(const std::string& line);
+
     /** @brief 用命中的字形判定语法归属，普通文本只编辑当前视觉行中连续的原文。 */
     MarkdownInlineEditSpan resolveMarkdownInlineEdit(const std::string& markdown,
         std::size_t sourceStart, std::size_t sourceEnd, const std::wstring& rendered,

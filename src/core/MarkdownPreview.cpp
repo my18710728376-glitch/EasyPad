@@ -1773,6 +1773,8 @@ namespace easypad
                 MD_PARSER parser{};
                 // 任务列表（MD_DIALECT_GITHUB 内置）、数学公式、图片与 Mermaid 均始终启用。
                 parser.flags = MD_DIALECT_GITHUB | MD_FLAG_NOHTML | MD_FLAG_LATEXMATHSPANS;
+                // 所见即所得模式与 parseMarkdownTableAt 使用相同的表尾判定。
+                if (options_.preserveLineBreaks) parser.flags |= MD_FLAG_TABLE_ROW_PIPE;
                 parser.enter_block = &PreviewBuilder::enterBlockCallback;
                 parser.leave_block = &PreviewBuilder::leaveBlockCallback;
                 parser.enter_span = &PreviewBuilder::enterSpanCallback;
@@ -3744,6 +3746,14 @@ namespace easypad
             }
             if (source.empty() || source.back() == '\n')
                 restoreBefore(source.size(), lastChunk);
+            // 末尾没有换行符的表格也提供可落笔的位置，方向键本身不修改文档。
+            if (lastChunk && !source.empty() && source.back() != '\n' && !doc.tables.empty()
+                && doc.tables.back().sourceEnd == source.size())
+            {
+                PreviewLine blank;
+                blank.sourceStart = blank.sourceEnd = source.size();
+                lines.push_back(std::move(blank));
+            }
             doc.lines = std::move(lines);
             for (auto& table : doc.tables) table.firstLine = indices.at(table.firstLine);
             for (auto& image : doc.images) image.line = indices.at(image.line);

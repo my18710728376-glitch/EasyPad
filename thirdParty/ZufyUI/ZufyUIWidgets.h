@@ -9043,7 +9043,8 @@ namespace ZufyUI {
 
     /** @brief 行内代码 / 高亮底色：按字号与文字基线贴合文字，比原文略大一点而非撑满行高。 */
     inline void FillSnugRunBackground(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* bg,
-        const DWRITE_HIT_TEST_METRICS& m, float fontSizePx) {
+        const DWRITE_HIT_TEST_METRICS& m, float fontSizePx,
+        bool padLeft = true, bool padRight = true) {
         if (!rt || !bg || m.width <= 0.0f || m.height <= 0.0f) return;
         const float fontPx = max(8.0f, fontSizePx);
         const float height = min(m.height, fontPx * 1.30f + 2.0f);
@@ -9052,8 +9053,11 @@ namespace ZufyUI {
         const float baseline = m.top + m.height * 0.80f;
         const float glyphCenter = baseline - fontPx * 0.30f;
         const float top = glyphCenter - height * 0.5f;
-        const float left = m.left - 4.5f;
-        const float width = m.width + 9.0f;
+        // 紧邻非空白文字的一侧不再横向外扩，避免底色压到相邻文字影响可读性。
+        const float leftPad = padLeft ? 4.5f : 0.0f;
+        const float rightPad = padRight ? 4.5f : 0.0f;
+        const float left = m.left - leftPad;
+        const float width = m.width + leftPad + rightPad;
         rt->FillRoundedRectangle(D2D1::RoundedRect(
             D2D1::RectF(left, top, left + width, top + height), 4.0f, 4.0f), bg);
     }
@@ -9849,7 +9853,13 @@ namespace ZufyUI {
             }
 
             // 背景 + 行号栏（行内编辑也填充背景，换行扩展编辑框时遮住下方预览内容）
-            PaintStyleFill(rt, arrangedRect_, corners,
+            // 行内片段编辑框的左右各 4px 只是文字内边距，底色收进替换区宽度，避免盖住前后相邻片段。
+            Rect backgroundRect = arrangedRect_;
+            if (inlineRowHeight_ > 0) {
+                backgroundRect.x += 4.0f;
+                backgroundRect.width = max(0.0f, backgroundRect.width - 8.0f);
+            }
+            PaintStyleFill(rt, backgroundRect, corners,
                 style.GetFill(StyleTokens::BackgroundFill,
                     StyleFill::Solid(bgColor_)),
                 style.GetFloat(StyleTokens::Opacity, 1.0f));
@@ -10109,6 +10119,24 @@ namespace ZufyUI {
                         // Run 背景色块（用于表头底色等，按实际排版矩形填充）
                         if (runs[k].background.a > 0) {
                             ID2D1SolidColorBrush* bg = BrushFor(rt, Argba(runs[k].background));
+                            const auto isBlankChar = [](wchar_t ch)
+                            {
+                                return ch == L' ' || ch == L'\t' || ch == L'\u3000';
+                            };
+                            bool padLeft = true;
+                            for (size_t prev = k; prev-- > 0;)
+                            {
+                                if (runs[prev].text.empty()) continue;
+                                padLeft = isBlankChar(runs[prev].text.back());
+                                break;
+                            }
+                            bool padRight = true;
+                            for (size_t next = k + 1; next < runs.size(); ++next)
+                            {
+                                if (runs[next].text.empty()) continue;
+                                padRight = isBlankChar(runs[next].text.front());
+                                break;
+                            }
                             UINT32 cnt = 0;
                             if (bg && SUCCEEDED(lay->HitTestTextRange(range.startPosition, range.length,
                                 originX, ly, bgm.data(), (UINT32)bgm.size(), &cnt))) {
@@ -10116,7 +10144,8 @@ namespace ZufyUI {
                                     const float fontPx = runs[k].font.size > 0.0f
                                         ? runs[k].font.size : baseFont_.size;
                                     if (l != inlineObjectLine_ || bgm[i].isText)
-                                        FillSnugRunBackground(rt, bg, bgm[i], fontPx);
+                                        FillSnugRunBackground(rt, bg, bgm[i], fontPx,
+                                            padLeft, padRight);
                                 }
                             }
                         }

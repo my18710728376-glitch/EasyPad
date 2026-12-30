@@ -1060,6 +1060,7 @@ namespace easypad
         constexpr UINT kExternalChangeCheckMessage = WM_APP + 106;
         /** @brief 双击表格单元格后延迟聚焦单元格编辑框。 */
         constexpr UINT kFocusTableCellEditorMessage = WM_APP + 107;
+        constexpr UINT kMarkdownInsertMenuMessage = WM_APP + 108;
 
         /** @brief 下载远程图片的文件大小上限（字节），防止异常响应占满内存。 */
         constexpr std::size_t kRemoteImageMaxBytes = 32u * 1024u * 1024u;
@@ -2429,6 +2430,14 @@ namespace easypad
         float width_;
     };
 
+    // 中文输入法开启中文标点时，主键盘的 / 键会提交顿号。仅在行首判断触发符。
+    static constexpr bool IsMarkdownSlash(wchar_t ch)
+    {
+        return ch == L'/' || ch == L'／' || ch == L'、';
+    }
+
+    static_assert(IsMarkdownSlash(L'/') && IsMarkdownSlash(L'／') && IsMarkdownSlash(L'、'));
+
     /** @brief 预览内联源码编辑框：Esc 退出编辑，内容无滚动时把滚轮交给预览滚动。 */
     class InlineSourceTextEdit final : public ZufyUI::TextEdit
     {
@@ -2437,6 +2446,13 @@ namespace easypad
         std::function<void()> onCommit;
         /** @brief 光标位于编辑框最开头时按下退格：返回 true 表示宿主已合并到上一行并接管光标。 */
         std::function<bool()> onBackspaceAtStart;
+        std::function<void(wchar_t)> onInput;
+
+        void OnChar(wchar_t ch) override
+        {
+            ZufyUI::TextEdit::OnChar(ch);
+            if (onInput && std::wcschr(L" =*_`~)>$", ch)) onInput(ch);
+        }
 
         void OnKeyDown(WPARAM key, LPARAM lParam) override
         {
@@ -2457,6 +2473,7 @@ namespace easypad
                 return;
             }
             ZufyUI::TextEdit::OnKeyDown(key, lParam);
+            if (key == VK_RETURN && onInput) onInput(L'\n');
         }
 
         bool OnMouseWheel(float deltaX, float deltaY) override
@@ -2476,6 +2493,7 @@ namespace easypad
         std::function<void()> onCommit;
         std::function<void()> onCancel;
         std::function<void(bool)> onTab;
+        std::function<void(int, int)> onNavigate;
 
         void OnKeyDown(WPARAM key, LPARAM lParam) override
         {
@@ -2504,6 +2522,17 @@ namespace easypad
                     onTab(shift);
                 }
                 return;
+            }
+            if (!ctrl && !shift && onNavigate)
+            {
+                const bool left = key == VK_LEFT && !HasSelection() && GetCursorPosition() == 0;
+                const bool right = key == VK_RIGHT && !HasSelection()
+                    && GetCursorPosition() == static_cast<int>(GetText().size());
+                if (left || right || key == VK_UP || key == VK_DOWN)
+                {
+                    onNavigate(right - left, (key == VK_DOWN) - (key == VK_UP));
+                    return;
+                }
             }
             ZufyUI::TextEdit::OnKeyDown(key, lParam);
         }
@@ -3180,6 +3209,17 @@ namespace easypad
 
         /** @brief 普通文本行内编辑期间点击编辑框外：请求宿主提交并退出。 */
         std::function<void()> onInlineLineEditDismiss;
+        std::function<void(int, wchar_t)> onLineStartSlash;
+
+        void OnChar(wchar_t ch) override
+        {
+            if (IsMarkdownSlash(ch) && !HasSelection() && GetCursorColumn() == 0 && onLineStartSlash)
+            {
+                onLineStartSlash(GetCursorLine(), ch);
+                return;
+            }
+            ZufyUI::TextEdit::OnChar(ch);
+        }
 
         /** @brief 点击代码块右上角「折叠 / 展开」按钮，参数为代码块 blockId。 */
         std::function<void(int)> onToggleCodeFold;
@@ -3221,6 +3261,10 @@ namespace easypad
             {
                 cellEditor_->SetVisible(true);
             }
+            ZufyUI::Rect cell;
+            bool header = false;
+            if (TableCellRectForEdit(tableId, row, column, cell, header))
+                EnsureEditRectVisible(cell);
             ArrangeCellEditor();
             RequestRepaint();
         }
@@ -4756,6 +4800,12 @@ namespace easypad
             {
                 return;
             }
+            EnsureEditRectVisible(target);
+        }
+
+        void EnsureEditRectVisible(const ZufyUI::Rect& target)
+        {
+            const auto area = GetArrangedRect();
             constexpr float margin = 12.0f;
             float delta = 0.0f;
             if (target.y < area.y + margin)
@@ -6227,6 +6277,8 @@ namespace easypad
             LRESULT* result) -> bool
         {
             (void)result;
+            if (!insertPanel_.commands.empty() && HandleMarkdownInsertMenu(message, wParam, lParam))
+                return true;
             // 全局键盘状态：准确跟踪 Ctrl 按下 / 释放，供预览 Ctrl+滚轮缩放使用。
             if (message == WM_KEYDOWN || message == WM_SYSKEYDOWN)
             {
@@ -6269,6 +6321,17 @@ namespace easypad
                 if (editor_)
                 {
                     editor_->FocusEditor();
+                }
+                return true;
+            }
+            if (message == kMarkdownInsertMenuMessage)
+            {
+                if (inlineEdit_.active && (inlineEdit_.spanEdit || inlineEdit_.lineEdit)
+                    && window_.GetFocusedElement() == inlineSourceEdit_.get()
+                    && inlineSourceEdit_->GetCursorPosition() == 1)
+                {
+                    const auto draft = inlineSourceEdit_->GetText();
+                    if (!draft.empty() && IsMarkdownSlash(draft.front())) ShowMarkdownInsertMenu();
                 }
                 return true;
             }
@@ -6740,6 +6803,7 @@ namespace easypad
                         if (auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_))
                         {
                             preview->DrawPreviewCopyOverlay(renderTarget);
+                            DrawMarkdownInsertMenu(renderTarget);
                         }
                     }
                 }
@@ -7597,10 +7661,11 @@ namespace easypad
         inlineSourceEdit_->SetShowCurrentLine(false);
         inlineSourceEdit_->SetVisible(false);
         inlineSourceEdit_->Connect(inlineSourceEdit_->TextChanged,
-            [this](const std::wstring&) { OnInlineSourceChanged(); });
+            [this](const std::wstring& draft) { OnInlineSourceChanged(draft); });
         inlineSourceEdit_->onEscape = [this]() { FinishInlineObjectEdit(); };
         inlineSourceEdit_->onCommit = [this]() { FinishInlineObjectEdit(); };
         inlineSourceEdit_->onBackspaceAtStart = [this]() { return HandleInlineBackspaceAtStart(); };
+        inlineSourceEdit_->onInput = [this](wchar_t ch) { HandleInlineInput(ch); };
 
         tableCellEditor_ = std::make_shared<TableCellTextEdit>();
         tableCellEditor_->SetBaseFont(MakeFont(previewFontSize_, false, false, fonts::Role::UI));
@@ -7614,6 +7679,7 @@ namespace easypad
         tableCellEditor_->SetVisible(false);
         tableCellEditor_->onCommit = [this]() { FinishTableCellEdit(false); };
         tableCellEditor_->onCancel = [this]() { FinishTableCellEdit(true); };
+        tableCellEditor_->onNavigate = [this](int dx, int dy) { NavigateTableCell(dx, dy); };
         tableCellEditor_->onTab = [this](bool backward)
         {
             const TableCellEditState state = tableCellEdit_;
@@ -7669,6 +7735,21 @@ namespace easypad
             preview->onInlineCardPressed = [this]()
             {
                 PostMessageW(window_.GetHwnd(), kFocusInlineEditorMessage, 0, 0);
+            };
+            preview->onLineStartSlash = [this](int line, wchar_t ch)
+            {
+                if (!wysiwygEnabled_ || tableCellEdit_.active || !ActiveDocument()
+                    || ActiveDocument()->language != TextLanguage::MARKDOWN) return;
+                if (!inlineEdit_.active)
+                {
+                    const auto it = previewLineSourceOffsets_.find(line);
+                    if (it == previewLineSourceOffsets_.end() || it->second > ActiveDocument()->text.size()) return;
+                    StartInlineLineEdit(it->second, line);
+                    if (inlineEdit_.active) inlineSourceEdit_->SetCursorPosition(0);
+                }
+                if (!inlineEdit_.active || !(inlineEdit_.lineEdit || inlineEdit_.spanEdit)) return;
+                window_.FocusElement(inlineSourceEdit_.get());
+                inlineSourceEdit_->OnChar(ch);
             };
             preview->onInlineLineEditDismiss = [this]() { FinishInlineObjectEdit(); };
             preview->onToggleCodeFold = [this](int blockId) { TogglePreviewCodeFold(blockId); };
@@ -12157,6 +12238,58 @@ namespace easypad
             return;
         }
         StartTableCellEdit(tableId, row, column);
+    }
+
+    void App::NavigateTableCell(int dx, int dy)
+    {
+        const auto state = tableCellEdit_;
+        if (!state.active || state.tableId < 0
+            || state.tableId >= static_cast<int>(previewTables_.size())) return;
+        const auto& table = previewTables_[state.tableId];
+        const int cols = table.columnCount;
+        if (state.column < 0 || state.column >= cols || state.row < 0 || state.row >= table.rowCount
+            || table.cells.size() < static_cast<std::size_t>(cols * table.rowCount)) return;
+        const auto& current = table.cells[state.row * cols + state.column];
+        const int row = state.row + (dy > 0 ? current.vspan : dy);
+        const int col = state.column + (dx > 0 ? current.hspan : dx);
+        if (row < 0 || col < 0 || col >= cols) return;
+        if (row >= table.rowCount)
+        {
+            // 提交会重新排版整张表，必须使用新表尾定位后面的正文。
+            if (!FinishTableCellEdit(false) || !ActiveDocument()
+                || state.tableId >= static_cast<int>(previewTables_.size())) return;
+            const auto& updated = previewTables_[state.tableId];
+            const auto& source = ActiveDocument()->text;
+            if (updated.sourceStart != state.tableStart || updated.sourceEnd > source.size()) return;
+            const auto newline = source.find('\n', updated.sourceEnd);
+            const auto next = newline == std::string::npos ? source.size() : newline + 1;
+            const auto content = source.find_first_not_of(" \t\r\n", next);
+            const auto start = content == std::string::npos ? next : source.rfind('\n', content) + 1;
+            ResumeMarkdownLine(start, false);
+            if (inlineEdit_.active) return;
+            for (int i = 0; i < static_cast<int>(previewTables_.size()); ++i)
+                if (previewTables_[i].sourceStart == start)
+                {
+                    StartTableCellEdit(i, 0, 0);
+                    return;
+                }
+            const auto block = findEditableMarkdownBlockAt(source, start);
+            if (block.valid && block.kind == MarkdownEditBlockKind::CODE)
+                StartInlineBlockEdit(block.start, block.end, EditableBlockCardLabel(block.kind));
+            else if (next != start) ResumeMarkdownLine(next, false);
+            return;
+        }
+        // 合并单元格只在左上角有编辑入口。
+        for (int r = row; r >= 0; --r)
+            for (int c = col; c >= 0; --c)
+            {
+                const auto& cell = table.cells[r * cols + c];
+                if (cell.covered || r + cell.vspan <= row || c + cell.hspan <= col) continue;
+                if (!FinishTableCellEdit(false)) return;
+                StartTableCellEdit(state.tableId, r, c);
+                if (dx > 0 && tableCellEdit_.active) tableCellEditor_->SetCursorPosition(0);
+                return;
+            }
     }
 
     void App::StartTableCellEdit(int tableId, int row, int column)
@@ -17028,7 +17161,10 @@ namespace easypad
         }
         const std::string markdown = editor_->GetText();
         MarkdownEditableLine line = findEditableMarkdownLineAt(markdown, sourceOffset);
-        if (sourceOffset <= markdown.size() && (!sourceOffset || markdown[sourceOffset - 1] == '\n')
+        const bool afterTable = sourceOffset == markdown.size() && !previewTables_.empty()
+            && previewTables_.back().sourceEnd == sourceOffset && sourceOffset > 0
+            && markdown.back() != '\n';
+        if (sourceOffset <= markdown.size() && (afterTable || !sourceOffset || markdown[sourceOffset - 1] == '\n')
             && (sourceOffset == markdown.size() || markdown[sourceOffset] == '\n'
                 || markdown[sourceOffset] == '\r'))
         {
@@ -17066,6 +17202,7 @@ namespace easypad
         inlineEdit_.lineEdit = true;
         inlineEdit_.sourceStart = line.lineStart;
         inlineEdit_.sourceEnd = line.lineEnd;
+        inlineEdit_.afterTable = afterTable;
         inlineEdit_.linePrefix = line.prefix;
         inlineEdit_.lineKind = line.kind;
         inlineEdit_.lineHeadingLevel = meta.headingLevel;
@@ -17174,6 +17311,23 @@ namespace easypad
         }
         const InlineObjectEditState state = inlineEdit_;
         const std::string markdown = editor_->GetText();
+        if (state.afterTable) return true;
+        if (state.lineKind == MarkdownEditBlockKind::HEADING && !state.linePrefix.empty())
+        {
+            inlineEdit_.linePrefix.clear();
+            inlineEdit_.lineKind = MarkdownEditBlockKind::PARAGRAPH;
+            inlineEdit_.lineHeadingLevel = 0;
+            StyleInlineSourceEditor();
+            return true;
+        }
+        if (state.lineEdit && state.sourceStart == state.sourceEnd && state.sourceStart > 0
+            && state.sourceStart <= markdown.size() && markdown[state.sourceStart - 1] != '\n')
+        {
+            // 关闭标记后的空插入点：退格重新展开前一片段，保留后续草稿。
+            FinishInlineObjectEdit();
+            OpenInlineEditAtSourceCaret(editor_->GetText(), state.sourceStart);
+            return true;
+        }
         if (state.lineEdit && state.sourceStart == state.sourceEnd && state.sourceStart > 0
             && state.sourceStart <= markdown.size() && markdown[state.sourceStart - 1] == '\n')
         {
@@ -17294,11 +17448,339 @@ namespace easypad
             std::min(caretPos, updated.size()));
     }
 
-    void App::OnInlineSourceChanged()
+    void App::HandleInlineInput(wchar_t ch)
     {
+        if (!inlineEdit_.active || !(inlineEdit_.lineEdit || inlineEdit_.spanEdit)
+            || !editor_ || !ActiveDocument()) return;
+        const auto draft = inlineSourceEdit_->GetText();
+        const auto pos = static_cast<std::size_t>(inlineSourceEdit_->GetCursorPosition());
+        if (!pos || pos > draft.size() || draft[pos - 1] != ch) return;
+        const auto start = inlineEdit_.sourceStart;
+        const auto gap = inlineEdit_.afterTable ? CurrentEol().size() : 0;
+        const auto end = inlineEdit_.sourceEnd;
+        if (ch == L'\n')
+        {
+            const auto caret = start + gap + inlineEdit_.linePrefix.size()
+                + text::convertEol(text::wideToUtf8(draft.substr(0, pos)), ActiveDocument()->eol).size();
+            FinishInlineObjectEdit();
+            ResumeMarkdownLine(caret, false);
+            return;
+        }
+        if (ch == L' ' && (pos > 7 || draft.find_first_not_of(L'#') != pos - 1 || pos < 2))
+            return;
+        if (ch != L' ' && pos != draft.size()) return;
+        const auto& source = ActiveDocument()->text;
+        if (end > source.size() || start > end) return;
+        const bool atStart = inlineEdit_.linePrefix.empty() && (gap || !start || source[start - 1] == '\n');
+        if (ch == L' ')
+        {
+            if (!atStart) return;
+            // 标题前缀进入隐藏区，后续输入直接沿用标题字形。
+            inlineEdit_.linePrefix = text::wideToUtf8(draft.substr(0, pos));
+            inlineEdit_.lineKind = MarkdownEditBlockKind::HEADING;
+            inlineEdit_.lineHeadingLevel = static_cast<int>(pos - 1);
+            StyleInlineSourceEditor();
+            inlineSourceEdit_->SetPlainText(draft.substr(pos));
+            inlineSourceEdit_->SetCursorPosition(0);
+            return;
+        }
+        if (end < source.size() && source[end] != '\r' && source[end] != '\n') return;
+        const auto prev = start ? source.rfind('\n', start - 1) : std::string::npos;
+        const auto base = gap ? start : (prev == std::string::npos ? 0 : prev + 1);
+        const auto line = source.substr(base, start - base) + inlineEdit_.linePrefix
+            + text::wideToUtf8(draft);
+        if (!endsWithCompletedMarkdownSpan(line)) return;
+        FinishInlineObjectEdit();
+        ResumeMarkdownLine(base + gap + line.size(), true);
+    }
+
+    void App::ResumeMarkdownLine(std::size_t caret, bool afterMarkup)
+    {
+        const auto& source = ActiveDocument()->text;
+        if (caret > source.size()) return;
+        const auto prev = caret ? source.rfind('\n', caret - 1) : std::string::npos;
+        const bool afterTable = !afterMarkup && caret == source.size() && !previewTables_.empty()
+            && previewTables_.back().sourceEnd == caret;
+        const auto start = afterTable ? caret : (prev == std::string::npos ? 0 : prev + 1);
+        const auto end = source.find_first_of("\r\n", start);
+        int line = -1;
+        for (const auto& [index, offset] : previewLineSourceOffsets_)
+        {
+            if (offset == std::string::npos || offset < start || offset > end) continue;
+            line = index;
+            if (!afterMarkup) break;
+        }
+        if (line < 0) return;
+        if (!afterMarkup)
+        {
+            StartInlineLineEdit(caret, line);
+            if (inlineEdit_.active) inlineSourceEdit_->SetCursorPosition(0);
+            return;
+        }
+
+        // 已闭合的片段保留在预览中。新草稿只占据它右侧的空白，源码范围初始为空。
+        auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_);
+        int length = 0;
+        for (const auto& run : previewEdit_->GetRichLineRuns(line))
+            length += static_cast<int>(run.text.size());
+        ZufyUI::Rect rect;
+        float spare = 0;
+        if (!preview || !preview->GetRichTextRangeRect(line, 0, length, rect, spare)) return;
+        inlineEdit_ = InlineObjectEditState{};
+        inlineEdit_.active = inlineEdit_.lineEdit = true;
+        inlineEdit_.sourceStart = inlineEdit_.sourceEnd = caret;
+        const auto editable = findEditableMarkdownLineAt(source, start);
+        inlineEdit_.lineKind = editable.kind;
+        inlineEdit_.lineHeadingLevel = ResolveInlineLineVisualMeta(source, editable).headingLevel;
+        inlineEdit_.lineInset = rect.x + rect.width - preview->GetArrangedRect().x;
+        StyleInlineSourceEditor();
+        inlineUpdatingSource_ = true;
+        inlineSourceEdit_->SetPlainText(L"");
+        inlineUpdatingSource_ = false;
+        preview->BeginInlineLineEdit(line, line, inlineEdit_.lineInset);
+        PostMessageW(window_.GetHwnd(), kFocusInlineEditorMessage, 0, 0);
+    }
+
+    void App::ShowMarkdownInsertMenu()
+    {
+        InsertPanel panel;
+        const auto add = [&](const wchar_t* label, std::wstring snippet, std::wstring field = L"")
+        {
+            std::wstring name(label);
+            const auto split = name.find(L"    ");
+            const auto hint = split == std::wstring::npos ? L"" : name.substr(split + 4);
+            panel.commands.push_back({name.substr(0, split), hint, [this, snippet, field]()
+            {
+                if (!inlineEdit_.active || !(inlineEdit_.lineEdit || inlineEdit_.spanEdit)) return;
+                const auto draft = inlineSourceEdit_->GetText();
+                if (draft.empty() || !IsMarkdownSlash(draft.front())) return;
+                const auto start = inlineEdit_.sourceStart + (inlineEdit_.afterTable ? CurrentEol().size() : 0);
+                const auto tail = draft.substr(1);
+                const auto at = snippet.find(field);
+                if (!field.empty() && at != std::wstring::npos && snippet.find(L'\n') == std::wstring::npos)
+                {
+                    auto value = snippet;
+                    if (!tail.empty()) value.replace(at, field.size(), tail);
+                    inlineSourceEdit_->SetPlainText(value);
+                    const bool heading = snippet.front() == L'#';
+                    if (heading)
+                    {
+                        inlineSourceEdit_->SetCursorPosition(static_cast<int>(at));
+                        HandleInlineInput(L' ');
+                    }
+                    const int from = heading ? 0 : static_cast<int>(at);
+                    inlineSourceEdit_->SetSelection(from,
+                        from + static_cast<int>(tail.empty() ? field.size() : tail.size()));
+                    PostMessageW(window_.GetHwnd(), kFocusInlineEditorMessage, 0, 0);
+                    return;
+                }
+                inlineSourceEdit_->SetPlainText(snippet + L"\n" + tail);
+                FinishInlineObjectEdit();
+                const auto& source = ActiveDocument()->text;
+                if (snippet.front() == L'|')
+                {
+                    for (int i = 0; i < static_cast<int>(previewTables_.size()); ++i)
+                        if (previewTables_[i].sourceStart == start)
+                        {
+                            StartTableCellEdit(i, 0, 0);
+                            return;
+                        }
+                }
+                MarkdownMermaidRange range;
+                if (findMermaidBlockAt(source, start, range))
+                    StartInlineMermaidEdit(range);
+                else if (!field.empty())
+                {
+                    const auto block = findEditableMarkdownBlockAt(source, start);
+                    if (block.valid && block.kind == MarkdownEditBlockKind::CODE)
+                    {
+                        StartInlineBlockEdit(block.start, block.end, EditableBlockCardLabel(block.kind));
+                        inlineSourceEdit_->SetSelection(static_cast<int>(at), static_cast<int>(at + field.size()));
+                    }
+                }
+                else ResumeMarkdownLine(start + text::convertEol(text::wideToUtf8(snippet + L"\n"),
+                    ActiveDocument()->eol).size(), false);
+            }});
+        };
+        add(L"一级标题    #", L"# 标题", L"标题");
+        add(L"二级标题    ##", L"## 标题", L"标题");
+        add(L"三级标题    ###", L"### 标题", L"标题");
+        add(L"无序列表    -", L"- 列表项", L"列表项");
+        add(L"有序列表    1.", L"1. 列表项", L"列表项");
+        add(L"待办事项    - [ ]", L"- [ ] 待办事项", L"待办事项");
+        add(L"引用    >", L"> 引用内容", L"引用内容");
+        add(L"分隔线    ***", L"***");
+        add(L"表格    3 × 3", text::utf8ToWide(buildMarkdownTable({})));
+        add(L"流程图    Mermaid", L"```mermaid\nflowchart TD\n    A[开始] --> B[处理]\n    B --> C[结束]\n```");
+        add(L"代码块", L"```\n代码\n```", L"代码");
+        add(L"高亮    ==", L"==重点==", L"重点");
+        add(L"粗体    **", L"**粗体**", L"粗体");
+        add(L"链接    [ ]( )", L"[链接文字](https://example.com)", L"链接文字");
+        add(L"行内公式    $", L"$x^2$", L"x^2");
+
+        // 与正文共用主窗口渲染目标，绘制与命中测试都使用客户区 DIP。
+        auto lock = window_.LockRender();
+        const auto anchor = inlineSourceEdit_->GetArrangedRect();
+        const auto view = previewCard_->GetArrangedRect();
+        const float width = std::min(232.0f, view.width - 16.0f);
+        const float left = view.x + 8.0f;
+        const float top = view.y + 6.0f;
+        const float bottom = view.y + view.height - 6.0f;
+        const float below = anchor.y + anchor.height + 3.0f;
+        const float above = anchor.y - 3.0f;
+        const float fixed = panel.header + panel.padding;
+        if (width < 100.0f || bottom - top < fixed + panel.row) return;
+        const int count = static_cast<int>(panel.commands.size());
+        const float room = std::max(bottom - below, above - top);
+        const int minimum = std::min(5, static_cast<int>((bottom - top - fixed) / panel.row));
+        panel.visible = std::clamp(static_cast<int>((room - fixed) / panel.row), minimum, count);
+        const float height = fixed + panel.visible * panel.row;
+        const float y = bottom - below >= height || bottom - below >= above - top ? below : above - height;
+        panel.bounds = ZufyUI::Rect(std::clamp(anchor.x, left, view.x + view.width - width - 8.0f),
+            std::clamp(y, top, bottom - height), width, height);
+        insertPanel_ = std::move(panel);
+        previewEdit_->RequestRepaint();
+    }
+
+    void App::CloseMarkdownInsertMenu()
+    {
+        if (insertPanel_.commands.empty()) return;
+        auto lock = window_.LockRender();
+        insertPanel_ = {};
+        previewEdit_->RequestRepaint();
+    }
+
+    bool App::HandleMarkdownInsertMenu(UINT message, WPARAM key, LPARAM data)
+    {
+        auto& panel = insertPanel_;
+        const auto& bounds = panel.bounds;
+        const int count = static_cast<int>(panel.commands.size());
+        int index = panel.selected;
+        bool activate = false;
+        switch (message)
+        {
+        case WM_KEYDOWN:
+            switch (key)
+            {
+            case VK_UP: index = (index + count - 1) % count; break;
+            case VK_DOWN: index = (index + 1) % count; break;
+            case VK_HOME: index = 0; break;
+            case VK_END: index = count - 1; break;
+            case VK_RETURN: activate = true; break;
+            case VK_ESCAPE: CloseMarkdownInsertMenu(); return true;
+            case VK_SHIFT: case VK_CONTROL: return false;
+            default: CloseMarkdownInsertMenu(); return false;
+            }
+            break;
+        case WM_MOUSEMOVE:
+        case WM_LBUTTONDOWN:
+        case WM_MOUSEWHEEL:
+        {
+            POINT pt{GET_X_LPARAM(data), GET_Y_LPARAM(data)};
+            if (message == WM_MOUSEWHEEL) ScreenToClient(window_.GetHwnd(), &pt);
+            const float scale = 96.0f / window_.GetDpiScale();
+            const float x = pt.x * scale, y = pt.y * scale;
+            if (!bounds.Contains(x, y))
+            {
+                if (message != WM_MOUSEMOVE) CloseMarkdownInsertMenu();
+                return false;
+            }
+            if (message == WM_MOUSEWHEEL)
+            {
+                index = std::clamp(index + (GET_WHEEL_DELTA_WPARAM(key) > 0 ? -1 : 1), 0, count - 1);
+            }
+            else
+            {
+                const float offset = y - bounds.y - panel.header;
+                if (offset < 0 || offset >= panel.visible * panel.row) return true;
+                index = panel.first + static_cast<int>(offset / panel.row);
+                activate = message == WM_LBUTTONDOWN;
+            }
+            break;
+        }
+        case WM_KILLFOCUS: case WM_SIZE: case WM_RBUTTONDOWN: case WM_CANCELMODE:
+        case WM_NCLBUTTONDOWN: case WM_SYSKEYDOWN:
+            CloseMarkdownInsertMenu();
+            return false;
+        default: return false;
+        }
+        if (activate)
+        {
+            auto run = panel.commands[index].run;
+            CloseMarkdownInsertMenu();
+            run();
+        }
+        else if (index != panel.selected)
+        {
+            auto lock = window_.LockRender();
+            panel.selected = index;
+            panel.first = std::clamp(panel.first, index - panel.visible + 1, index);
+            previewEdit_->RequestRepaint();
+        }
+        return true;
+    }
+
+    void App::DrawMarkdownInsertMenu(ID2D1RenderTarget* target)
+    {
+        const auto& panel = insertPanel_;
+        if (!target || panel.commands.empty()) return;
+        const bool dark = ZufyUI::ThemeManager::AppTheme().isDark;
+        using Color = ZufyUI::Color;
+        const auto surface = dark ? Color::FromArgb(255, 38, 42, 50) : Color::FromArgb(255, 255, 255, 255);
+        const auto ink = dark ? Color::FromArgb(255, 246, 248, 252) : Color::FromArgb(255, 27, 35, 49);
+        const auto muted = dark ? Color::FromArgb(255, 190, 201, 220) : Color::FromArgb(255, 81, 96, 119);
+        const auto highlight = Color::FromArgb(255, 31, 94, 195);
+        const auto white = Color::FromArgb(255, 255, 255, 255);
+        const auto& b = panel.bounds;
+        const auto box = D2D1::RoundedRect(D2D1::RectF(b.x, b.y, b.x+b.width, b.y+b.height), 9, 9);
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
+        if (FAILED(target->CreateSolidColorBrush(surface.ToD2D(), brush.GetAddressOf()))) return;
+        target->FillRoundedRectangle(box, brush.Get());
+        brush->SetColor(muted.ToD2D());
+        target->DrawRoundedRectangle(box, brush.Get(), 1.0f);
+        const auto label = MakeFont(14.0f);
+        const auto hint = MakeFont(12.0f);
+        DrawPreviewTextInRect(target, L"快速插入", MakeFont(13.0f, true), muted,
+            {b.x + 7, b.y, 72, panel.header});
+        DrawPreviewTextInRect(target, std::to_wstring(panel.selected + 1) + L" / "
+            + std::to_wstring(panel.commands.size()), hint, muted,
+            {b.x + b.width - 66, b.y, 60, panel.header});
+        for (int row = 0; row < panel.visible; ++row)
+        {
+            const int index = panel.first + row;
+            const auto& item = panel.commands[index];
+            const float y = b.y + panel.header + row * panel.row;
+            const bool selected = index == panel.selected;
+            if (selected)
+            {
+                brush->SetColor(highlight.ToD2D());
+                target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(
+                    b.x + 5, y, b.x + b.width - 5, y + panel.row), 5, 5), brush.Get());
+            }
+            const float w = MeasurePreviewTextWidth(item.label, label) + 4;
+            DrawPreviewTextInRect(target, item.label, label, selected ? white : ink,
+                {b.x + 14, y, w, panel.row});
+            if (!item.hint.empty() && b.width >= 180)
+                DrawPreviewTextInRect(target, item.hint, hint, selected ? white : muted,
+                    {b.x + b.width - 88, y, 78, panel.row});
+        }
+    }
+
+    void App::OnInlineSourceChanged(const std::wstring& draft)
+    {
+        CloseMarkdownInsertMenu();
         if (inlineUpdatingSource_ || !inlineEdit_.active) return;
         if (inlineEdit_.spanEdit || inlineEdit_.lineEdit)
         {
+            // 编辑框和输入法都通过 TextChanged 提交文字。等焦点与布局更新后再显示菜单。
+            if (!draft.empty() && IsMarkdownSlash(draft.front())
+                && inlineSourceEdit_->GetCursorPosition() == 1 && ActiveDocument())
+            {
+                const auto& source = ActiveDocument()->text;
+                const auto start = inlineEdit_.sourceStart;
+                if (start <= source.size() && (inlineEdit_.afterTable || !start || source[start - 1] == '\n'))
+                    PostMessageW(window_.GetHwnd(), kMarkdownInsertMenuMessage, 0, 0);
+            }
             if (auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_))
                 preview->UpdateInlineEditLayout();
             return;
@@ -17335,6 +17817,7 @@ namespace easypad
 
     std::ptrdiff_t App::FinishInlineObjectEdit()
     {
+        CloseMarkdownInsertMenu();
         if (!inlineEdit_.active || !editor_)
         {
             return 0;
@@ -17348,7 +17831,8 @@ namespace easypad
         {
             // 保留草稿末尾的换行；片段之外已有的行分隔符不属于本次替换范围。
             const auto* document = ActiveDocument();
-            replacement = state.linePrefix + text::convertEol(draft,
+            replacement = (state.afterTable && !draft.empty() ? CurrentEol() : std::string())
+                + state.linePrefix + text::convertEol(draft,
                 document ? document->eol : EolStyle::LF);
         }
         else if (state.blockEdit)
@@ -17470,6 +17954,7 @@ namespace easypad
 
     void App::AbandonInlineObjectEdit()
     {
+        CloseMarkdownInsertMenu();
         if (!inlineEdit_.active)
         {
             return;

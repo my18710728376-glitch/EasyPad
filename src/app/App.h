@@ -247,6 +247,7 @@ namespace easypad
             const std::string& replacement, std::size_t caretPos);
         /** @brief 在预览表格的指定单元格上启动原地编辑覆盖层。 */
         void StartTableCellEdit(int tableId, int row, int column);
+        void NavigateTableCell(int dx, int dy);
         /** @brief 结束表格单元格编辑：写回源码并立即重渲染；cancel=true 放弃草稿。返回是否成功提交。 */
         bool FinishTableCellEdit(bool cancel = false);
         /** @brief 提交表格单元格编辑后自动保存到磁盘并给出保存状态反馈。 */
@@ -401,7 +402,30 @@ namespace easypad
         /** @brief 丢弃内联编辑状态（目标对象已消失时使用），不写回、不重建预览。 */
         void AbandonInlineObjectEdit();
         /** @brief 内联源码编辑框内容变化：刷新实时预览卡片与校验结果。 */
-        void OnInlineSourceChanged();
+        void OnInlineSourceChanged(const std::wstring& draft);
+        void HandleInlineInput(wchar_t ch);
+        void ShowMarkdownInsertMenu();
+        void CloseMarkdownInsertMenu();
+        bool HandleMarkdownInsertMenu(UINT message, WPARAM key, LPARAM data);
+        void DrawMarkdownInsertMenu(ID2D1RenderTarget* target);
+        struct InsertCommand
+        {
+            std::wstring label;
+            std::wstring hint;
+            std::function<void()> run;
+        };
+        struct InsertPanel
+        {
+            std::vector<InsertCommand> commands;
+            ZufyUI::Rect bounds;
+            int selected = 0;
+            int first = 0;
+            int visible = 0;
+            static constexpr float row = 29.0f;
+            static constexpr float header = 34.0f;
+            static constexpr float padding = 6.0f;
+        } insertPanel_;
+        void ResumeMarkdownLine(std::size_t caret, bool afterMarkup);
         /** @brief 按当前草稿重新计算并更新预览卡片（不重建整篇预览）。 */
         void RefreshInlineObjectCard();
         /** @brief 同步内联源码编辑框的主题配色。 */
@@ -533,6 +557,7 @@ namespace easypad
             bool blockEdit = false;
             /** @brief true 表示在普通文本行内直接编辑单行，不生成块级卡片。 */
             bool lineEdit = false;
+            bool afterTable = false; // 表尾虚拟空行，仅在输入后写入换行符。
             /** @brief true 表示只编辑点击处的行内片段，其余内容保持 Markdown 渲染。 */
             bool spanEdit = false;
             bool spanPlain = false;

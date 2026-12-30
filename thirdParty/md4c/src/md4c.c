@@ -6958,8 +6958,23 @@ md_analyze_line(MD_CTX* ctx, OFF beg, OFF* p_end,
 
         /* Check whether we are table continuation. */
         if(pivot_line->type == MD_LINE_TABLE  &&  n_parents == ctx->n_containers) {
-            line->type = MD_LINE_TABLE;
-            break;
+            int continuation = 1;
+            if(ctx->parser.flags & MD_FLAG_TABLE_ROW_PIPE) {
+                OFF pos;
+                continuation = 0;
+                for(pos = off; pos < ctx->size && !ISNEWLINE(pos); pos++) {
+                    if(CH(pos) == _T('\\') && pos+1 < ctx->size && !ISNEWLINE(pos+1)) {
+                        pos++;
+                    } else if(CH(pos) == _T('|')) {
+                        continuation = 1;
+                        break;
+                    }
+                }
+            }
+            if(continuation) {
+                line->type = MD_LINE_TABLE;
+                break;
+            }
         }
 
         /* Check for ATX header. */
