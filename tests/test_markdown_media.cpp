@@ -1,0 +1,509 @@
+#include "test_support.hpp"
+
+TEST_CASE("数学公式：LaTeX 转 Unicode 与 Markdown 预览渲染", "[markdown][math]")
+{
+    using namespace easypad;
+
+    CHECK(renderLatexFormula("E = mc^2") == L"E = mc\u00B2");
+    CHECK(renderLatexFormula("x_1 + x_2") == L"x\u2081 + x\u2082");
+    CHECK(renderLatexFormula("\\frac{a+b}{c}") == L"(a+b)/c");
+    CHECK(renderLatexFormula("\\frac{1}{2}") == L"1/2");
+    CHECK(renderLatexFormula("\\sqrt{x^2 + y^2}") == L"\u221A(x\u00B2 + y\u00B2)");
+    CHECK(renderLatexFormula("\\alpha + \\beta \\leq \\gamma") == L"\u03B1 + \u03B2 \u2264 \u03B3");
+
+    const std::string markdown =
+        "公式 $E = mc^2$ 结束\n\n$$\n\\frac{a+b}{c}\n$$\n";
+    const PreviewDocument enabled = buildMarkdownPreview(markdown);
+    bool inlineMath = false;
+    bool displayMath = false;
+    for (const PreviewLine& line : enabled.lines)
+    {
+        if (line.style == PreviewLineStyle::MATH_DISPLAY)
+        {
+            for (const PreviewRun& run : line.runs)
+            {
+                if (run.style.math && run.text.find(L"(a+b)/c") != std::wstring::npos)
+                {
+                    displayMath = true;
+                }
+            }
+        }
+        for (const PreviewRun& run : line.runs)
+        {
+            if (run.style.math && run.text.find(L"E = mc\u00B2") != std::wstring::npos)
+            {
+                inlineMath = true;
+            }
+        }
+    }
+    CHECK(inlineMath);
+    CHECK(displayMath);
+}
+
+TEST_CASE("图片：解析图片块信息", "[markdown][image]")
+{
+    using namespace easypad;
+
+    const std::string markdown = "![替代文本](images/demo.png \"示例标题\")\n";
+    const PreviewDocument enabled = buildMarkdownPreview(markdown);
+    REQUIRE(enabled.images.size() == 1);
+    CHECK(enabled.images[0].source == "images/demo.png");
+    CHECK(enabled.images[0].title == "示例标题");
+    CHECK(enabled.images[0].alt == L"替代文本");
+    REQUIRE(enabled.images[0].line >= 0);
+    REQUIRE(enabled.images[0].line < static_cast<int>(enabled.lines.size()));
+    CHECK(enabled.lines[static_cast<std::size_t>(enabled.images[0].line)].style
+        == PreviewLineStyle::IMAGE);
+}
+
+TEST_CASE("Mermaid：流程图解析、布局与预览渲染", "[markdown][mermaid]")
+{
+    using namespace easypad;
+
+    const std::string source =
+        "flowchart TD\n"
+        "  A[开始] --> B{是否通过}\n"
+        "  B -->|是| C([结束])\n"
+        "  B -. 否 .-> D((重试))\n";
+    MermaidFlowchart chart;
+    REQUIRE(parseMermaidFlowchart(source, chart));
+    CHECK(chart.direction == MermaidDirection::TD);
+    REQUIRE(chart.nodes.size() == 4);
+    CHECK(chart.nodes[0].id == "A");
+    CHECK(chart.nodes[0].label == L"开始");
+    CHECK(chart.nodes[0].shape == MermaidNodeShape::RECT);
+    CHECK(chart.nodes[1].shape == MermaidNodeShape::DIAMOND);
+    CHECK(chart.nodes[2].shape == MermaidNodeShape::STADIUM);
+    CHECK(chart.nodes[3].shape == MermaidNodeShape::CIRCLE);
+    REQUIRE(chart.edges.size() == 3);
+    CHECK(chart.edges[1].label == L"是");
+    CHECK(chart.edges[1].directed);
+    CHECK(chart.edges[2].style == MermaidEdgeStyle::DASHED);
+    CHECK(chart.edges[2].label == L"否");
+
+    const MermaidLayout layout = layoutMermaidFlowchart(chart, 480.0f, 13.0f);
+    REQUIRE(layout.nodes.size() == 4);
+    CHECK(layout.width > 0.0f);
+    CHECK(layout.height > 0.0f);
+    CHECK(layout.nodes[0].y < layout.nodes[1].y);
+
+    MermaidFlowchart lrChart;
+    REQUIRE(parseMermaidFlowchart("graph LR\nA --> B --> C\n", lrChart));
+    CHECK(lrChart.direction == MermaidDirection::LR);
+    const MermaidLayout lrLayout = layoutMermaidFlowchart(lrChart, 480.0f, 13.0f);
+    REQUIRE(lrLayout.nodes.size() == 3);
+    CHECK(lrLayout.nodes[0].x < lrLayout.nodes[1].x);
+    CHECK(lrLayout.nodes[1].x < lrLayout.nodes[2].x);
+
+    MermaidFlowchart invalid;
+    CHECK_FALSE(parseMermaidFlowchart("这不是流程图", invalid));
+
+    const std::string markdown =
+        "```mermaid\n" + source + "```\n";
+    const PreviewDocument enabled = buildMarkdownPreview(markdown);
+    REQUIRE(enabled.mermaid.size() == 1);
+    CHECK(enabled.mermaid[0].source.find("flowchart TD") != std::string::npos);
+    REQUIRE(enabled.mermaid[0].line >= 0);
+    CHECK(enabled.lines[static_cast<std::size_t>(enabled.mermaid[0].line)].style
+        == PreviewLineStyle::MERMAID);
+}
+
+TEST_CASE("Mermaid 子图：解析分组框、布局包围盒与校验器注释/front-matter", "[markdown][mermaid]")
+{
+    using namespace easypad;
+
+    const std::string source =
+        "flowchart TD\n"
+        "  Start([开始]) --> A[初始化]\n"
+        "  subgraph Core [核心处理]\n"
+        "    direction TB\n"
+        "    A --> B[执行]\n"
+        "    B --> C[汇总]\n"
+        "  end\n"
+        "  C --> End([结束])\n";
+    MermaidFlowchart chart;
+    REQUIRE(parseMermaidFlowchart(source, chart));
+    REQUIRE(chart.subgraphs.size() == 1);
+    CHECK(chart.subgraphs[0].id == "Core");
+    CHECK(chart.subgraphs[0].title == L"核心处理");
+    REQUIRE(chart.subgraphs[0].nodes.size() == 3);
+
+    const MermaidLayout layout = layoutMermaidFlowchart(chart, 520.0f, 14.0f);
+    REQUIRE(layout.subgraphs.size() == 1);
+    const MermaidLayoutSubgraph& sub = layout.subgraphs[0];
+    CHECK(sub.title == L"核心处理");
+    CHECK(sub.x >= 0.0f);
+    CHECK(sub.y >= 0.0f);
+    CHECK(sub.width > 0.0f);
+    CHECK(sub.height > 0.0f);
+    CHECK(sub.x + sub.width <= layout.width + 0.01f);
+    CHECK(sub.y + sub.height <= layout.height + 0.01f);
+    for (const int nodeIndex : chart.subgraphs[0].nodes)
+    {
+        const MermaidLayoutNode& node = layout.nodes[static_cast<std::size_t>(nodeIndex)];
+        CHECK(node.x >= sub.x);
+        CHECK(node.y >= sub.y);
+        CHECK(node.x + node.width <= sub.x + sub.width + 0.01f);
+        CHECK(node.y + node.height <= sub.y + sub.height + 0.01f);
+    }
+
+    const MermaidValidationResult commentQuote = validateMermaidSource(
+        "flowchart TD\n    %% 注释包含 \" 引号\n    A --> B\n");
+    CHECK(commentQuote.valid);
+    const MermaidValidationResult commentBrackets = validateMermaidSource(
+        "flowchart TD\n    %% 注释 ( [ {\n    A[开始] --> B{判断}\n");
+    CHECK(commentBrackets.valid);
+    const MermaidValidationResult frontMatter = validateMermaidSource(
+        "---\nconfig:\n  theme: dark\n---\nflowchart TD\n    A --> B\n");
+    CHECK(frontMatter.valid);
+    const MermaidValidationResult realBroken = validateMermaidSource(
+        "flowchart TD\n    A[\"未闭合] --> B\n");
+    CHECK_FALSE(realBroken.valid);
+    CHECK(realBroken.message.find(L"引号未闭合") != std::wstring::npos);
+}
+
+TEST_CASE("数学公式：预览保留原始 LaTeX 供排版引擎使用", "[markdown][math]")
+{
+    using namespace easypad;
+
+    const std::string markdown = "质能方程 $E = mc^2$，块级：\n\n$$\n\\int_{-\\infty}^{\\infty} e^{-x^2} dx = \\sqrt{\\pi}\n$$\n";
+    const PreviewDocument document = buildMarkdownPreview(markdown);
+    bool inlineRaw = false;
+    bool displayRaw = false;
+    for (const PreviewLine& line : document.lines)
+    {
+        for (const PreviewRun& run : line.runs)
+        {
+            if (run.style.math && run.mathSource.find(L"E = mc^2") != std::wstring::npos)
+            {
+                inlineRaw = true;
+            }
+            if (run.style.math
+                && run.mathSource.find(L"\\int_{-\\infty}^{\\infty}") != std::wstring::npos)
+            {
+                displayRaw = true;
+            }
+        }
+    }
+    CHECK(inlineRaw);
+    CHECK(displayRaw);
+
+    std::wstring symbol;
+    bool italic = false;
+    bool bigOperator = false;
+    bool limitsAbove = false;
+    CHECK(lookupLatexMathSymbol(L"alpha", symbol, italic, bigOperator, limitsAbove));
+    CHECK(symbol == L"\u03B1");
+    CHECK(italic);
+    CHECK(lookupLatexMathSymbol(L"int", symbol, italic, bigOperator, limitsAbove));
+    CHECK(symbol == L"\u222B");
+    CHECK(bigOperator);
+    CHECK_FALSE(limitsAbove);
+    CHECK(lookupLatexMathSymbol(L"sum", symbol, italic, bigOperator, limitsAbove));
+    CHECK(bigOperator);
+    CHECK(limitsAbove);
+}
+
+TEST_CASE("Mermaid 时序图：参与者、消息解析与布局", "[markdown][mermaid]")
+{
+    using namespace easypad;
+
+    const std::string source =
+        "sequenceDiagram\n"
+        "    participant U as 用户\n"
+        "    participant E as 编辑器\n"
+        "    participant F as 本地文件\n"
+        "    U->>E: 按下 Ctrl+S\n"
+        "    E->>F: 写入 .md 文件\n"
+        "    F-->>E: 保存成功\n"
+        "    E-->>U: 标题栏去掉未保存标记\n";
+    MermaidSequence sequence;
+    REQUIRE(parseMermaidSequence(source, sequence));
+    REQUIRE(sequence.participants.size() == 3);
+    CHECK(sequence.participants[0].label == L"用户");
+    CHECK(sequence.participants[1].label == L"编辑器");
+    CHECK(sequence.participants[2].label == L"本地文件");
+    REQUIRE(sequence.messages.size() == 4);
+    CHECK(sequence.messages[0].from == 0);
+    CHECK(sequence.messages[0].to == 1);
+    CHECK(sequence.messages[0].label == L"按下 Ctrl+S");
+    CHECK(sequence.messages[0].style == MermaidMessageStyle::SOLID);
+    CHECK(sequence.messages[2].style == MermaidMessageStyle::DASHED);
+    CHECK(sequence.messages[3].from == 1);
+    CHECK(sequence.messages[3].to == 0);
+
+    const MermaidSequenceLayout layout = layoutMermaidSequence(sequence, 560.0f, 13.0f);
+    REQUIRE(layout.centerX.size() == 3);
+    REQUIRE(layout.messageY.size() == 4);
+    CHECK(layout.width > 0.0f);
+    CHECK(layout.height > layout.bottomBoxY);
+    CHECK(layout.bottomBoxY > layout.messageY.back());
+    CHECK(layout.centerX[0] < layout.centerX[1]);
+    CHECK(layout.centerX[1] < layout.centerX[2]);
+    CHECK(layout.messageY[0] < layout.messageY[1]);
+    CHECK(layout.messageY[1] < layout.messageY[2]);
+
+    MermaidSequence invalid;
+    CHECK_FALSE(parseMermaidSequence("flowchart TD\nA --> B\n", invalid));
+
+    const std::string markdown = "```mermaid\n" + source + "```\n";
+    const PreviewDocument preview = buildMarkdownPreview(markdown);
+    REQUIRE(preview.mermaid.size() == 1);
+    CHECK(preview.mermaid[0].source.find("sequenceDiagram") != std::string::npos);
+    REQUIRE(preview.mermaid[0].line >= 0);
+    CHECK(preview.lines[static_cast<std::size_t>(preview.mermaid[0].line)].style
+        == PreviewLineStyle::MERMAID);
+}
+
+TEST_CASE("Mermaid 流程图：inline 标签连线完整与菱形端点", "[markdown][mermaid]")
+{
+    using namespace easypad;
+
+    const std::string source =
+        "graph LR\n"
+        "  A[开始] --> B{有未保存修改?}\n"
+        "  B -- 是 --> C[弹出确认]\n"
+        "  B -- 否 --> D[直接关闭]\n"
+        "  C --> E[保存并退出]\n"
+        "  C --> F[放弃修改]\n";
+    MermaidFlowchart chart;
+    REQUIRE(parseMermaidFlowchart(source, chart));
+    REQUIRE(chart.nodes.size() == 6);
+    REQUIRE(chart.edges.size() == 5);
+    CHECK(chart.nodes[1].shape == MermaidNodeShape::DIAMOND);
+    CHECK(chart.edges[1].from == 1);
+    CHECK(chart.edges[1].to == 2);
+    CHECK(chart.edges[1].label == L"是");
+    CHECK(chart.edges[2].to == 3);
+    CHECK(chart.edges[2].label == L"否");
+    CHECK(chart.edges[4].from == 2);
+    CHECK(chart.edges[4].to == 5);
+
+    const MermaidLayout layout = layoutMermaidFlowchart(chart, 900.0f, 13.0f);
+    REQUIRE(layout.nodes.size() == 6);
+    REQUIRE(layout.edges.size() == 5);
+    // 菱形节点到子节点的连线端点应位于菱形边界上，而不是外接矩形角上。
+    const MermaidLayoutNode& diamond = layout.nodes[1];
+    const MermaidLayoutEdge& labeled = layout.edges[1];
+    const float cx = diamond.x + diamond.width * 0.5f;
+    const float cy = diamond.y + diamond.height * 0.5f;
+    const float diamondDistance = std::abs(labeled.x1 - cx) / (diamond.width * 0.5f)
+        + std::abs(labeled.y1 - cy) / (diamond.height * 0.5f);
+    CHECK(std::abs(diamondDistance - 1.0f) < 0.05f);
+    CHECK(std::hypot(labeled.x2 - labeled.x1, labeled.y2 - labeled.y1) > 30.0f);
+    // 检查所有连线端点均不重合且长度有效。
+    for (const MermaidLayoutEdge& edge : layout.edges)
+    {
+        CHECK(std::hypot(edge.x2 - edge.x1, edge.y2 - edge.y1) > 10.0f);
+    }
+}
+
+TEST_CASE("Mermaid 流程图：分叉汇合连线不交叉且不穿过节点", "[markdown][mermaid][layout]")
+{
+    using namespace easypad;
+
+    const std::string source =
+        "flowchart TD\n"
+        "  A[Base 新建 K3s] --> C[集群能力检查]\n"
+        "  B[现场已有 K3s] --> C\n"
+        "  C --> D[预置引导镜像和站点证书]\n"
+        "  D --> E[启动 Harbor 及其依赖]\n"
+        "  E --> F[导入平台镜像并验证节点拉取]\n"
+        "  F --> G[Keycloak 与数据库]\n"
+        "  F --> H[Prometheus]\n"
+        "  F --> I[Rancher 与 kkrepo]\n"
+        "  H --> K[Perses 与看板]\n"
+        "  G --> J[Manager 与 Dashboard]\n"
+        "  G --> L[配置已确认的 SSO 客户端]\n"
+        "  J --> L\n"
+        "  K --> L\n"
+        "  I --> L\n"
+        "  L --> M[离线业务验收]\n";
+    MermaidFlowchart chart;
+    REQUIRE(parseMermaidFlowchart(source, chart));
+    const MermaidLayout layout = layoutMermaidFlowchart(chart, 720.0f, 16.0f);
+    REQUIRE(layout.nodes.size() == chart.nodes.size());
+    REQUIRE(layout.edges.size() == chart.edges.size());
+
+    const auto cubicAt = [](const MermaidLayoutEdge& edge, float t)
+    {
+        const float u = 1.0f - t;
+        return std::pair<float, float>(
+            u * u * u * edge.x1 + 3.0f * u * u * t * edge.control1X
+                + 3.0f * u * t * t * edge.control2X + t * t * t * edge.x2,
+            u * u * u * edge.y1 + 3.0f * u * u * t * edge.control1Y
+                + 3.0f * u * t * t * edge.control2Y + t * t * t * edge.y2);
+    };
+    const auto orient = [](float ax, float ay, float bx, float by, float cx, float cy)
+    {
+        return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    };
+    for (std::size_t a = 0; a < layout.edges.size(); ++a)
+    {
+        for (std::size_t b = a + 1; b < layout.edges.size(); ++b)
+        {
+            const MermaidEdge& ea = chart.edges[a];
+            const MermaidEdge& eb = chart.edges[b];
+            if (ea.from == eb.from || ea.from == eb.to || ea.to == eb.from || ea.to == eb.to)
+            {
+                continue;
+            }
+            bool crossed = false;
+            for (int i = 1; i < 20 && !crossed; ++i)
+            {
+                for (int j = 1; j < 20 && !crossed; ++j)
+                {
+                    const auto p1 = cubicAt(layout.edges[a], (i - 1) / 20.0f);
+                    const auto p2 = cubicAt(layout.edges[a], i / 20.0f);
+                    const auto p3 = cubicAt(layout.edges[b], (j - 1) / 20.0f);
+                    const auto p4 = cubicAt(layout.edges[b], j / 20.0f);
+                    const float o1 = orient(p1.first, p1.second, p2.first, p2.second,
+                        p3.first, p3.second);
+                    const float o2 = orient(p1.first, p1.second, p2.first, p2.second,
+                        p4.first, p4.second);
+                    const float o3 = orient(p3.first, p3.second, p4.first, p4.second,
+                        p1.first, p1.second);
+                    const float o4 = orient(p3.first, p3.second, p4.first, p4.second,
+                        p2.first, p2.second);
+                    crossed = ((o1 > 0.01f && o2 < -0.01f) || (o1 < -0.01f && o2 > 0.01f))
+                        && ((o3 > 0.01f && o4 < -0.01f) || (o3 < -0.01f && o4 > 0.01f));
+                }
+            }
+            CHECK_FALSE(crossed);
+        }
+    }
+    for (std::size_t i = 0; i < layout.edges.size(); ++i)
+    {
+        const MermaidEdge& edge = chart.edges[i];
+        for (std::size_t node = 0; node < layout.nodes.size(); ++node)
+        {
+            if (static_cast<int>(node) == edge.from || static_cast<int>(node) == edge.to)
+            {
+                continue;
+            }
+            const MermaidLayoutNode& box = layout.nodes[node];
+            bool inside = false;
+            for (int step = 1; step < 20; ++step)
+            {
+                const auto p = cubicAt(layout.edges[i], step / 20.0f);
+                if (p.first > box.x + 4.0f && p.first < box.x + box.width - 4.0f
+                    && p.second > box.y + 4.0f && p.second < box.y + box.height - 4.0f)
+                {
+                    inside = true;
+                    break;
+                }
+            }
+            CHECK_FALSE(inside);
+        }
+    }
+    int ssoNode = -1;
+    for (std::size_t i = 0; i < chart.nodes.size(); ++i)
+    {
+        if (chart.nodes[i].label == L"配置已确认的 SSO 客户端")
+        {
+            ssoNode = static_cast<int>(i);
+        }
+    }
+    REQUIRE(ssoNode >= 0);
+    std::vector<float> ssoPorts;
+    for (std::size_t i = 0; i < layout.edges.size(); ++i)
+    {
+        if (chart.edges[i].to == ssoNode)
+        {
+            ssoPorts.push_back(layout.edges[i].x2);
+        }
+    }
+    REQUIRE(ssoPorts.size() == 4);
+    std::sort(ssoPorts.begin(), ssoPorts.end());
+    for (std::size_t i = 1; i < ssoPorts.size(); ++i)
+    {
+        CHECK(ssoPorts[i] - ssoPorts[i - 1] > 4.0f);
+    }
+}
+
+TEST_CASE("Mermaid 流程图：放大字号与间距后渲染尺寸增大", "[markdown][mermaid]")
+{
+    using namespace easypad;
+
+    MermaidFlowchart chart;
+    REQUIRE(parseMermaidFlowchart(
+        "flowchart TD\n  A[开始] --> B{是否通过}\n  B -->|是| C[完成]\n", chart));
+    const MermaidLayout compact = layoutMermaidFlowchart(chart, 480.0f, 13.0f);
+    const MermaidLayout enlarged = layoutMermaidFlowchart(chart, 480.0f, 16.0f);
+    REQUIRE(compact.nodes.size() == 3);
+    REQUIRE(enlarged.nodes.size() == 3);
+    CHECK(enlarged.nodes[0].height > compact.nodes[0].height);
+    CHECK(enlarged.nodes[0].width >= compact.nodes[0].width);
+    CHECK(enlarged.width >= compact.width);
+    CHECK(enlarged.height > compact.height);
+    CHECK(enlarged.nodes[0].y < enlarged.nodes[1].y);
+}
+
+TEST_CASE("Mermaid 时序图：默认字号与可用宽度放大渲染尺寸", "[markdown][mermaid]")
+{
+    using namespace easypad;
+
+    MermaidSequence sequence;
+    REQUIRE(parseMermaidSequence(
+        "sequenceDiagram\n"
+        "  participant U as 用户\n"
+        "  participant E as 编辑器\n"
+        "  participant F as 本地文件\n"
+        "  U->>E: 按下 Ctrl+S\n"
+        "  E->>F: 写入 .md 文件\n"
+        "  F-->>E: 保存成功\n", sequence));
+    const MermaidSequenceLayout compact = layoutMermaidSequence(sequence, 600.0f, 13.0f);
+    const MermaidSequenceLayout enlarged = layoutMermaidSequence(sequence, 600.0f);
+    REQUIRE(enlarged.centerX.size() == 3);
+    REQUIRE(enlarged.messageY.size() == 3);
+    CHECK(enlarged.fontSize > compact.fontSize);
+    CHECK(enlarged.boxHeight > compact.boxHeight);
+    CHECK(enlarged.width > compact.width);
+    CHECK(enlarged.width > 450.0f);
+    CHECK(enlarged.width <= 600.0f);
+    CHECK(enlarged.height > compact.height);
+    CHECK(enlarged.boxWidth[0] > compact.boxWidth[0]);
+    CHECK(enlarged.messageY[1] - enlarged.messageY[0]
+        > compact.messageY[1] - compact.messageY[0]);
+}
+
+TEST_CASE("Mermaid：打印尺寸下的流程图 / 时序图布局与非法源码回退", "[markdown][mermaid][print]")
+{
+    using namespace easypad;
+
+    const float printWidth = 600.0f;
+    const std::string flowchartSource =
+        "flowchart TD\n"
+        "  A[开始导出] --> B{解析图表}\n"
+        "  B -->|是| C[渲染流程图]\n";
+    MermaidFlowchart chart;
+    REQUIRE(parseMermaidFlowchart(flowchartSource, chart));
+    const MermaidLayout layout = layoutMermaidFlowchart(chart, printWidth, 16.0f);
+    REQUIRE(layout.nodes.size() == 3);
+    CHECK(layout.width > 0.0f);
+    CHECK(layout.width <= printWidth);
+    CHECK(layout.height > 0.0f);
+
+    const std::string sequenceSource =
+        "sequenceDiagram\n"
+        "  participant U as 用户\n"
+        "  participant P as 导出器\n"
+        "  U->>P: 导出 Markdown\n"
+        "  P-->>U: 渲染后的图表\n";
+    MermaidFlowchart notFlowchart;
+    CHECK_FALSE(parseMermaidFlowchart(sequenceSource, notFlowchart));
+    MermaidSequence sequence;
+    REQUIRE(parseMermaidSequence(sequenceSource, sequence));
+    const MermaidSequenceLayout sequenceLayout = layoutMermaidSequence(sequence, printWidth, 13.0f);
+    REQUIRE(sequenceLayout.centerX.size() == 2);
+    REQUIRE(sequenceLayout.messageY.size() == 2);
+    CHECK(sequenceLayout.width > 0.0f);
+    CHECK(sequenceLayout.width <= printWidth);
+    CHECK(sequenceLayout.height > sequenceLayout.boxHeight);
+
+    MermaidFlowchart invalidFlowchart;
+    MermaidSequence invalidSequence;
+    CHECK_FALSE(parseMermaidFlowchart("not a supported diagram", invalidFlowchart));
+    CHECK_FALSE(parseMermaidSequence("not a supported diagram", invalidSequence));
+}
+

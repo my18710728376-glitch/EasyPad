@@ -19,6 +19,16 @@ file(GLOB LEXILLA_SOURCES
 add_executable(EasyPad WIN32
     main.cpp
     App.cpp
+    AppLayout.cpp
+    AppDocuments.cpp
+    AppTabs.cpp
+    AppStatus.cpp
+    AppMarkdown.cpp
+    AppMarkdownPreview.cpp
+    AppMarkdownEdit.cpp
+    AppSettings.cpp
+    AppSidebar.cpp
+    AppCommands.cpp
     MathTypesetter.cpp
     MermaidDiagramRenderer.cpp
     AppFonts.cpp

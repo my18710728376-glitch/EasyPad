@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Configuration = "Release",
     [switch]$Clean,
     [switch]$SkipTests,
@@ -108,12 +108,12 @@ Write-Host "Configuring EasyPad ($Configuration)..." -ForegroundColor Cyan
 if ($LASTEXITCODE -ne 0) { throw "CMake configure failed." }
 
 Write-Host "Building EasyPad..." -ForegroundColor Cyan
-& $cmake --build $buildDir --target EasyPad -j 8
+& $cmake --build $buildDir --target EasyPad -j 4
 if ($LASTEXITCODE -ne 0) { throw "Build failed." }
 
 if (-not $SkipTests) {
     Write-Host "Building and running unit tests..." -ForegroundColor Cyan
-    & $cmake --build $buildDir --target easypad_tests -j 8
+    & $cmake --build $buildDir --target easypad_tests -j 4
     if ($LASTEXITCODE -ne 0) { throw "Test build failed." }
 
     $ctest = (Get-Command ctest -ErrorAction SilentlyContinue).Source

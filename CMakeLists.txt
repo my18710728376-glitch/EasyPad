@@ -45,6 +45,8 @@ add_library(easypad_core STATIC
     src/core/MarkdownListService.cpp
     src/core/MarkdownObjectRanges.cpp
     src/core/MarkdownPreview.cpp
+    src/core/MarkdownPreviewChunks.cpp
+    src/core/MarkdownPreviewDocument.cpp
     src/core/MarkdownAssets.cpp
     src/core/PrintLayout.cpp
     src/core/MarkdownInsertService.cpp
@@ -69,7 +71,18 @@ target_link_libraries(easypad_core PUBLIC md4c yaml-cpp)
 if(EASYPAD_BUILD_TESTS)
     enable_testing()
     add_executable(easypad_tests
-        tests/test_core.cpp
+        tests/test_main.cpp
+        tests/test_text_utils.cpp
+        tests/test_data_formats.cpp
+        tests/test_syntax_theme.cpp
+        tests/test_settings_session.cpp
+        tests/test_markdown_preview.cpp
+        tests/test_markdown_inline.cpp
+        tests/test_markdown_editing.cpp
+        tests/test_markdown_media.cpp
+        tests/test_markdown_chunk.cpp
+        tests/test_table.cpp
+        tests/test_services.cpp
         src/app/BuiltinThemes.cpp
         src/app/ThemeSystem.cpp
     )
