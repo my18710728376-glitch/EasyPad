@@ -21,6 +21,7 @@ namespace easypad
         bool markdown = false;              /**< true 时按 Markdown 预览版式排版；否则按等宽文本排版。 */
         std::string text;                   /**< 待打印文本（UTF-8，整篇或选区）。 */
         std::wstring baseDir;               /**< 文档所在目录，用于解析相对图片路径。 */
+        std::wstring bodyFontFamily;        /**< 正文字体与 Markdown 预览共用回退链。 */
         std::wstring codeFontFamily;        /**< 代码字体族；为空时使用 Consolas。 */
         PrintPageSettings settings;         /**< 纸张/边距/页眉页脚设置。 */
     };

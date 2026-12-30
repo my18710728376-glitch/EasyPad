@@ -480,6 +480,7 @@ namespace easypad
             : editor_->GetText();
         options.baseDir = document->path.empty() ? std::wstring() : ParentPathOf(document->path);
         const syntax::SyntaxHighlightSettings& highlightSettings = themeSystem_.HighlightSettings();
+        options.bodyFontFamily = fonts::family(fonts::Role::UI);
         options.codeFontFamily = text::utf8ToWide(
             fonts::resolveFamilyUtf8(highlightSettings.codeFont, fonts::Role::CODE));
         options.settings = host.settings;

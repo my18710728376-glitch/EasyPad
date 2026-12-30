@@ -12003,20 +12003,89 @@ namespace ZufyUI {
             if (!visible_ || !arrangedRect_.Contains(x, y)) return nullptr;
             return (EntryAt(x) >= 0) ? this : nullptr;   // 只在条目上捕获；空白处放行 → 标题栏可拖动
         }
+        void SetOpenOnHover(bool enabled) {
+            openOnHover_ = enabled;
+            if (!enabled) StopHover();
+        }
         void OnMouseMove(float x, float) override {
             int idx = EntryAt(x);
-            if (idx != hoverIndex_) { hoverIndex_ = idx; RequestRepaint(); }   // 仅悬停高亮，不自动展开
+            if (idx != hoverIndex_) { hoverIndex_ = idx; RequestRepaint(); }
+            if (!openOnHover_ || idx < 0 || idx == pointerIndex_ || !GetWindow()) return;
+            pointerIndex_ = idx;
+            if (idx == openIndex_ || (detail::g_activeMenu && openIndex_ < 0)) return;
+            pendingIndex_ = idx;
+            hoverSince_ = GetTickCount64();
+            StartHover();
         }
-        void OnMouseLeave() override { if (hoverIndex_ != -1) { hoverIndex_ = -1; RequestRepaint(); } }
+        void OnMouseLeave() override {
+            pointerIndex_ = pendingIndex_ = -1;
+            if (hoverIndex_ != -1) { hoverIndex_ = -1; RequestRepaint(); }
+        }
         void OnMouseDown(float x, float) override {
+            StopHover(); // Explicit clicks retain the usual click-to-toggle behavior.
             int idx = EntryAt(x); if (idx < 0) return;
-            if (openIndex_ == idx) { openIndex_ = -1; RequestRepaint(); detail::CloseAllOpenMenus(); }   // 再点同一项 → 收起
-            else OpenIndex(idx);
+            pointerIndex_ = idx;
+            if (openIndex_ == idx) { openIndex_ = -1; RequestRepaint(); detail::CloseAllOpenMenus(); }
+            else {
+                OpenIndex(idx);
+                if (openOnHover_ && openIndex_ >= 0) StartHover();
+            }
         }
         void ReleaseDeviceResources() override { bgBrush_.Reset(); textBrush_.Reset(); UIElement::ReleaseDeviceResources(); }
 
     private:
         struct Entry { std::wstring title; std::shared_ptr<Menu> menu; float x = 0, w = 0; };
+        bool openOnHover_ = false;
+        int pointerIndex_ = -1, pendingIndex_ = -1;
+        ULONGLONG hoverSince_ = 0, outsideSince_ = 0;
+        std::shared_ptr<Timer> hoverTimer_;
+        void StartHover() {
+            if (!hoverTimer_) {
+                hoverTimer_ = GetWindow()->CreateTimer(0);
+                hoverTimer_->Tick.connect([this]() { CheckHover(); });
+            }
+            hoverTimer_->Start(40);
+        }
+        void StopHover() {
+            if (hoverTimer_) hoverTimer_->Stop();
+            pendingIndex_ = -1;
+            outsideSince_ = 0;
+        }
+        void CheckHover() {
+            Window* owner = GetWindow();
+            POINT screen{};
+            if (!owner || GetForegroundWindow() != owner->GetHwnd() || !GetCursorPos(&screen)
+                || (openIndex_ < 0 && (detail::g_activeMenu || pendingIndex_ < 0))) {
+                StopHover();
+                return;
+            }
+            if (GetAsyncKeyState(VK_LBUTTON) & 0x8000) return;
+            POINT pt = screen;
+            ScreenToClient(owner->GetHwnd(), &pt);
+            const float scale = 96.0f / owner->GetDpiScale();
+            const float x = pt.x * scale;
+            const int idx = HitTest(x, pt.y * scale) ? EntryAt(x) : -1;
+            const auto now = GetTickCount64();
+            // Window suppresses ordinary hover events while a popup owns input.
+            if (openIndex_ >= 0 && idx != pendingIndex_) {
+                pendingIndex_ = idx == openIndex_ ? -1 : idx;
+                hoverSince_ = now;
+            }
+            if (idx >= 0 || detail::IsPointInActiveMenuPopup(screen)) {
+                outsideSince_ = 0;
+                if (idx >= 0 && idx == pendingIndex_ && now - hoverSince_ >= (openIndex_ < 0 ? 160u : 60u)) {
+                    pendingIndex_ = -1;
+                    OpenIndex(idx);
+                }
+                return;
+            }
+            // Allow crossing the gap to a popup or a nested submenu.
+            if (!outsideSince_) outsideSince_ = now;
+            if (now - outsideSince_ >= 240) {
+                StopHover();
+                if (openIndex_ >= 0) detail::CloseAllOpenMenus();
+            }
+        }
         int EntryAt(float x) {
             float lx = x - arrangedRect_.x;
             for (size_t i = 0; i < entries_.size(); ++i) if (lx >= entries_[i].x && lx < entries_[i].x + entries_[i].w) return (int)i;

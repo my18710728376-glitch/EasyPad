@@ -768,6 +768,7 @@ namespace easypad
         menuBar_ = std::make_shared<ZufyUI::MenuBar>();
         ZufyUI::Menu::DefaultFont = MakeFont(13.0f);
         menuBar_->SetFont(MakeFont(12.5f));
+        menuBar_->SetOpenOnHover(true);
 
         auto fileMenu = std::make_shared<ZufyUI::Menu>();
         fileMenu->AddItem(L"新建文本          Ctrl+N", [this]() { NewDocument(TextLanguage::PLAIN_TEXT); });

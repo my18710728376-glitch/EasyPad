@@ -7,6 +7,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -35,16 +36,16 @@ namespace easypad
     namespace
     {
         // ---------- 打印配色（固定浅色纸张版式，与深色界面主题解耦） ----------
-        constexpr uint32_t kTextColor = 0x303831;
-        constexpr uint32_t kSecondaryColor = 0x56635A;
-        constexpr uint32_t kAccentColor = 0x287A3D;
-        constexpr uint32_t kCodeTextColor = 0x4A6352;
-        constexpr uint32_t kCodeBackground = 0xF2F6F2;
-        constexpr uint32_t kInlineCodeBackground = 0xE8F0EA;
-        constexpr uint32_t kBorderColor = 0xD2DED4;
-        constexpr uint32_t kTableHeaderBackground = 0xF5F8F3;
-        constexpr uint32_t kTableZebraBackground = 0xF3F8F1;
-        constexpr uint32_t kHighlightBackground = 0xC7DCCD;   // 白底与强调色 26% 混合
+        constexpr uint32_t kTextColor = 0x202733;
+        constexpr uint32_t kSecondaryColor = 0x526074;
+        constexpr uint32_t kAccentColor = 0x1554AD;
+        constexpr uint32_t kCodeTextColor = 0x28354B;
+        constexpr uint32_t kCodeBackground = 0xF5F7FA;
+        constexpr uint32_t kInlineCodeBackground = 0xEAF0F8;
+        constexpr uint32_t kBorderColor = 0xC6D0DF;
+        constexpr uint32_t kTableHeaderBackground = 0xE8EFF9;
+        constexpr uint32_t kTableZebraBackground = 0xF7F9FC;
+        constexpr uint32_t kHighlightBackground = 0xFFE999;
 
         COLORREF RgbOf(uint32_t rgb)
         {
@@ -119,7 +120,7 @@ namespace easypad
                 logFont.lfItalic = italic ? TRUE : FALSE;
                 logFont.lfUnderline = underline ? TRUE : FALSE;
                 logFont.lfCharSet = DEFAULT_CHARSET;
-                logFont.lfQuality = DEFAULT_QUALITY;
+                logFont.lfQuality = ANTIALIASED_QUALITY;
                 const std::wstring& family = mono ? codeFamily_ : uiFamily_;
                 wcsncpy_s(logFont.lfFaceName, family.c_str(), _TRUNCATE);
                 FontEntry entry;
@@ -261,17 +262,18 @@ namespace easypad
         void FinishLineLayout(JobContext& ctx, PrintLineLayout& line)
         {
             int maxAscent = 0;
-            int maxHeight = 0;
+            int maxDescent = 0;
             int lineWidth = 0;
             for (const PrintPiece& piece : line.pieces)
             {
                 const TEXTMETRICW& tm = ctx.Metrics(piece.font);
                 maxAscent = std::max<int>(maxAscent, tm.tmAscent);
-                maxHeight = std::max<int>(maxHeight, tm.tmHeight + tm.tmExternalLeading);
+                maxDescent = std::max<int>(maxDescent, tm.tmDescent + tm.tmExternalLeading);
                 lineWidth = piece.x + piece.width;
             }
-            line.baseline = maxAscent;
-            line.height = std::max(maxHeight, maxAscent);
+            const int leading = (maxAscent + maxDescent) / 6;
+            line.baseline = maxAscent + leading / 2;
+            line.height = maxAscent + maxDescent + leading;
             line.lineWidth = lineWidth;
         }
 
@@ -442,7 +444,7 @@ namespace easypad
         struct RunStyleSpec
         {
             bool mono = false;
-            int pt10 = 105;
+            int pt10 = 110;
             bool bold = false;
             bool italic = false;
             bool underline = false;
@@ -482,8 +484,7 @@ namespace easypad
                 spec.color = RgbOf(kAccentColor);
                 break;
             case PreviewLineStyle::QUOTE:
-                spec.italic = true;
-                spec.color = RgbOf(kAccentColor);
+                spec.color = RgbOf(kSecondaryColor);
                 break;
             case PreviewLineStyle::DETAILS_SUMMARY:
                 spec.pt10 = 120;
@@ -514,9 +515,6 @@ namespace easypad
                 spec.color = RgbOf(kSecondaryColor);
                 break;
             case PreviewLineStyle::LIST_ITEM:
-                // 列表正文字号放大一号，与预览保持一致。
-                spec.pt10 = 115;
-                break;
             case PreviewLineStyle::PARAGRAPH:
             default:
                 break;
@@ -588,11 +586,11 @@ namespace easypad
                     spec.color = RgbOf(kAccentColor);
                     spec.pt10 = 85;
                 }
-                if (run.style.codeComment) spec.color = RgbOf(0x64776B);
+                if (run.style.codeComment) spec.color = RgbOf(0x53647A);
                 else if (run.style.codeKeyword) spec.color = RgbOf(0x1D4ED8);
                 else if (run.style.codeString) spec.color = RgbOf(0xB45309);
                 else if (run.style.codeNumber) spec.color = RgbOf(0xBE185D);
-                else if (run.style.codeProperty) spec.color = RgbOf(0x3D5A80);
+                else if (run.style.codeProperty) spec.color = RgbOf(0x6045A1);
                 if (run.style.code && line.style != PreviewLineStyle::CODE && !run.style.codeLabel)
                 {
                     background = RgbOf(kInlineCodeBackground);
@@ -603,8 +601,11 @@ namespace easypad
                 }
                 if (run.style.textColor != 0)
                 {
-                    const uint32_t backdrop = run.style.highlight
-                        ? kHighlightBackground : 0xFFFFFFu;
+                    const uint32_t backdrop = run.style.highlight ? kHighlightBackground
+                        : line.style == PreviewLineStyle::CODE ? kCodeBackground
+                        : run.style.code ? kInlineCodeBackground
+                        : line.style == PreviewLineStyle::TABLE_HEADER ? kTableHeaderBackground
+                        : 0xFFFFFFu;
                     spec.color = RgbOf(EnsureReadableContrast(run.style.textColor, backdrop));
                 }
                 if (run.style.math)
@@ -616,40 +617,34 @@ namespace easypad
                     // 已完成任务正文与预览一致置灰并保留删除线。
                     spec.color = RgbOf(kSecondaryColor);
                 }
-                if (run.style.marker && line.style == PreviewLineStyle::LIST_ITEM
-                    && run.text.find_first_of(L"\u2022\u25E6\u25AA") != std::wstring::npos)
+                // GDI 的等宽字体回退可能将中文替换成宋体，按文字类型分别测量和绘制。
+                const bool listMarker = run.style.marker && line.style == PreviewLineStyle::LIST_ITEM;
+                const auto isBullet = [listMarker](wchar_t ch) {
+                    return listMarker && IsBulletMarkerGlyph(ch);
+                };
+                const auto useMono = [&spec](wchar_t ch) {
+                    return spec.mono && !IsWideChar(ch);
+                };
+                for (std::size_t at = 0; at < run.text.size();)
                 {
-                    // 项目符号按行高中线绘制；缩进与尾随空格仍按正常基线排版。
-                    std::size_t at = 0;
-                    while (at < run.text.size())
+                    const bool bullet = isBullet(run.text[at]);
+                    const bool mono = useMono(run.text[at]);
+                    std::size_t end = at + 1;
+                    while (end < run.text.size() && isBullet(run.text[end]) == bullet
+                        && useMono(run.text[end]) == mono)
                     {
-                        const bool bullet = IsBulletMarkerGlyph(run.text[at]);
-                        std::size_t end = at + 1;
-                        while (end < run.text.size()
-                            && IsBulletMarkerGlyph(run.text[end]) == bullet)
-                        {
-                            ++end;
-                        }
-                        StyledRun piece;
-                        piece.text = run.text.substr(at, end - at);
-                        piece.font = fonts.Get(spec.mono, spec.pt10, spec.bold, spec.italic,
-                            spec.underline);
-                        piece.color = spec.color;
-                        piece.background = background;
-                        piece.strikethrough = spec.strikethrough;
-                        piece.centeredBullet = bullet;
-                        runs.push_back(std::move(piece));
-                        at = end;
+                        ++end;
                     }
-                    continue;
+                    StyledRun piece;
+                    piece.text = run.text.substr(at, end - at);
+                    piece.font = fonts.Get(mono, spec.pt10, spec.bold, spec.italic, spec.underline);
+                    piece.color = spec.color;
+                    piece.background = background;
+                    piece.strikethrough = spec.strikethrough;
+                    piece.centeredBullet = bullet;
+                    runs.push_back(std::move(piece));
+                    at = end;
                 }
-                StyledRun styled;
-                styled.text = run.text;
-                styled.font = fonts.Get(spec.mono, spec.pt10, spec.bold, spec.italic, spec.underline);
-                styled.color = spec.color;
-                styled.background = background;
-                styled.strikethrough = spec.strikethrough;
-                runs.push_back(std::move(styled));
             }
             return runs;
         }
@@ -1111,7 +1106,7 @@ namespace easypad
             const PreviewDocument& model, int contentWidth, int contentHeight)
         {
             std::vector<PrintItem> items;
-            const int bodyHeight = ctx.Metrics(ctx.fonts->Get(false, 105, false, false)).tmHeight;
+            const int bodyHeight = ctx.Metrics(ctx.fonts->Get(false, 110, false, false)).tmHeight;
             std::vector<int> tableAtLine(model.lines.size(), -1);
             std::vector<bool> tableCovered(model.lines.size(), false);
             for (std::size_t t = 0; t < model.tables.size(); ++t)
@@ -1434,8 +1429,7 @@ namespace easypad
             int dpi = 96;
             int pageWidth = 0;
             int pageHeight = 0;
-            bool spoolPages = true;   // true：调用 StartPage/EndPage（打印机 DC）；false：直接绘制（内存 DC）
-            int onlyPage = -1;        // >=0 时只绘制该页（按需单页渲染）
+            std::function<bool()> savePage;  // 逐页编码，整篇只排版一次。
         };
 
         /** @brief 渲染整个打印作业到设备上下文；成功返回页数，失败返回 -1。 */
@@ -1469,7 +1463,8 @@ namespace easypad
                 return -1;
             }
 
-            const std::wstring uiFamily = L"Microsoft YaHei UI";
+            const std::wstring uiFamily = options.bodyFontFamily.empty()
+                ? std::wstring(L"Microsoft YaHei UI") : options.bodyFontFamily;
             const std::wstring codeFamily = options.codeFontFamily.empty()
                 ? std::wstring(L"Consolas") : options.codeFontFamily;
             FontPool fonts(dpi, uiFamily, codeFamily);
@@ -1528,15 +1523,13 @@ namespace easypad
             const std::wstring jobTitle = options.title.empty()
                 ? std::wstring(L"EasyPad 文档") : options.title;
 
-            const bool spool = target == nullptr || target->spoolPages;
-            const int onlyPage = target != nullptr ? target->onlyPage : -1;
             for (int pageIndex = 0; pageIndex < totalPages; ++pageIndex)
             {
-                if (onlyPage >= 0 && pageIndex != onlyPage)
+                if (target)
                 {
-                    continue;
+                    PatBlt(hdc, 0, 0, pageWidth, pageHeight, WHITENESS);
                 }
-                if (spool && StartPage(hdc) <= 0)
+                else if (StartPage(hdc) <= 0)
                 {
                     error = L"开始打印页面失败。";
                     SelectObject(hdc, oldFont);
@@ -1558,9 +1551,9 @@ namespace easypad
                     y += items[i].height;
                 }
                 RestoreDC(hdc, saved);
-                if (spool && EndPage(hdc) <= 0)
+                if (target ? !target->savePage() : EndPage(hdc) <= 0)
                 {
-                    error = L"结束打印页面失败。";
+                    error = target ? L"PDF 页面图像编码失败。" : L"结束打印页面失败。";
                     SelectObject(hdc, oldFont);
                     return -1;
                 }
@@ -1571,68 +1564,52 @@ namespace easypad
 
         // ---------- 内置光栅 PDF 回退（系统未安装 Microsoft Print to PDF 时使用） ----------
 
-        /** @brief 将 HBITMAP（24bpp DIB）编码为 JPEG 字节。 */
-        bool EncodeJpegFromBitmap(HBITMAP bitmap, std::vector<unsigned char>& out)
+        // PNG 的 IDAT 数据可直接用于 PDF FlateDecode，避免 JPEG 在字形边缘产生色斑。
+        bool EncodePdfPage(Gdiplus::Bitmap& image, std::vector<unsigned char>& compressed)
         {
-            out.clear();
-            IStream* stream = nullptr;
-            if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) || stream == nullptr)
+            const CLSID pngEncoder = { 0x557cf406, 0x1a04, 0x11d3,
+                { 0x9a, 0x73, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e } };
+            Microsoft::WRL::ComPtr<IStream> stream;
+            if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream))
+                || image.Save(stream.Get(), &pngEncoder, nullptr) != Gdiplus::Ok)
             {
                 return false;
             }
-            bool ok = false;
+            LARGE_INTEGER zero{};
+            if (FAILED(stream->Seek(zero, STREAM_SEEK_SET, nullptr))) return false;
+            const auto read = [&](void* data, ULONG count)
             {
-                Gdiplus::Bitmap image(bitmap, nullptr);
-                CLSID clsid{};
-                UINT count = 0;
-                UINT size = 0;
-                Gdiplus::GetImageEncodersSize(&count, &size);
-                std::vector<unsigned char> infoBuffer(size);
-                auto* info = reinterpret_cast<Gdiplus::ImageCodecInfo*>(infoBuffer.data());
-                Gdiplus::GetImageEncoders(count, size, info);
-                for (UINT i = 0; i < count; ++i)
+                ULONG actual = 0;
+                return SUCCEEDED(stream->Read(data, count, &actual)) && actual == count;
+            };
+            // 校验 8 位、RGB、非隔行的 IHDR，跳过 CRC 和辅助数据块。
+            BYTE header[33]{};
+            if (!read(header, sizeof(header)) || std::memcmp(header + 12, "IHDR", 4)
+                || header[24] != 8 || header[25] != 2 || header[28] != 0) return false;
+            BYTE chunk[8]{};
+            while (read(chunk, sizeof(chunk)))
+            {
+                const ULONG length = (ULONG(chunk[0]) << 24) | (ULONG(chunk[1]) << 16)
+                    | (ULONG(chunk[2]) << 8) | chunk[3];
+                if (std::memcmp(chunk + 4, "IEND", 4) == 0) return !compressed.empty();
+                LARGE_INTEGER skip{};
+                skip.QuadPart = 4;
+                if (std::memcmp(chunk + 4, "IDAT", 4) == 0)
                 {
-                    if (wcscmp(info[i].MimeType, L"image/jpeg") == 0)
-                    {
-                        clsid = info[i].Clsid;
-                        break;
-                    }
+                    const auto offset = compressed.size();
+                    compressed.resize(offset + length);
+                    if (!read(compressed.data() + offset, length)) return false;
                 }
-                ULONG quality = 88;
-                Gdiplus::EncoderParameters params{};
-                params.Count = 1;
-                params.Parameter[0].Guid = Gdiplus::EncoderQuality;
-                params.Parameter[0].Type = Gdiplus::EncoderParameterValueTypeLong;
-                params.Parameter[0].NumberOfValues = 1;
-                params.Parameter[0].Value = &quality;
-                if (image.GetLastStatus() == Gdiplus::Ok
-                    && image.Save(stream, &clsid, &params) == Gdiplus::Ok)
-                {
-                    STATSTG stat{};
-                    if (SUCCEEDED(stream->Stat(&stat, STATFLAG_NONAME)))
-                    {
-                        const ULONG length = static_cast<ULONG>(stat.cbSize.QuadPart);
-                        out.resize(length);
-                        LARGE_INTEGER zero{};
-                        stream->Seek(zero, STREAM_SEEK_SET, nullptr);
-                        ULONG read = 0;
-                        if (length > 0)
-                        {
-                            stream->Read(out.data(), length, &read);
-                        }
-                        ok = length > 0 && read == length;
-                    }
-                }
+                else skip.QuadPart += length;
+                if (FAILED(stream->Seek(skip, STREAM_SEEK_CUR, nullptr))) return false;
             }
-            stream->Release();
-            return ok;
+            return false;
         }
 
-        /** @brief 不依赖打印驱动的 PDF 导出：每页按 200 DPI 离屏渲染为 JPEG 后嵌入标准 PDF。 */
         bool ExportPdfViaRaster(const PrintJobOptions& options, const std::wstring& outputPath,
             std::wstring& error)
         {
-            constexpr int kDpi = 200;
+            constexpr int kDpi = 300;
             const PaperDimensionsMm paper = GetPaperDimensionsMm(options.settings.paper);
             const int pageWidth = MmToPx(paper.width, kDpi);
             const int pageHeight = MmToPx(paper.height, kDpi);
@@ -1670,36 +1647,16 @@ namespace easypad
             info.dpi = kDpi;
             info.pageWidth = pageWidth;
             info.pageHeight = pageHeight;
-            info.spoolPages = false;
-            info.onlyPage = 0;
-            std::wstring renderError;
-            int totalPages = RenderPrintJob(memDc, options, renderError, &info);
-            std::vector<std::vector<unsigned char>> pageJpegs;
-            if (totalPages > 0)
+            std::vector<std::vector<unsigned char>> pageImages;
+            info.savePage = [&]()
             {
-                for (int page = 0; page < totalPages; ++page)
-                {
-                    std::memset(pixels, 0xFF, static_cast<std::size_t>(stride) * pageHeight);
-                    info.onlyPage = page;
-                    const int result = RenderPrintJob(memDc, options, renderError, &info);
-                    if (result <= 0)
-                    {
-                        totalPages = -1;
-                        break;
-                    }
-                    totalPages = result;
-                    std::vector<unsigned char> jpeg;
-                    if (!EncodeJpegFromBitmap(dib, jpeg))
-                    {
-                        SelectObject(memDc, oldBitmap);
-                        DeleteObject(dib);
-                        DeleteDC(memDc);
-                        error = L"PDF 页面图像编码失败。";
-                        return false;
-                    }
-                    pageJpegs.push_back(std::move(jpeg));
-                }
-            }
+                GdiFlush();
+                Gdiplus::Bitmap image(pageWidth, pageHeight, stride, PixelFormat24bppRGB,
+                    static_cast<BYTE*>(pixels));
+                return EncodePdfPage(image, pageImages.emplace_back());
+            };
+            std::wstring renderError;
+            const int totalPages = RenderPrintJob(memDc, options, renderError, &info);
             SelectObject(memDc, oldBitmap);
             DeleteObject(dib);
             DeleteDC(memDc);
@@ -1711,7 +1668,7 @@ namespace easypad
 
             const int widthPt = static_cast<int>(std::lround(paper.width / 25.4 * 72.0));
             const int heightPt = static_cast<int>(std::lround(paper.height / 25.4 * 72.0));
-            const int pageCount = static_cast<int>(pageJpegs.size());
+            const int pageCount = static_cast<int>(pageImages.size());
             const int objectCount = 2 + pageCount * 3;
             std::string pdf;
             pdf.reserve(static_cast<std::size_t>(pageCount) * 256 * 1024);
@@ -1747,12 +1704,14 @@ namespace easypad
                     + std::to_string(imageObj) + " 0 R >> >> /Contents "
                     + std::to_string(contentObj) + " 0 R >>\nendobj\n";
                 beginObject(imageObj);
-                const std::vector<unsigned char>& jpeg = pageJpegs[static_cast<std::size_t>(i)];
+                const std::vector<unsigned char>& compressed = pageImages[static_cast<std::size_t>(i)];
                 pdf += "<< /Type /XObject /Subtype /Image /Width " + std::to_string(pageWidth)
                     + " /Height " + std::to_string(pageHeight)
-                    + " /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length "
-                    + std::to_string(jpeg.size()) + " >>\nstream\n";
-                pdf.append(reinterpret_cast<const char*>(jpeg.data()), jpeg.size());
+                    + " /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode "
+                    + "/DecodeParms << /Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns "
+                    + std::to_string(pageWidth) + " >> /Length "
+                    + std::to_string(compressed.size()) + " >>\nstream\n";
+                pdf.append(reinterpret_cast<const char*>(compressed.data()), compressed.size());
                 pdf += "\nendstream\nendobj\n";
                 beginObject(contentObj);
                 const std::string content = "q " + std::to_string(widthPt) + " 0 0 "
