@@ -1197,7 +1197,8 @@ namespace easypad
         }
         const SourceLine& line = lines[lineIndex];
         const std::string_view view = sourceLineView(markdown, line);
-        if (isBlankView(view) || isSetextUnderline(view))
+        if (isBlankView(view)
+            || (isSetextUnderline(view) && !parseListMarkerInfo(view).valid))
         {
             return result;
         }

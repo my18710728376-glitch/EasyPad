@@ -1,6 +1,7 @@
 #include "MarkdownPreview.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <deque>
 #include <string_view>
@@ -2113,7 +2114,97 @@ namespace easypad
 
     namespace
     {
-        // md4c 不为段落间的空行发出回调。按真实行首恢复空行，并复用相邻的排版间隔。
+        /** @brief 识别仅含列表标记且正文为空的源行，供预览补出可继续输入的空列表项。 */
+        struct EmptyListLineInfo
+        {
+            bool valid = false;
+            std::size_t indentLen = 0;
+            std::size_t markerEnd = 0;
+            std::wstring markerText;
+        };
+
+        EmptyListLineInfo detectEmptyListLine(std::string_view line)
+        {
+            EmptyListLineInfo info;
+            std::size_t index = 0;
+            while (index < line.size() && (line[index] == ' ' || line[index] == '\t'))
+            {
+                ++index;
+            }
+            info.indentLen = index;
+            if (index >= line.size())
+            {
+                return info;
+            }
+            std::size_t at = index;
+            if (line[at] == '-' || line[at] == '*' || line[at] == '+')
+            {
+                if (at + 1 >= line.size()
+                    || (line[at + 1] != ' ' && line[at + 1] != '\t'))
+                {
+                    return info;
+                }
+                ++at;
+                while (at < line.size() && (line[at] == ' ' || line[at] == '\t'))
+                {
+                    ++at;
+                }
+                if (at + 2 < line.size() && line[at] == '['
+                    && (line[at + 1] == ' ' || line[at + 1] == 'x' || line[at + 1] == 'X')
+                    && line[at + 2] == ']')
+                {
+                    at += 3;
+                    while (at < line.size() && (line[at] == ' ' || line[at] == '\t'))
+                    {
+                        ++at;
+                    }
+                    info.markerText = L"\u2610 ";
+                }
+                else
+                {
+                    info.markerText = L"\u2022 ";
+                }
+            }
+            else if (std::isdigit(static_cast<unsigned char>(line[at])))
+            {
+                while (at < line.size()
+                    && std::isdigit(static_cast<unsigned char>(line[at])) && at - index < 9)
+                {
+                    ++at;
+                }
+                if (at >= line.size() || (line[at] != '.' && line[at] != ')'))
+                {
+                    return info;
+                }
+                ++at;
+                if (at < line.size() && line[at] != ' ' && line[at] != '\t')
+                {
+                    return info;
+                }
+                while (at < line.size() && (line[at] == ' ' || line[at] == '\t'))
+                {
+                    ++at;
+                }
+                info.markerText = text::utf8ToWide(std::string(line.substr(index, at - index)));
+            }
+            else
+            {
+                return info;
+            }
+            for (std::size_t i = at; i < line.size(); ++i)
+            {
+                if (line[i] != ' ' && line[i] != '\t')
+                {
+                    return info;
+                }
+            }
+            info.valid = true;
+            info.markerEnd = at;
+            return info;
+        }
+
+        // md4c 不为段落间的空行发出回调，也不为仅有列表标记的空项生成行。
+        // 按真实行首恢复空行与空列表项，并复用相邻的排版间隔。
         // 用零长度源码范围标记可编辑的空段落，区别于解析器生成的装饰性 BLANK。
         void restoreEditableLines(PreviewDocument& doc, const std::string& source, bool lastChunk)
         {
@@ -2124,25 +2215,83 @@ namespace easypad
             auto restoreBefore = [&](std::size_t end, bool includeEnd)
             {
                 if (end < scanned || end > source.size()) return;
-                std::vector<std::size_t> starts;
-                if (includeEnd) starts.push_back(end);
-                while (end > scanned && source[end - 1] == '\n')
-                {
-                    std::size_t pos = end - 1;
-                    if (pos > 0 && source[pos - 1] == '\r') --pos;
-                    while (pos > scanned && (source[pos - 1] == ' ' || source[pos - 1] == '\t')) --pos;
-                    if (pos && source[pos - 1] != '\n') break;
-                    starts.push_back(pos);
-                    end = pos;
-                }
-                if (starts.empty()) return;
-                if (!lines.empty() && lines.back().style == PreviewLineStyle::BLANK
-                    && lines.back().runs.empty()) lines.pop_back();
-                for (auto it = starts.rbegin(); it != starts.rend(); ++it)
+                std::vector<std::pair<std::size_t, PreviewLine>> entries;
+                if (includeEnd)
                 {
                     PreviewLine blank;
-                    blank.sourceStart = blank.sourceEnd = *it;
-                    lines.push_back(std::move(blank));
+                    blank.sourceStart = blank.sourceEnd = end;
+                    entries.push_back({ end, std::move(blank) });
+                }
+                while (end > scanned && source[end - 1] == '\n')
+                {
+                    const std::size_t lineEnd = end - 1;
+                    const std::size_t contentEnd = lineEnd > 0 && source[lineEnd - 1] == '\r'
+                        ? lineEnd - 1 : lineEnd;
+                    std::size_t lineStart = contentEnd;
+                    while (lineStart > scanned && source[lineStart - 1] != '\n')
+                    {
+                        --lineStart;
+                    }
+                    const std::string_view view(source.data() + lineStart,
+                        contentEnd - lineStart);
+                    const EmptyListLineInfo listInfo = detectEmptyListLine(view);
+                    if (listInfo.valid)
+                    {
+                        PreviewLine item;
+                        item.style = PreviewLineStyle::LIST_ITEM;
+                        item.sourceStart = lineStart;
+                        item.sourceEnd = contentEnd;
+                        const std::size_t markerStart = lineStart + listInfo.indentLen;
+                        if (listInfo.indentLen > 0)
+                        {
+                            PreviewRun indentRun;
+                            indentRun.text = text::utf8ToWide(
+                                std::string(view.substr(0, listInfo.indentLen)));
+                            indentRun.sourceStart = lineStart;
+                            indentRun.sourceEnd = markerStart;
+                            item.runs.push_back(std::move(indentRun));
+                        }
+                        PreviewRun markerRun;
+                        markerRun.text = listInfo.markerText;
+                        markerRun.style.marker = true;
+                        markerRun.sourceStart = markerStart;
+                        markerRun.sourceEnd = lineStart + listInfo.markerEnd;
+                        item.runs.push_back(std::move(markerRun));
+                        entries.push_back({ lineStart, std::move(item) });
+                        end = lineStart;
+                        continue;
+                    }
+                    if (view.find_first_not_of(" \t") != std::string_view::npos)
+                    {
+                        break;
+                    }
+                    std::size_t blankStart = contentEnd;
+                    while (blankStart > lineStart
+                        && (source[blankStart - 1] == ' ' || source[blankStart - 1] == '\t'))
+                    {
+                        --blankStart;
+                    }
+                    if (blankStart && source[blankStart - 1] != '\n')
+                    {
+                        break;
+                    }
+                    PreviewLine blank;
+                    blank.sourceStart = blank.sourceEnd = blankStart;
+                    entries.push_back({ blankStart, std::move(blank) });
+                    end = blankStart;
+                }
+                if (entries.empty()) return;
+                std::sort(entries.begin(), entries.end(),
+                    [](const auto& left, const auto& right) { return left.first < right.first; });
+                if (!lines.empty() && lines.back().style == PreviewLineStyle::BLANK
+                    && lines.back().runs.empty())
+                {
+                    lines.pop_back();
+                }
+                for (auto& [offset, restored] : entries)
+                {
+                    (void)offset;
+                    lines.push_back(std::move(restored));
                 }
             };
 

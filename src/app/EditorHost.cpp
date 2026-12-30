@@ -2115,31 +2115,38 @@ namespace easypad
         {
             return false;
         }
-
         const std::size_t caret = static_cast<std::size_t>(
             SendMessageW(sciWindow_, SCI_GETCURRENTPOS, 0, 0));
-        const int line = static_cast<int>(
-            SendMessageW(sciWindow_, SCI_LINEFROMPOSITION, caret, 0));
-        const std::size_t lineStart = static_cast<std::size_t>(
-            SendMessageW(sciWindow_, SCI_POSITIONFROMLINE, static_cast<WPARAM>(line), 0));
-        const std::size_t lineEnd = static_cast<std::size_t>(
-            SendMessageW(sciWindow_, SCI_GETLINEENDPOSITION, static_cast<WPARAM>(line), 0));
+        return HandleListEnterAt(caret);
+    }
 
-        const std::string lineText = GetRange(lineStart, lineEnd);
-        const std::size_t relativeCaret = caret >= lineStart ? caret - lineStart : 0;
-        const ListEnterResult result = continueListOnEnter(lineText, relativeCaret);
-        if (!result.handled)
+    bool EditorHost::HandleListEnterAt(std::size_t caret)
+    {
+        if (sciWindow_ == nullptr)
+        {
+            return false;
+        }
+
+        const std::string text = GetText();
+        const ListEnterResult result = continueListOnEnter(text, caret);
+        if (!result.handled || result.replaceFrom > result.replaceTo
+            || result.replaceTo > text.size())
         {
             return false;
         }
 
         SendMessageW(sciWindow_, SCI_BEGINUNDOACTION, 0, 0);
-        ReplaceRange(lineStart + result.replaceFrom, lineStart + result.replaceTo, result.insert);
+        ReplaceRange(result.replaceFrom, result.replaceTo, result.insert);
         SendMessageW(sciWindow_, SCI_ENDUNDOACTION, 0, 0);
-        const std::size_t newPosition = lineStart + result.replaceFrom + result.insert.size();
+        const std::size_t newPosition = result.replaceFrom + result.insert.size();
         SendMessageW(sciWindow_, SCI_GOTOPOS, newPosition, 0);
         SendMessageW(sciWindow_, SCI_SCROLLCARET, 0, 0);
         return true;
+    }
+
+    void EditorHost::FlushPendingListRenumber()
+    {
+        ApplyPendingOrderedListRenumber();
     }
 
     void EditorHost::IndentWithTab(bool backward)

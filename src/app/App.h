@@ -232,12 +232,15 @@ namespace easypad
         void DeletePreviewTableSelection(bool rows, bool columns);
         /** @brief 单击预览表格中的单元格：权限检查通过后进入单元格原地编辑。 */
         void OnPreviewTableCellClicked(int tableId, int row, int column);
-        /** @brief 在预览普通文本行上启动行内直接编辑（非块级卡片）。 */
-        void StartInlineLineEdit(std::size_t sourceOffset, int previewLine);
+        /** @brief 在预览普通文本行上启动行内直接编辑（非块级卡片）；rawSource=true 时整行显示包括块级前缀的源码。 */
+        void StartInlineLineEdit(std::size_t sourceOffset, int previewLine,
+            bool rawSource = false, int caretPosition = -1);
         /** @brief 在预览中只把点击处的行内片段（普通文本 / 高亮 / 链接等）切换为源码编辑。 */
         bool SyncInlineSpanEdit(const std::string& markdown, int previewLine);
         void StartInlineSpanEdit(const std::string& markdown, const MarkdownInlineEditSpan& span,
             std::size_t clickSourceOffset, int previewLine);
+        /** @brief 行内编辑态的方向键跨片段导航：离开当前块并自动进入相邻块（特殊块进入源码态）。 */
+        bool NavigateInlineEdit(int dx, int dy);
         /** @brief 行内编辑框开头继续退格：整行清空后删除换行并定位到上一行末尾。 */
         bool HandleInlineBackspaceAtStart();
         /** @brief 结构编辑后重开光标所在位置的行内片段编辑；无法定位时返回 false。 */
@@ -398,7 +401,10 @@ namespace easypad
         void StartInlineMathEdit(const MarkdownMathRange& range);
         void StartInlineMermaidEdit(const MarkdownMermaidRange& range);
         /** @brief 退出内联编辑并写回草稿；返回写回造成的源码长度变化量。 */
-        std::ptrdiff_t FinishInlineObjectEdit();
+        std::ptrdiff_t FinishInlineObjectEdit(bool deferPreview = false);
+        /** @brief 行内实时编辑中的回车列表续写：复用源码编辑模式的续写与重排逻辑。 */
+        bool HandleInlineListEnter(const std::wstring& draft, std::size_t pos);
+
         /** @brief 丢弃内联编辑状态（目标对象已消失时使用），不写回、不重建预览。 */
         void AbandonInlineObjectEdit();
         /** @brief 内联源码编辑框内容变化：刷新实时预览卡片与校验结果。 */
@@ -562,6 +568,11 @@ namespace easypad
             bool spanEdit = false;
             bool spanPlain = false;
             std::size_t spanAnchor = std::string::npos;
+            /** @brief 当前编辑块覆盖的预览行范围与渲染列范围（供方向键跨块导航定位）。 */
+            int previewFirstLine = -1;
+            int previewLastLine = -1;
+            int spanFirstColumn = 0;
+            int spanLastColumn = 0;
             /** @brief 行内编辑时保留在行首的块级前缀（标题 / 列表 / 引用 / 任务 / 脚注）。 */
             std::string linePrefix;
             /** @brief 行内编辑的源行类型与视觉参数，用于让编辑框保持与预览正文一致的外观。 */

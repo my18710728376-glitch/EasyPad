@@ -593,7 +593,8 @@ namespace easypad
         }
     }
 
-    void App::StartInlineLineEdit(std::size_t sourceOffset, int previewLine)
+    void App::StartInlineLineEdit(std::size_t sourceOffset, int previewLine,
+        bool rawSource, int caretPosition)
     {
         if (!editor_ || !inlineSourceEdit_ || !previewEdit_ || !previewCard_
             || !previewCard_->IsVisible() || inlineEdit_.active)
@@ -611,6 +612,27 @@ namespace easypad
         {
             line.valid = true;
             line.lineStart = line.contentStart = line.lineEnd = sourceOffset;
+        }
+        // 空列表项退出后留下的缩进空格行：隐藏缩进前缀并允许继续输入普通正文。
+        if (!line.valid && sourceOffset <= markdown.size()
+            && (sourceOffset == 0 || markdown[sourceOffset - 1] == '\n'))
+        {
+            const std::size_t eol = markdown.find_first_of("\r\n", sourceOffset);
+            const std::size_t end = eol == std::string::npos ? markdown.size() : eol;
+            bool blankWhitespace = end > sourceOffset;
+            for (std::size_t i = sourceOffset; i < end && blankWhitespace; ++i)
+            {
+                blankWhitespace = markdown[i] == ' ' || markdown[i] == '\t';
+            }
+            if (blankWhitespace)
+            {
+                line.valid = true;
+                line.kind = MarkdownEditBlockKind::PARAGRAPH;
+                line.lineStart = sourceOffset;
+                line.contentStart = end;
+                line.lineEnd = end;
+                line.prefix = markdown.substr(sourceOffset, end - sourceOffset);
+            }
         }
         if (!line.valid)
         {
@@ -638,29 +660,39 @@ namespace easypad
             lineInset = preview->InlineLinePrefixWidth(firstLine);
         }
 
+        const bool useRawSource = rawSource && !line.prefix.empty();
         inlineEdit_ = InlineObjectEditState{};
         inlineEdit_.active = true;
         inlineEdit_.lineEdit = true;
         inlineEdit_.sourceStart = line.lineStart;
         inlineEdit_.sourceEnd = line.lineEnd;
         inlineEdit_.afterTable = afterTable;
-        inlineEdit_.linePrefix = line.prefix;
-        inlineEdit_.lineKind = line.kind;
-        inlineEdit_.lineHeadingLevel = meta.headingLevel;
-        inlineEdit_.lineInset = lineInset;
-        inlineEdit_.lineCheckedTask = meta.checkedTask;
+        inlineEdit_.linePrefix = useRawSource ? std::string() : line.prefix;
+        inlineEdit_.lineKind = useRawSource ? MarkdownEditBlockKind::PARAGRAPH : line.kind;
+        inlineEdit_.lineHeadingLevel = useRawSource ? 0 : meta.headingLevel;
+        inlineEdit_.lineInset = useRawSource ? 0.0f : lineInset;
+        inlineEdit_.lineCheckedTask = useRawSource ? false : meta.checkedTask;
+        inlineEdit_.previewFirstLine = firstLine;
+        inlineEdit_.previewLastLine = lastLine;
+        inlineEdit_.spanFirstColumn = 0;
+        inlineEdit_.spanLastColumn = 0;
         StyleInlineSourceEditor();
+        const std::wstring draft = text::utf8ToWide(useRawSource
+            ? markdown.substr(line.lineStart, line.lineEnd - line.lineStart)
+            : markdown.substr(line.contentStart, line.lineEnd - line.contentStart));
         inlineUpdatingSource_ = true;
-        inlineSourceEdit_->SetPlainText(text::utf8ToWide(
-            markdown.substr(line.contentStart, line.lineEnd - line.contentStart)));
-        inlineSourceEdit_->SetCursorPosition(
-            static_cast<int>(inlineSourceEdit_->GetText().size()));
+        inlineSourceEdit_->SetPlainText(draft);
+        const int caret = caretPosition >= 0
+            ? std::clamp(caretPosition, 0, static_cast<int>(draft.size()))
+            : static_cast<int>(draft.size());
+        inlineSourceEdit_->SetCursorPosition(caret);
         inlineUpdatingSource_ = false;
         inlineSourceEdit_->SetVisible(true);
         if (auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_))
         {
-            preview->BeginInlineLineEdit(firstLine, lastLine, lineInset,
-                line.kind == MarkdownEditBlockKind::QUOTE ? 6.0f : 0.0f);
+            preview->BeginInlineLineEdit(firstLine, lastLine,
+                useRawSource ? 0.0f : lineInset,
+                !useRawSource && line.kind == MarkdownEditBlockKind::QUOTE ? 6.0f : 0.0f);
         }
         PostMessageW(window_.GetHwnd(), kFocusInlineEditorMessage, 0, 0);
     }
@@ -708,7 +740,16 @@ namespace easypad
                 && state.spanAnchor < hit->sourceEnd)))
             {
                 const bool unchangedPlain = state.spanPlain && previewLine >= 0;
-                return preview->BeginInlineSpanEdit(line, first, last - first, *hit, unchangedPlain);
+                const bool begun = preview->BeginInlineSpanEdit(line, first, last - first, *hit,
+                    unchangedPlain);
+                if (begun)
+                {
+                    inlineEdit_.previewFirstLine = line;
+                    inlineEdit_.previewLastLine = line;
+                    inlineEdit_.spanFirstColumn = first;
+                    inlineEdit_.spanLastColumn = last;
+                }
+                return begun;
             }
         }
         return false;
@@ -741,6 +782,696 @@ namespace easypad
             return;
         }
         PostMessageW(window_.GetHwnd(), kFocusInlineEditorMessage, 0, 0);
+    }
+
+    bool App::NavigateInlineEdit(int dx, int dy)
+    {
+        if (!inlineEdit_.active || !(inlineEdit_.lineEdit || inlineEdit_.spanEdit)
+            || !editor_ || !previewEdit_ || !inlineSourceEdit_ || !wysiwygEnabled_)
+        {
+            return false;
+        }
+        TextDocument* document = ActiveDocument();
+        if (document == nullptr || document->language != TextLanguage::MARKDOWN)
+        {
+            return false;
+        }
+        auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_);
+        if (!preview)
+        {
+            return false;
+        }
+        if ((dx == 0) == (dy == 0))
+        {
+            return false;
+        }
+
+        const InlineObjectEditState state = inlineEdit_;
+        const std::string markdownBefore = editor_->GetText();
+        const int draftPos = inlineSourceEdit_->GetCursorPosition();
+        if (state.sourceStart == std::string::npos || state.sourceEnd == std::string::npos
+            || state.sourceEnd > markdownBefore.size() || state.sourceStart > state.sourceEnd)
+        {
+            return false;
+        }
+
+        // 判断片段内是否有可见（非空白）内容，避免把纯空白片段当成导航目标。
+        const auto hasVisibleContent = [](const std::string& markdown,
+            const MarkdownInlineEditSpan& span) -> bool
+        {
+            const std::size_t end = std::min(span.contentEnd, markdown.size());
+            for (std::size_t i = span.contentStart; i < end; ++i)
+            {
+                const char ch = markdown[i];
+                if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n')
+                {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        // 普通文本片段只保留两侧无意义的排版空白，避免进入时把分隔空格带进编辑框。
+        const auto normalizeSpan = [](const std::string& markdown, MarkdownInlineEditSpan span)
+        {
+            if (span.kind != MarkdownInlineEditKind::PLAIN || span.start >= markdown.size())
+            {
+                return span;
+            }
+            span.end = std::min(span.end, markdown.size());
+            while (span.start < span.end
+                && (markdown[span.start] == ' ' || markdown[span.start] == '\t'))
+            {
+                ++span.start;
+            }
+            while (span.end > span.start
+                && (markdown[span.end - 1] == ' ' || markdown[span.end - 1] == '\t'))
+            {
+                --span.end;
+            }
+            span.contentStart = span.start;
+            span.contentEnd = span.end;
+            return span;
+        };
+
+        // 在当前预览中查找源码偏移对应的预览行。
+        const auto previewLineForAnchor = [this](std::size_t offset) -> int
+        {
+            for (const auto& [line, anchor] : previewLineSourceOffsets_)
+            {
+                if (anchor == offset)
+                {
+                    return line;
+                }
+            }
+            return -1;
+        };
+
+        // 针对带块级前缀的源行定位其预览行（锚点可能指向正文起点而非行首）。
+        const auto previewLineForSourceLine = [this](std::size_t lineStart,
+            std::size_t lineEnd) -> int
+        {
+            for (const auto& [line, anchor] : previewLineSourceOffsets_)
+            {
+                if (anchor == lineStart || (anchor >= lineStart && anchor <= lineEnd
+                    && anchor != std::string::npos))
+                {
+                    return line;
+                }
+            }
+            if (auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_))
+            {
+                for (int line = 0; line < preview->LineCount(); ++line)
+                {
+                    for (const auto& run : preview->GetRichLineRuns(line))
+                    {
+                        if (run.sourceStart != std::string::npos
+                            && run.sourceStart >= lineStart && run.sourceStart <= lineEnd)
+                        {
+                            return line;
+                        }
+                    }
+                }
+            }
+            return -1;
+        };
+
+        // 保持输入焦点在新进入的行内编辑框上，并确保目标行可见。
+        const auto settleFocus = [this]() -> bool
+        {
+            if (inlineEdit_.active && inlineSourceEdit_ && inlineSourceEdit_->IsVisible())
+            {
+                if (auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_))
+                {
+                    preview->EnsureInlineEditorVisible();
+                }
+                window_.FocusElement(inlineSourceEdit_.get());
+            }
+            return true;
+        };
+
+        // 按源码方向查找相邻的可编辑片段（或可编辑空行）。
+        const auto findHorizontalTarget = [&](const std::string& markdown, std::size_t from,
+            int direction, MarkdownInlineEditSpan& outSpan, std::size_t& outCaret,
+            std::size_t& outBlankLine, std::size_t& outSourceLine) -> bool
+        {
+            outSpan = {};
+            outCaret = std::string::npos;
+            outBlankLine = std::string::npos;
+            outSourceLine = std::string::npos;
+            if (markdown.empty())
+            {
+                return false;
+            }
+            if (direction > 0)
+            {
+                std::size_t pos = std::min(from, markdown.size());
+                while (pos < markdown.size())
+                {
+                    const char ch = markdown[pos];
+                    if (ch == '\r' || ch == '\n')
+                    {
+                        pos += (ch == '\r' && pos + 1 < markdown.size()
+                            && markdown[pos + 1] == '\n') ? 2 : 1;
+                        if (pos >= markdown.size())
+                        {
+                            break;
+                        }
+                        std::size_t lineEnd = pos;
+                        while (lineEnd < markdown.size() && markdown[lineEnd] != '\n'
+                            && markdown[lineEnd] != '\r')
+                        {
+                            ++lineEnd;
+                        }
+                        bool blank = true;
+                        for (std::size_t i = pos; i < lineEnd; ++i)
+                        {
+                            if (markdown[i] != ' ' && markdown[i] != '\t')
+                            {
+                                blank = false;
+                                break;
+                            }
+                        }
+                        if (blank && lineEnd == pos)
+                        {
+                            outBlankLine = pos;
+                            return previewLineForAnchor(pos) >= 0;
+                        }
+                        if (blank)
+                        {
+                            pos = lineEnd;
+                            continue;
+                        }
+                        continue;
+                    }
+                    const MarkdownInlineEditSpan span = findMarkdownInlineEditSpanAt(markdown, pos);
+                    if (span.valid && span.end > span.start)
+                    {
+                        const MarkdownInlineEditSpan target = normalizeSpan(markdown, span);
+                        if (target.end > target.start && hasVisibleContent(markdown, target))
+                        {
+                            if (target.start < from)
+                            {
+                                // 已越过当前编辑块：跳过旧块继续向前寻找。
+                                pos = std::max(pos + 1, span.end);
+                                continue;
+                            }
+                            const MarkdownEditableLine line = findEditableMarkdownLineAt(markdown,
+                                target.start);
+                            if (line.valid && !line.prefix.empty() && target.end <= line.lineEnd)
+                            {
+                                outSourceLine = line.lineStart;
+                                return true;
+                            }
+                            outSpan = target;
+                            outCaret = std::clamp(pos, target.start, target.end);
+                            return true;
+                        }
+                        pos = std::max(pos + 1, span.end);
+                        continue;
+                    }
+                    ++pos;
+                }
+                return false;
+            }
+
+            if (from == 0)
+            {
+                return false;
+            }
+            std::size_t pos = std::min(from, markdown.size()) - 1;
+            while (true)
+            {
+                const char ch = markdown[pos];
+                if (ch == '\r' || ch == '\n')
+                {
+                    if (pos == 0)
+                    {
+                        break;
+                    }
+                    --pos;
+                    continue;
+                }
+                const MarkdownInlineEditSpan span = findMarkdownInlineEditSpanAt(markdown, pos);
+                if (span.valid && span.end > span.start)
+                {
+                    const MarkdownInlineEditSpan target = normalizeSpan(markdown, span);
+                    if (target.end > target.start && hasVisibleContent(markdown, target))
+                    {
+                        if (target.end > from)
+                        {
+                            // 越过当前编辑块起点：继续向文档开头寻找。
+                            if (pos == 0)
+                            {
+                                break;
+                            }
+                            --pos;
+                            continue;
+                        }
+                        const MarkdownEditableLine line = findEditableMarkdownLineAt(markdown,
+                            target.start);
+                        if (line.valid && !line.prefix.empty() && target.end <= line.lineEnd)
+                        {
+                            outSourceLine = line.lineStart;
+                            return true;
+                        }
+                        outSpan = target;
+                        outCaret = std::clamp(pos + 1, target.start, target.end);
+                        return true;
+                    }
+                }
+                if (pos == 0)
+                {
+                    break;
+                }
+                --pos;
+            }
+            return false;
+        };
+
+        // 判断预览行是否包含可编辑目标（用于方向键越界前的预检查，避免在文档边界误退出编辑）。
+        const auto lineHasTarget = [&](int line) -> bool
+        {
+            if (line < 0 || line >= preview->LineCount())
+            {
+                return false;
+            }
+            for (const auto& run : preview->GetRichLineRuns(line))
+            {
+                if (!run.markerPrefix && !run.taskCheckbox && !run.text.empty()
+                    && run.sourceStart != std::string::npos
+                    && run.sourceStart < run.sourceEnd && run.sourceEnd <= markdownBefore.size())
+                {
+                    return true;
+                }
+            }
+            const auto anchorIt = previewLineSourceOffsets_.find(line);
+            if (anchorIt == previewLineSourceOffsets_.end()
+                || anchorIt->second == std::string::npos
+                || anchorIt->second > markdownBefore.size())
+            {
+                return false;
+            }
+            const std::size_t anchor = anchorIt->second;
+            if (anchor < markdownBefore.size()
+                && (markdownBefore[anchor] == '\n' || markdownBefore[anchor] == '\r')
+                && (anchor == 0 || markdownBefore[anchor - 1] == '\n'))
+            {
+                return true;   // 空行
+            }
+            return findEditableMarkdownLineAt(markdownBefore,
+                std::min(anchor, markdownBefore.empty() ? 0 : markdownBefore.size() - 1)).valid;
+        };
+
+        // 横向移动：左右跨片段。
+        if (dx != 0)
+        {
+            if (dx < 0)
+            {
+                MarkdownInlineEditSpan probeSpan;
+                std::size_t probeCaret = std::string::npos;
+                std::size_t probeBlank = std::string::npos;
+                std::size_t probeSourceLine = std::string::npos;
+                if (!findHorizontalTarget(markdownBefore, state.sourceStart, -1,
+                        probeSpan, probeCaret, probeBlank, probeSourceLine))
+                {
+                    return true;   // 已到文档开头：保持编辑不退出
+                }
+                FinishInlineObjectEdit();
+                const std::string markdown = editor_->GetText();
+                if (probeSourceLine != std::string::npos && !markdown.empty())
+                {
+                    const MarkdownEditableLine line = findEditableMarkdownLineAt(markdown,
+                        std::min(probeSourceLine, markdown.size() - 1));
+                    const int targetLine = line.valid
+                        ? previewLineForSourceLine(line.lineStart, line.lineEnd) : -1;
+                    if (line.valid && targetLine >= 0)
+                    {
+                        StartInlineLineEdit(line.lineStart, targetLine, true);
+                    }
+                }
+                else if (probeBlank != std::string::npos)
+                {
+                    const int targetLine = previewLineForAnchor(probeBlank);
+                    if (targetLine >= 0)
+                    {
+                        StartInlineLineEdit(probeBlank, targetLine);
+                    }
+                }
+                else if (probeSpan.end <= markdown.size())
+                {
+                    StartInlineSpanEdit(markdown, probeSpan, probeCaret, -1);
+                }
+                return settleFocus();
+            }
+
+            MarkdownInlineEditSpan probeSpan;
+            std::size_t probeCaret = std::string::npos;
+            std::size_t probeBlank = std::string::npos;
+            std::size_t probeSourceLine = std::string::npos;
+            if (!findHorizontalTarget(markdownBefore, state.sourceEnd, 1,
+                    probeSpan, probeCaret, probeBlank, probeSourceLine))
+            {
+                return true;   // 没有后续可编辑目标：保持编辑不退出
+            }
+            const std::ptrdiff_t delta = FinishInlineObjectEdit();
+            const std::string markdown = editor_->GetText();
+            const std::ptrdiff_t shiftedEnd = static_cast<std::ptrdiff_t>(state.sourceEnd) + delta;
+            if (shiftedEnd < 0 || shiftedEnd > static_cast<std::ptrdiff_t>(markdown.size()))
+            {
+                return settleFocus();
+            }
+            MarkdownInlineEditSpan targetSpan;
+            std::size_t targetCaret = std::string::npos;
+            std::size_t targetBlank = std::string::npos;
+            std::size_t targetSourceLine = std::string::npos;
+            if (!findHorizontalTarget(markdown, static_cast<std::size_t>(shiftedEnd), 1,
+                    targetSpan, targetCaret, targetBlank, targetSourceLine))
+            {
+                return settleFocus();
+            }
+            if (targetSourceLine != std::string::npos && !markdown.empty())
+            {
+                const MarkdownEditableLine line = findEditableMarkdownLineAt(markdown,
+                    std::min(targetSourceLine, markdown.size() - 1));
+                const int targetLine = line.valid
+                    ? previewLineForSourceLine(line.lineStart, line.lineEnd) : -1;
+                if (line.valid && targetLine >= 0)
+                {
+                    StartInlineLineEdit(line.lineStart, targetLine, true, 0);
+                }
+            }
+            else if (targetBlank != std::string::npos)
+            {
+                const int targetLine = previewLineForAnchor(targetBlank);
+                if (targetLine >= 0)
+                {
+                    StartInlineLineEdit(targetBlank, targetLine);
+                }
+            }
+            else
+            {
+                StartInlineSpanEdit(markdown, targetSpan, targetCaret, -1);
+            }
+            return settleFocus();
+        }
+
+        // 纵向移动：按当前预览行的渲染列定位目标行，并沿方向寻找最近的可编辑行。
+        int currentFirst = state.previewFirstLine;
+        int currentLast = state.previewLastLine;
+        if (currentFirst < 0)
+        {
+            for (int line = 0; line < preview->LineCount(); ++line)
+            {
+                bool hit = false;
+                for (const auto& run : preview->GetRichLineRuns(line))
+                {
+                    if (run.sourceStart != std::string::npos && run.sourceStart < run.sourceEnd
+                        && run.sourceEnd <= markdownBefore.size()
+                        && run.sourceStart < state.sourceEnd && run.sourceEnd > state.sourceStart)
+                    {
+                        hit = true;
+                        break;
+                    }
+                }
+                if (hit)
+                {
+                    if (currentFirst < 0)
+                    {
+                        currentFirst = line;
+                    }
+                    currentLast = line;
+                }
+            }
+        }
+        if (currentFirst < 0)
+        {
+            return true;
+        }
+        if (currentLast < currentFirst)
+        {
+            currentLast = currentFirst;
+        }
+
+        int desiredColumn = state.spanFirstColumn;
+        if (state.lineEdit)
+        {
+            int prefixChars = 0;
+            if (currentFirst < preview->LineCount())
+            {
+                for (const auto& run : preview->GetRichLineRuns(currentFirst))
+                {
+                    if (run.markerPrefix || run.taskCheckbox)
+                    {
+                        prefixChars += static_cast<int>(run.text.size());
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+            }
+            desiredColumn = prefixChars + std::max(0, draftPos);
+        }
+        else if (state.spanEdit)
+        {
+            const int width = std::max(1, state.spanLastColumn - state.spanFirstColumn);
+            int lead = 0;
+            if (state.contentStart != std::string::npos
+                && state.contentStart >= state.sourceStart
+                && state.contentStart <= markdownBefore.size())
+            {
+                lead = static_cast<int>(text::utf8ToWide(markdownBefore.substr(state.sourceStart,
+                    state.contentStart - state.sourceStart)).size());
+            }
+            desiredColumn = state.spanFirstColumn + std::clamp(draftPos - lead, 0,
+                std::max(0, width - 1));
+        }
+
+        bool hasVerticalTarget = false;
+        if (dy < 0)
+        {
+            for (int line = currentFirst - 1; line >= 0; --line)
+            {
+                if (lineHasTarget(line))
+                {
+                    hasVerticalTarget = true;
+                    break;
+                }
+            }
+        }
+        else
+        {
+            for (int line = currentLast + 1; line < preview->LineCount(); ++line)
+            {
+                if (lineHasTarget(line))
+                {
+                    hasVerticalTarget = true;
+                    break;
+                }
+            }
+        }
+        if (!hasVerticalTarget)
+        {
+            return true;   // 已到文档边界：保持编辑不退出
+        }
+
+        const std::ptrdiff_t delta = FinishInlineObjectEdit();
+        const std::string markdown = editor_->GetText();
+
+        // 提交草稿后重新定位当前块覆盖的预览行，再沿方向寻找目标行。
+        const std::size_t lo = std::min(state.sourceStart, markdown.size());
+        std::ptrdiff_t shiftedEnd = static_cast<std::ptrdiff_t>(state.sourceEnd) + delta;
+        if (shiftedEnd < static_cast<std::ptrdiff_t>(lo))
+        {
+            shiftedEnd = static_cast<std::ptrdiff_t>(lo);
+        }
+        if (shiftedEnd > static_cast<std::ptrdiff_t>(markdown.size()))
+        {
+            shiftedEnd = static_cast<std::ptrdiff_t>(markdown.size());
+        }
+        const std::size_t hi = std::max(lo, static_cast<std::size_t>(shiftedEnd));
+        int resumeFirst = -1;
+        int resumeLast = -1;
+        for (int line = 0; line < preview->LineCount(); ++line)
+        {
+            bool hit = false;
+            const auto anchorIt = previewLineSourceOffsets_.find(line);
+            if (anchorIt != previewLineSourceOffsets_.end()
+                && anchorIt->second != std::string::npos
+                && anchorIt->second >= lo && anchorIt->second <= hi)
+            {
+                hit = true;
+            }
+            if (!hit)
+            {
+                for (const auto& run : preview->GetRichLineRuns(line))
+                {
+                    if (run.sourceStart != std::string::npos && run.sourceStart < run.sourceEnd
+                        && run.sourceEnd <= markdown.size()
+                        && run.sourceStart < std::max(hi, lo + 1) && run.sourceEnd > lo)
+                    {
+                        hit = true;
+                        break;
+                    }
+                }
+            }
+            if (hit)
+            {
+                if (resumeFirst < 0)
+                {
+                    resumeFirst = line;
+                }
+                resumeLast = line;
+            }
+        }
+        if (resumeFirst < 0)
+        {
+            resumeFirst = currentFirst;
+            resumeLast = currentLast;
+        }
+
+        const auto startOnPreviewLine = [&](int targetLine, int column) -> bool
+        {
+            if (targetLine < 0 || targetLine >= preview->LineCount())
+            {
+                return false;
+            }
+            const auto anchorIt = previewLineSourceOffsets_.find(targetLine);
+            // 标题 / 列表 / 引用等带块级前缀的行：进入时以完整源码显示（含前缀标记）。
+            if (anchorIt != previewLineSourceOffsets_.end()
+                && anchorIt->second != std::string::npos
+                && anchorIt->second <= markdown.size() && !markdown.empty())
+            {
+                const MarkdownEditableLine editable = findEditableMarkdownLineAt(markdown,
+                    std::min(anchorIt->second, markdown.size() - 1));
+                if (editable.valid && !editable.prefix.empty())
+                {
+                    int renderedPrefix = 0;
+                    for (const auto& run : preview->GetRichLineRuns(targetLine))
+                    {
+                        if (run.markerPrefix || run.taskCheckbox)
+                        {
+                            renderedPrefix += static_cast<int>(run.text.size());
+                        }
+                        else
+                        {
+                            break;
+                        }
+                    }
+                    const int prefixChars = static_cast<int>(
+                        text::utf8ToWide(editable.prefix).size());
+                    const int draftLength = static_cast<int>(text::utf8ToWide(
+                        markdown.substr(editable.lineStart,
+                            editable.lineEnd - editable.lineStart)).size());
+                    const int rawCaret = std::clamp(prefixChars + std::max(0, column - renderedPrefix),
+                        0, draftLength);
+                    StartInlineLineEdit(editable.lineStart, targetLine, true, rawCaret);
+                    if (inlineEdit_.active)
+                    {
+                        return true;
+                    }
+                }
+            }
+            struct MappedRun
+            {
+                const ZufyUI::TextRun* run;
+                int start;
+                int length;
+            };
+            std::vector<MappedRun> candidates;
+            int start = 0;
+            for (const auto& run : preview->GetRichLineRuns(targetLine))
+            {
+                const int length = static_cast<int>(run.text.size());
+                if (length > 0 && !run.markerPrefix && !run.taskCheckbox
+                    && run.sourceStart < run.sourceEnd && run.sourceEnd <= markdown.size())
+                {
+                    candidates.push_back({ &run, start, length });
+                }
+                start += length;
+            }
+            if (!candidates.empty())
+            {
+                const MappedRun* chosen = &candidates.back();
+                int columnInRun = chosen->length;
+                for (const MappedRun& candidate : candidates)
+                {
+                    if (column < candidate.start + candidate.length)
+                    {
+                        chosen = &candidate;
+                        columnInRun = std::clamp(column - candidate.start, 0, candidate.length);
+                        break;
+                    }
+                }
+                if (column < chosen->start)
+                {
+                    columnInRun = 0;
+                }
+                const int glyph = std::min(columnInRun, chosen->length - 1);
+                std::size_t caretByte = std::string::npos;
+                MarkdownInlineEditSpan span;
+                if (chosen->run->footnoteRef)
+                {
+                    span = findMarkdownInlineEditSpanAt(markdown, chosen->run->sourceStart);
+                    if (span.valid)
+                    {
+                        caretByte = span.contentStart;
+                    }
+                }
+                else
+                {
+                    span = resolveMarkdownInlineEdit(markdown, chosen->run->sourceStart,
+                        chosen->run->sourceEnd, chosen->run->text,
+                        static_cast<std::size_t>(glyph), static_cast<std::size_t>(columnInRun),
+                        caretByte);
+                }
+                if (span.valid && span.end <= markdown.size() && span.end > span.start)
+                {
+                    const std::size_t caret = caretByte != std::string::npos
+                        ? caretByte : span.contentStart;
+                    StartInlineSpanEdit(markdown, span,
+                        std::clamp(caret, span.start, span.end), targetLine);
+                    if (inlineEdit_.active)
+                    {
+                        return true;
+                    }
+                }
+            }
+            if (anchorIt != previewLineSourceOffsets_.end()
+                && anchorIt->second != std::string::npos
+                && anchorIt->second <= markdown.size())
+            {
+                StartInlineLineEdit(anchorIt->second, targetLine);
+                if (inlineEdit_.active)
+                {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        if (dy < 0)
+        {
+            for (int line = resumeFirst - 1; line >= 0; --line)
+            {
+                if (startOnPreviewLine(line, desiredColumn))
+                {
+                    return settleFocus();
+                }
+            }
+        }
+        else
+        {
+            for (int line = resumeLast + 1; line < preview->LineCount(); ++line)
+            {
+                if (startOnPreviewLine(line, desiredColumn))
+                {
+                    return settleFocus();
+                }
+            }
+        }
+        return settleFocus();
     }
 
     bool App::HandleInlineBackspaceAtStart()
@@ -889,6 +1620,70 @@ namespace easypad
             std::min(caretPos, updated.size()));
     }
 
+    bool App::HandleInlineListEnter(const std::wstring& draft, std::size_t pos)
+    {
+        TextDocument* document = ActiveDocument();
+        if (!inlineEdit_.active || !(inlineEdit_.lineEdit || inlineEdit_.spanEdit)
+            || !editor_ || document == nullptr
+            || !SupportsMarkdownEditing(document->language) || pos > draft.size())
+        {
+            return false;
+        }
+        const InlineObjectEditState state = inlineEdit_;
+        const std::string source = editor_->GetText();
+        if (state.sourceStart == std::string::npos || state.sourceStart > source.size()
+            || state.sourceEnd > source.size() || state.sourceEnd < state.sourceStart)
+        {
+            return false;
+        }
+        const std::string eol = CurrentEol();
+        const std::string draftUtf8 = text::convertEol(text::wideToUtf8(draft), document->eol);
+        const std::string beforeCaretUtf8 = text::convertEol(
+            text::wideToUtf8(draft.substr(0, pos)), document->eol);
+        const std::size_t gap = state.afterTable ? eol.size() : 0;
+        const std::size_t caret = state.sourceStart + gap + state.linePrefix.size()
+            + beforeCaretUtf8.size();
+
+        // 先在草稿已应用的文本上探测是否需要列表续写，与源码编辑模式共用判定规则。
+        std::string working = source.substr(0, state.sourceStart)
+            + (state.afterTable && !draft.empty() ? eol : std::string())
+            + state.linePrefix + draftUtf8 + source.substr(state.sourceEnd);
+        if (caret > working.size() || !continueListOnEnter(working, caret).handled)
+        {
+            return false;
+        }
+
+        const float previewOffset = previewEdit_ ? previewEdit_->GetScrollOffsetY() : 0.0f;
+        // 提交不含本次换行的行内容，回车与列表标记由 HandleListEnterAt 统一写入单个撤销步骤。
+        inlineUpdatingSource_ = true;
+        inlineSourceEdit_->SetPlainText(draft);
+        inlineSourceEdit_->SetCursorPosition(static_cast<int>(pos));
+        inlineUpdatingSource_ = false;
+        FinishInlineObjectEdit(true);
+        std::size_t actualCaret = std::min(caret, editor_->GetText().size());
+        editor_->SelectRange(actualCaret, actualCaret);
+        editor_->FlushPendingListRenumber();
+        actualCaret = std::min(editor_->GetSelectionStart(), editor_->GetText().size());
+        if (!editor_->HandleListEnterAt(actualCaret))
+        {
+            if (previewCard_ && previewCard_->IsVisible()) BuildPreview(false);
+            ResumeMarkdownLine(actualCaret, false);
+            return false;
+        }
+        editor_->FlushPendingListRenumber();
+        const std::size_t newCaret = std::min(editor_->GetSelectionStart(),
+            editor_->GetText().size());
+        document->text = editor_->GetText();
+        document->dirty = true;
+        if (previewCard_ && previewCard_->IsVisible()) BuildPreview(false);
+        if (previewEdit_) previewEdit_->SnapScrollOffsetY(previewOffset);
+        RefreshTabStrip();
+        UpdateWindowTitle();
+        UpdateStatus();
+        ResumeMarkdownLine(newCaret, false);
+        return true;
+    }
+
     void App::HandleInlineInput(wchar_t ch)
     {
         if (!inlineEdit_.active || !(inlineEdit_.lineEdit || inlineEdit_.spanEdit)
@@ -903,6 +1698,9 @@ namespace easypad
         {
             const auto caret = start + gap + inlineEdit_.linePrefix.size()
                 + text::convertEol(text::wideToUtf8(draft.substr(0, pos)), ActiveDocument()->eol).size();
+            // TextEdit 已在 pos-1 插入本次换行，列表判定与提交需要去掉这个换行再交给续写逻辑。
+            const std::wstring contentDraft = draft.substr(0, pos - 1) + draft.substr(pos);
+            if (HandleInlineListEnter(contentDraft, pos - 1)) return;
             FinishInlineObjectEdit();
             ResumeMarkdownLine(caret, false);
             return;
@@ -954,7 +1752,18 @@ namespace easypad
         if (line < 0) return;
         if (!afterMarkup)
         {
-            StartInlineLineEdit(caret, line);
+            std::size_t editOffset = caret;
+            const std::size_t lineStop = end == std::string::npos ? source.size() : end;
+            bool blankWhitespace = lineStop > start;
+            for (std::size_t i = start; i < lineStop && blankWhitespace; ++i)
+            {
+                blankWhitespace = source[i] == ' ' || source[i] == '\t';
+            }
+            if (blankWhitespace)
+            {
+                editOffset = start;
+            }
+            StartInlineLineEdit(editOffset, line);
             if (inlineEdit_.active) inlineSourceEdit_->SetCursorPosition(0);
             return;
         }
@@ -970,6 +1779,10 @@ namespace easypad
         inlineEdit_ = InlineObjectEditState{};
         inlineEdit_.active = inlineEdit_.lineEdit = true;
         inlineEdit_.sourceStart = inlineEdit_.sourceEnd = caret;
+        inlineEdit_.previewFirstLine = line;
+        inlineEdit_.previewLastLine = line;
+        inlineEdit_.spanFirstColumn = 0;
+        inlineEdit_.spanLastColumn = 0;
         const auto editable = findEditableMarkdownLineAt(source, start);
         inlineEdit_.lineKind = editable.kind;
         inlineEdit_.lineHeadingLevel = ResolveInlineLineVisualMeta(source, editable).headingLevel;
@@ -1256,7 +2069,7 @@ namespace easypad
         preview->UpdateInlineCard(card, source);
     }
 
-    std::ptrdiff_t App::FinishInlineObjectEdit()
+    std::ptrdiff_t App::FinishInlineObjectEdit(bool deferPreview)
     {
         CloseMarkdownInsertMenu();
         if (!inlineEdit_.active || !editor_)
@@ -1374,13 +2187,16 @@ namespace easypad
         if (changed)
         {
             editor_->ReplaceTextRange(state.sourceStart, state.sourceEnd, replacement);
+            // 删除/调整有序列表项后同步完成重排，避免行内编辑提交后源码与预览短暂错位。
+            editor_->FlushPendingListRenumber();
             if (TextDocument* document = ActiveDocument())
             {
                 document->text = editor_->GetText();
                 document->dirty = true;
             }
         }
-        if ((changed || !state.spanEdit) && previewCard_ && previewCard_->IsVisible())
+        if (!deferPreview && (changed || (!state.spanEdit && !state.lineEdit))
+            && previewCard_ && previewCard_->IsVisible())
         {
             BuildPreview(false);
         }

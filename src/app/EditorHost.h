@@ -105,6 +105,10 @@ namespace easypad
         void ApplyListCommand(MarkdownListKind kind);
         void IndentSelection(bool increase);
         bool HandleListEnter();
+        /** @brief 在指定源码偏移处执行列表回车续写（与源码编辑模式共用同一实现）。 */
+        bool HandleListEnterAt(std::size_t caret);
+        /** @brief 立即执行待处理的有序列表重排，供行内编辑提交后同步源码与预览。 */
+        void FlushPendingListRenumber();
         void IndentWithTab(bool backward);
         /** @brief 当前行操作：复制/删除/上下移动（保持 Scintilla 原生撤销步骤）。 */
         void DuplicateLine();

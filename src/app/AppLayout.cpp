@@ -1416,6 +1416,7 @@ namespace easypad
         inlineSourceEdit_->onCommit = [this]() { FinishInlineObjectEdit(); };
         inlineSourceEdit_->onBackspaceAtStart = [this]() { return HandleInlineBackspaceAtStart(); };
         inlineSourceEdit_->onInput = [this](wchar_t ch) { HandleInlineInput(ch); };
+        inlineSourceEdit_->onNavigate = [this](int dx, int dy) { return NavigateInlineEdit(dx, dy); };
 
         tableCellEditor_ = std::make_shared<TableCellTextEdit>();
         tableCellEditor_->SetBaseFont(MakeFont(previewFontSize_, false, false, fonts::Role::UI));

@@ -2451,6 +2451,8 @@ namespace easypad
         /** @brief 光标位于编辑框最开头时按下退格：返回 true 表示宿主已合并到上一行并接管光标。 */
         std::function<bool()> onBackspaceAtStart;
         std::function<void(wchar_t)> onInput;
+        /** @brief 方向键即将越出当前编辑框：由宿主决定是否跨片段切换；返回 false 交回默认移动。 */
+        std::function<bool(int, int)> onNavigate;
 
         void OnChar(wchar_t ch) override
         {
@@ -2475,6 +2477,17 @@ namespace easypad
             {
                 onEscape();
                 return;
+            }
+            if (onNavigate && !ctrl && !(GetKeyState(VK_SHIFT) & 0x8000)
+                && !(GetKeyState(VK_MENU) & 0x8000) && !HasSelection())
+            {
+                int dx = 0, dy = 0;
+                if (key == VK_LEFT && GetCursorPosition() == 0) dx = -1;
+                else if (key == VK_RIGHT
+                    && GetCursorPosition() == static_cast<int>(GetText().size())) dx = 1;
+                else if (key == VK_UP && GetCursorLine() == 0) dy = -1;
+                else if (key == VK_DOWN && GetCursorLine() == LineCount() - 1) dy = 1;
+                if ((dx != 0 || dy != 0) && onNavigate(dx, dy)) return;
             }
             ZufyUI::TextEdit::OnKeyDown(key, lParam);
             if (key == VK_RETURN && onInput) onInput(L'\n');

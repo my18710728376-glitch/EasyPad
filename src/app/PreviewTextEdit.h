@@ -143,6 +143,8 @@ namespace easypad
 
         bool IsCellEditActive() const { return cellEditTableId_ >= 0; }
         bool IsInlineLineEditActive() const { return inlineLineEditActive_; }
+        /** @brief 让当前行内编辑框在预览视口中保持可见（供宿主键盘导航切换后调用）。 */
+        void EnsureInlineEditorVisible() { EnsureInlineLineEditVisible(); }
 
         int ClickedGlyph() const { return clickedGlyph_; }
 

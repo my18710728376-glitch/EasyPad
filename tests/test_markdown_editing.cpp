@@ -53,6 +53,34 @@ TEST_CASE("Markdown 列表：回车续写与空项退出", "[list]")
     REQUIRE(exitEnter.replaceTo == emptyTask.size());
     REQUIRE(exitEnter.insert == "\n");
 
+    // 嵌套列表延续当前缩进层级，有序列表按当前项编号递增。
+    const std::string nestedBullet = "    - 子项";
+    const ListEnterResult nestedBulletEnter = continueListOnEnter(
+        nestedBullet, nestedBullet.size());
+    REQUIRE(nestedBulletEnter.handled);
+    REQUIRE(nestedBulletEnter.insert == "\n    - ");
+
+    const std::string nestedOrdered = "  3. 子项";
+    const ListEnterResult nestedOrderedEnter = continueListOnEnter(
+        nestedOrdered, nestedOrdered.size());
+    REQUIRE(nestedOrderedEnter.handled);
+    REQUIRE(nestedOrderedEnter.insert == "\n  4. ");
+
+    // 空有序列表项退出列表模式，并保留原有缩进。
+    const std::string emptyNested = "  - ";
+    const ListEnterResult emptyNestedEnter = continueListOnEnter(
+        emptyNested, emptyNested.size());
+    REQUIRE(emptyNestedEnter.handled);
+    REQUIRE(applyTextChanges(emptyNested, { { emptyNestedEnter.replaceFrom,
+        emptyNestedEnter.replaceTo, emptyNestedEnter.insert } }) == "  \n  ");
+
+    // 行中回车把后续文字带到新列表项，序号仍递增。
+    const std::string midOrdered = "2. abcd";
+    const ListEnterResult midEnter = continueListOnEnter(midOrdered, 5);
+    REQUIRE(midEnter.handled);
+    REQUIRE(applyTextChanges(midOrdered, { { midEnter.replaceFrom,
+        midEnter.replaceTo, midEnter.insert } }) == "2. ab\n3. cd");
+
     REQUIRE_FALSE(continueListOnEnter("plain text", 5).handled);
 }
 
