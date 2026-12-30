@@ -231,6 +231,14 @@ namespace easypad
     PreviewDocument buildMarkdownPreview(const std::string& utf8Markdown,
         const MarkdownRenderOptions& options = {});
 
+    /**
+     * @brief 按行列范围生成预览表格选区的剪贴板文本。
+     * @details 列间用制表符、行间用 CRLF 以保留行列结构；单元格取渲染文本（不含 Markdown
+     *          语法标记），合并单元格的被覆盖槽位留空以保持列对齐。
+     */
+    std::wstring buildPreviewTableCopyText(const PreviewTableGrid& table,
+        int firstRow, int lastRow, int firstColumn, int lastColumn);
+
     /** @brief Markdown 预览分块的源码字节区间（UTF-8，左闭右开）。 */
     struct MarkdownPreviewChunkRange
     {

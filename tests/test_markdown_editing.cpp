@@ -1258,3 +1258,51 @@ TEST_CASE("Markdown 仅标记行：识别、行内编辑定位与预览占位", 
     CHECK(quoteOnlyDoc.lines[1].sourceStart == 2);
 }
 
+TEST_CASE("Markdown 预览表格选区复制：保持行列结构与渲染文本", "[markdown][table]")
+{
+    using namespace easypad;
+
+    const std::string md =
+        "| A | **B** | C |\n| --- | --- | --- |\n| 1 | [链接](https://example.com) | 3 |\n";
+    const PreviewDocument doc = buildMarkdownPreview(md);
+    REQUIRE(doc.tables.size() == 1);
+    const PreviewTableGrid& table = doc.tables[0];
+    REQUIRE(table.rowCount == 2);
+    REQUIRE(table.columnCount == 3);
+    CHECK(buildPreviewTableCopyText(table, 0, 1, 0, 2) == L"A\tB\tC\r\n1\t链接\t3");
+    CHECK(buildPreviewTableCopyText(table, 0, 0, 1, 1) == L"B");
+    CHECK(buildPreviewTableCopyText(table, 0, 1, 1, 1) == L"B\r\n链接");
+    CHECK(buildPreviewTableCopyText(table, 1, 1, 0, 2) == L"1\t链接\t3");
+    CHECK(buildPreviewTableCopyText(table, 0, 1, 0, 0) == L"A\r\n1");
+    CHECK(buildPreviewTableCopyText(table, -1, 99, -1, 99) == L"A\tB\tC\r\n1\t链接\t3");
+    CHECK(buildPreviewTableCopyText(table, 1, 0, 0, 0).empty());
+
+    // 合并单元格被覆盖槽位留空占位，保持行列对齐。
+    PreviewTableGrid merged;
+    merged.rowCount = 2;
+    merged.columnCount = 2;
+    merged.cells.resize(4);
+    const auto setCell = [&merged](int r, int c, const std::wstring& text, bool covered)
+    {
+        PreviewTableCell cell;
+        cell.covered = covered;
+        if (!covered)
+        {
+            PreviewRun run;
+            run.text = text;
+            cell.runs.push_back(std::move(run));
+        }
+        merged.cells[static_cast<std::size_t>(r) * 2 + static_cast<std::size_t>(c)] = cell;
+    };
+    setCell(0, 0, L"合并", false);
+    merged.cells[0].hspan = 2;
+    setCell(0, 1, L"", true);
+    setCell(1, 0, L"X", false);
+    setCell(1, 1, L"Y", false);
+    CHECK(buildPreviewTableCopyText(merged, 0, 1, 0, 1) == L"合并\t\r\nX\tY");
+    CHECK(buildPreviewTableCopyText(merged, 0, 0, 0, 0) == L"合并");
+
+    PreviewTableGrid empty;
+    CHECK(buildPreviewTableCopyText(empty, 0, 0, 0, 0).empty());
+}
+

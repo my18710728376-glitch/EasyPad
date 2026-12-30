@@ -1811,6 +1811,10 @@ namespace easypad
             }
             previewEdit_->SetRichLineBands(std::move(out.bands));
             previewEdit_->SetRichTableGrids(std::move(out.grids));
+            if (preview)
+            {
+                preview->ClearCellRangeSelection();
+            }
 
             previewTaskMarkers_ = std::move(out.taskMarkers);
             previewLinks_ = std::move(out.linkRanges);

@@ -148,6 +148,33 @@ namespace easypad
 
         int ClickedGlyph() const { return clickedGlyph_; }
 
+        /** @brief 鼠标按下时暂缓 Clicked，供拖选文本与单击进入编辑区分；返回 true 表示本次 Clicked 已暂缓。 */
+        bool ConsumeDeferredClick(int pos)
+        {
+            if (!deferClickUntilRelease_) return false;
+            deferredClickPos_ = pos;
+            return true;
+        }
+
+        /** @brief 预览表格的单元格矩形选区（含表头，行列闭区间）。 */
+        struct CellRangeSelection
+        {
+            int tableId = -1;
+            int firstRow = 0, lastRow = -1;
+            int firstColumn = 0, lastColumn = -1;
+            bool Empty() const
+            {
+                return tableId < 0 || lastRow < firstRow || lastColumn < firstColumn;
+            }
+        };
+        const CellRangeSelection& GetCellRangeSelection() const { return cellRangeSelection_; }
+        void ClearCellRangeSelection()
+        {
+            if (cellRangeSelection_.Empty()) return;
+            cellRangeSelection_ = CellRangeSelection{};
+            RequestRepaint();
+        }
+
         bool BeginInlineSpanEdit(int line, int column, int length, const ZufyUI::TextRun& run,
             bool unchangedPlain)
         {
@@ -658,6 +685,7 @@ namespace easypad
             PlaceScrollBar();
             ArrangeInlineEditor();
             ArrangeCellEditor();
+            DrawCellRangeSelection(renderTarget);
             DrawEmbedded(renderTarget);
             DrawSearchMarks(renderTarget);
             DrawRevealVeil(renderTarget);
@@ -669,6 +697,45 @@ namespace easypad
                 overlayScrollBarVisible_ = barVisible;
                 InvalidateLayout();
             }
+        }
+
+        /** @brief 绘制表格单元格矩形选区：强调色半透明填充与边框，覆盖合并单元格完整区域。 */
+        void DrawCellRangeSelection(ID2D1RenderTarget* renderTarget)
+        {
+            if (renderTarget == nullptr || cellRangeSelection_.Empty()) return;
+            const CellRangeSelection& sel = cellRangeSelection_;
+            float minX = 1.0e9f, minY = 1.0e9f, maxX = -1.0e9f, maxY = -1.0e9f;
+            bool found = false;
+            for (int r = sel.firstRow; r <= sel.lastRow; ++r)
+            {
+                for (int c = sel.firstColumn; c <= sel.lastColumn; ++c)
+                {
+                    ZufyUI::Rect cellRect{};
+                    bool header = false;
+                    if (!TableCellRectForEdit(sel.tableId, r, c, cellRect, header)) continue;
+                    minX = std::min(minX, cellRect.x);
+                    minY = std::min(minY, cellRect.y);
+                    maxX = std::max(maxX, cellRect.x + cellRect.width);
+                    maxY = std::max(maxY, cellRect.y + cellRect.height);
+                    found = true;
+                }
+            }
+            if (!found || maxX <= minX || maxY <= minY) return;
+            const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
+            const ZufyUI::Color accent = theme.Get(ZufyUI::ThemeRole::Accent);
+            ZufyUI::Color fill = accent;
+            fill.a = 0.22f;
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
+            if (FAILED(renderTarget->CreateSolidColorBrush(fill.ToD2D(),
+                    brush.GetAddressOf())) || !brush)
+            {
+                return;
+            }
+            const D2D1_RECT_F rect = D2D1::RectF(minX, minY, maxX, maxY);
+            renderTarget->FillRectangle(rect, brush.Get());
+            brush->SetColor(accent.ToD2D());
+            renderTarget->DrawRectangle(D2D1::RectF(minX + 0.5f, minY + 0.5f,
+                maxX - 0.5f, maxY - 0.5f), brush.Get(), 1.0f);
         }
 
         ZufyUI::UIElement* HitTest(float x, float y) override
@@ -715,6 +782,9 @@ namespace easypad
 
         void OnMouseDown(float x, float y) override
         {
+            deferClickUntilRelease_ = false;
+            deferredClickPos_ = -1;
+            ClearCellRangeSelection();
             if (inlineLineEditActive_)
             {
                 // 行内编辑框内部点击由子控件处理；父控件收到即表示点击了其他位置：
@@ -815,7 +885,8 @@ namespace easypad
                 }
                 return;
             }
-            // 表格单元格单击进入原地编辑（右键仍由基类处理行列选择与右键菜单）。
+            // 表格单元格：按下先记录起点，松开未拖选才进入原地编辑；拖选形成任意矩形单元格选区。
+            // 右键仍由基类处理行列选择与右键菜单。
             if (onTableCellClicked)
             {
                 int tableId = -1;
@@ -825,11 +896,21 @@ namespace easypad
                 bool header = false;
                 if (HitTestTableCellForEdit(x, y, tableId, row, column, cellRect, header))
                 {
-                    onTableCellClicked(tableId, row, column);
+                    if (GetWindow()) GetWindow()->FocusElement(this);
+                    pendingCell_ = true;
+                    cellDownX_ = x;
+                    cellDownY_ = y;
+                    cellAnchorTable_ = tableId;
+                    cellAnchorRow_ = row;
+                    cellAnchorColumn_ = column;
                     return;
                 }
             }
             clickedGlyph_ = HitTestGlyph(x, y);
+            // 鼠标按下先启动文本选区；仅当松开时未形成拖选，才把 Clicked 交给宿主进入行内编辑。
+            deferClickUntilRelease_ = true;
+            mouseDownX_ = x;
+            mouseDownY_ = y;
             ZufyUI::TextEdit::OnMouseDown(x, y);
             if (inlineLineEditActive_)
             {
@@ -839,8 +920,71 @@ namespace easypad
             }
         }
 
+        void OnMouseUp(float x, float y) override
+        {
+            if (pendingCell_)
+            {
+                pendingCell_ = false;
+                if (cellRangeSelection_.Empty() && onTableCellClicked)
+                {
+                    onTableCellClicked(cellAnchorTable_, cellAnchorRow_, cellAnchorColumn_);
+                }
+                return;
+            }
+            ZufyUI::TextEdit::OnMouseUp(x, y);
+            if (!deferClickUntilRelease_) return;
+            deferClickUntilRelease_ = false;
+            const int pos = deferredClickPos_;
+            deferredClickPos_ = -1;
+            const bool dragged = HasSelection()
+                || std::abs(x - mouseDownX_) + std::abs(y - mouseDownY_) > 4.0f;
+            if (!dragged && pos >= 0)
+            {
+                Clicked(pos);
+            }
+        }
+
+        void OnKeyDown(WPARAM key, LPARAM lParam) override
+        {
+            if (key == VK_ESCAPE && !cellRangeSelection_.Empty())
+            {
+                ClearCellRangeSelection();
+                return;
+            }
+            ZufyUI::TextEdit::OnKeyDown(key, lParam);
+        }
+
         void OnMouseMove(float x, float y) override
         {
+            if (pendingCell_)
+            {
+                if (std::abs(x - cellDownX_) + std::abs(y - cellDownY_) > 4.0f)
+                {
+                    int tableId = -1, row = 0, column = 0;
+                    ZufyUI::Rect cellRect;
+                    bool header = false;
+                    if (HitTestTableCellForEdit(x, y, tableId, row, column, cellRect, header)
+                        && tableId == cellAnchorTable_)
+                    {
+                        CellRangeSelection next;
+                        next.tableId = tableId;
+                        next.firstRow = std::min(cellAnchorRow_, row);
+                        next.lastRow = std::max(cellAnchorRow_, row);
+                        next.firstColumn = std::min(cellAnchorColumn_, column);
+                        next.lastColumn = std::max(cellAnchorColumn_, column);
+                        if (cellRangeSelection_.tableId != next.tableId
+                            || cellRangeSelection_.firstRow != next.firstRow
+                            || cellRangeSelection_.lastRow != next.lastRow
+                            || cellRangeSelection_.firstColumn != next.firstColumn
+                            || cellRangeSelection_.lastColumn != next.lastColumn)
+                        {
+                            cellRangeSelection_ = next;
+                            RequestRepaint();
+                        }
+                    }
+                }
+                return;
+            }
             ZufyUI::TextEdit::OnMouseMove(x, y);
             const bool overPreviewCopy = IsOverPreviewCopyButton(x, y);
             if (overPreviewCopy != hoveredPreviewCopy_)
@@ -2273,5 +2417,16 @@ namespace easypad
         int cellEditTableId_ = -1;
         int cellEditRow_ = 0;
         int cellEditColumn_ = 0;
+        bool deferClickUntilRelease_ = false;
+        int deferredClickPos_ = -1;
+        float mouseDownX_ = 0.0f;
+        float mouseDownY_ = 0.0f;
+        CellRangeSelection cellRangeSelection_;
+        bool pendingCell_ = false;
+        float cellDownX_ = 0.0f;
+        float cellDownY_ = 0.0f;
+        int cellAnchorTable_ = -1;
+        int cellAnchorRow_ = 0;
+        int cellAnchorColumn_ = 0;
     };
 }

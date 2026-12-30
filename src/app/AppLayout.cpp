@@ -322,11 +322,33 @@ namespace easypad
             }
             if (vk == 'A')
             {
-                if (editor_)
+                const bool previewFocused = previewEdit_ && previewCard_ && previewCard_->IsVisible()
+                    && (window_.GetFocusedElement() == previewEdit_.get()
+                        || (editorPane_ && !editorPane_->IsVisible()));
+                if (previewFocused)
+                {
+                    previewEdit_->SelectAll();
+                }
+                else if (editor_)
                 {
                     editor_->SelectAll();
                 }
                 return true;
+            }
+            if (vk == 'C')
+            {
+                const bool previewFocused = previewEdit_ && previewCard_ && previewCard_->IsVisible()
+                    && (window_.GetFocusedElement() == previewEdit_.get()
+                        || (editorPane_ && !editorPane_->IsVisible()));
+                if (previewFocused)
+                {
+                    if (!CopyPreviewTableSelection())
+                    {
+                        previewEdit_->Copy();
+                    }
+                    return true;
+                }
+                return false;
             }
             if (vk == 'F')
             {
@@ -788,9 +810,38 @@ namespace easypad
         editMenu->AddItem(L"重做              Ctrl+Y", [this]() { if (editor_) editor_->Redo(); });
         editMenu->AddSeparator();
         editMenu->AddItem(L"剪切              Ctrl+X", [this]() { if (editor_) editor_->Cut(); });
-        editMenu->AddItem(L"复制              Ctrl+C", [this]() { if (editor_) editor_->Copy(); });
+        const auto previewCopyTarget = [this]()
+        {
+            return previewEdit_ && previewCard_ && previewCard_->IsVisible()
+                && (window_.GetFocusedElement() == previewEdit_.get()
+                    || (editorPane_ && !editorPane_->IsVisible()));
+        };
+        editMenu->AddItem(L"复制              Ctrl+C", [this, previewCopyTarget]()
+        {
+            if (previewCopyTarget())
+            {
+                if (!CopyPreviewTableSelection())
+                {
+                    previewEdit_->Copy();
+                }
+            }
+            else if (editor_)
+            {
+                editor_->Copy();
+            }
+        });
         editMenu->AddItem(L"粘贴              Ctrl+V", [this]() { if (editor_) editor_->Paste(); });
-        editMenu->AddItem(L"全选              Ctrl+A", [this]() { if (editor_) editor_->SelectAll(); });
+        editMenu->AddItem(L"全选              Ctrl+A", [this, previewCopyTarget]()
+        {
+            if (previewCopyTarget())
+            {
+                previewEdit_->SelectAll();
+            }
+            else if (editor_)
+            {
+                editor_->SelectAll();
+            }
+        });
         editMenu->AddSeparator();
         editMenu->AddItem(L"复制当前行          Ctrl+D", [this]() { if (editor_) editor_->DuplicateLine(); });
         editMenu->AddItem(L"删除当前行", [this]() { if (editor_) editor_->DeleteLine(); });
@@ -1393,7 +1444,14 @@ namespace easypad
         previewEdit_->SetFillWidth(true);
         previewEdit_->SetFillHeight(true);
         previewEdit_->SetVerticalStretchWeight(1.0f);
-        previewEdit_->Connect(previewEdit_->Clicked, [this](int pos) { OnPreviewClicked(pos); });
+        previewEdit_->Connect(previewEdit_->Clicked, [this](int pos)
+        {
+            if (auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_))
+            {
+                if (preview->ConsumeDeferredClick(pos)) return;
+            }
+            OnPreviewClicked(pos);
+        });
         previewEdit_->Connect(previewEdit_->TableAppendRequested,
             [this](int tableId, int axis) { OnPreviewTableAppend(tableId, axis); });
         previewEdit_->Connect(previewEdit_->TableDeleteRequested,

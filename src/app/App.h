@@ -266,6 +266,8 @@ namespace easypad
         void TogglePreviewCodeFold(int blockId);
         /** @brief 预览表格右键菜单：提供复制选中文本、任意位置插入行列与分别删除选中行 / 列。 */
         std::shared_ptr<ZufyUI::Menu> BuildPreviewTableMenu();
+        /** @brief 复制预览表格单元格矩形选区（TSV 保留行列结构与渲染文本）；无选区返回 false。 */
+        bool CopyPreviewTableSelection();
 
         /** @brief 大纲中的一条标题：源码行与预览渲染行双坐标。 */
         struct OutlineEntry

@@ -759,12 +759,32 @@ namespace easypad
         UpdateStatus();
     }
 
+    bool App::CopyPreviewTableSelection()
+    {
+        auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_);
+        if (!preview || !previewCard_ || !previewCard_->IsVisible())
+        {
+            return false;
+        }
+        const auto& sel = preview->GetCellRangeSelection();
+        if (sel.Empty() || sel.tableId < 0
+            || sel.tableId >= static_cast<int>(previewTables_.size()))
+        {
+            return false;
+        }
+        const std::wstring text = buildPreviewTableCopyText(previewTables_[
+            static_cast<std::size_t>(sel.tableId)],
+            sel.firstRow, sel.lastRow, sel.firstColumn, sel.lastColumn);
+        return !text.empty() && CopyTextToClipboard(text);
+    }
+
     std::shared_ptr<ZufyUI::Menu> App::BuildPreviewTableMenu()
     {
         if (!previewEdit_)
         {
             return nullptr;
         }
+        auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_);
         const ZufyUI::TextEdit::TableSelection selection = previewEdit_->GetTableSelection();
         const ZufyUI::TableSelectionHit hit = previewEdit_->GetContextTableHit();
         auto menu = std::make_shared<ZufyUI::Menu>();
@@ -777,9 +797,14 @@ namespace easypad
             item->danger = danger;
             menu->items.push_back(std::move(item));
         };
+        if (preview && !preview->GetCellRangeSelection().Empty())
+        {
+            menu->AddItem(L"复制选中单元格", [this]() { CopyPreviewTableSelection(); });
+            hasItem = true;
+        }
         if (previewEdit_->HasSelection())
         {
-            menu->AddItem(L"复制选中代码", [this]() { previewEdit_->Copy(); });
+            menu->AddItem(L"复制选中内容", [this]() { previewEdit_->Copy(); });
             hasItem = true;
         }
         const int tableCount = static_cast<int>(previewTables_.size());

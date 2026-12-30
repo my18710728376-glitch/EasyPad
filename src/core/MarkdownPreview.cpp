@@ -2992,4 +2992,49 @@ namespace easypad
         return result;
     }
 
+    std::wstring buildPreviewTableCopyText(const PreviewTableGrid& table,
+        int firstRow, int lastRow, int firstColumn, int lastColumn)
+    {
+        if (table.rowCount <= 0 || table.columnCount <= 0
+            || table.cells.size() < static_cast<std::size_t>(table.rowCount)
+                * static_cast<std::size_t>(table.columnCount))
+        {
+            return {};
+        }
+        firstRow = std::clamp(firstRow, 0, table.rowCount - 1);
+        lastRow = std::clamp(lastRow, 0, table.rowCount - 1);
+        firstColumn = std::clamp(firstColumn, 0, table.columnCount - 1);
+        lastColumn = std::clamp(lastColumn, 0, table.columnCount - 1);
+        if (lastRow < firstRow || lastColumn < firstColumn)
+        {
+            return {};
+        }
+        std::wstring out;
+        for (int r = firstRow; r <= lastRow; ++r)
+        {
+            if (r > firstRow)
+            {
+                out += L"\r\n";
+            }
+            for (int c = firstColumn; c <= lastColumn; ++c)
+            {
+                if (c > firstColumn)
+                {
+                    out += L'\t';
+                }
+                const PreviewTableCell& cell = table.cells[static_cast<std::size_t>(r)
+                    * static_cast<std::size_t>(table.columnCount) + static_cast<std::size_t>(c)];
+                if (cell.covered)
+                {
+                    continue;
+                }
+                for (const PreviewRun& run : cell.runs)
+                {
+                    out += run.text;
+                }
+            }
+        }
+        return out;
+    }
+
 }
