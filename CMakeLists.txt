@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(EasyPad VERSION 1.0.0 LANGUAGES C CXX)
+project(EasyPad VERSION 2.8.0 LANGUAGES C CXX)
 
 if(WIN32)
     enable_language(RC)

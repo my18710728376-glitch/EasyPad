@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="edge" x2=".7" y2="1">
+      <stop stop-color="#619cc0"/><stop offset=".42" stop-color="#294467"/><stop offset="1" stop-color="#453d7c"/>
+    </linearGradient>
+    <linearGradient id="ink" x2=".52" y2="1">
+      <stop stop-color="#163451"/><stop offset=".53" stop-color="#0b1833"/><stop offset="1" stop-color="#110e2e"/>
+    </linearGradient>
+    <linearGradient id="spine" x1="0" y1="0" x2=".3" y2="1">
+      <stop stop-color="#1350c8"/><stop offset=".5" stop-color="#428aff"/><stop offset="1" stop-color="#5335ee"/>
+    </linearGradient>
+    <linearGradient id="top" x1="0" y1="1" x2=".9" y2="0">
+      <stop stop-color="#17adff"/><stop offset=".6" stop-color="#2aeaff"/><stop offset="1" stop-color="#94ffe8"/>
+    </linearGradient>
+    <linearGradient id="base" x1="0" y1=".7" x2="1" y2=".3">
+      <stop stop-color="#4f67ff"/><stop offset=".55" stop-color="#8c5bff"/><stop offset="1" stop-color="#e891ff"/>
+    </linearGradient>
+    <linearGradient id="nib" x2="1" y2=".5">
+      <stop stop-color="#acdeff"/><stop offset=".6" stop-color="#fff"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="244" height="244" rx="58" fill="url(#edge)"/>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#ink)"/>
+  <path fill="url(#spine)" d="M69 74Q74 55 94 55H117L77 201H61Q40 201 46 178Z"/>
+  <path fill="url(#top)" d="M63 97L69 74Q74 55 94 55H214L195 82Q190 89 180 89H83Q70 89 63 97Z"/>
+  <path fill="url(#base)" d="M44.8 181Q46 167 66 167H195L176 194Q171 201 161 201H61Q42 201 44.8 181Z"/>
+  <path fill="url(#nib)" d="M107 128L137 110H190L180 146H137Z"/>
+  <path fill="#0b1833" d="M106 126H137V130H106Z"/>
+  <circle cx="137" cy="128" r="6" fill="#0b1833"/>
+</svg>
