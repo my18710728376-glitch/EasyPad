@@ -1921,6 +1921,8 @@ namespace easypad
                 out.plainLines.begin(), out.plainLines.end());
             for (PreviewTableGrid& table : out.tables)
             {
+                // 分块追加的表格行号相对本块，需换算为预览控件中的绝对行号。
+                table.firstLine += lineOffset;
                 previewTables_.push_back(std::move(table));
             }
             previewEdit_->AppendRichLines(out.lines, out.bands, out.grids, out.lineMinHeights);

@@ -13,6 +13,7 @@ namespace easypad
             bool math = false;          /**< true = 数学公式，false = Mermaid 图表。 */
             bool blockEdit = false;     /**< true = 所见即所得 Markdown 块源码编辑卡片。 */
             bool valid = false;         /**< 源码是否通过语法校验。 */
+            bool empty = false;         /**< 公式内容已删空：不显示校验错误，也不渲染任何内容。 */
             bool hasRenderable = false; /**< 是否具备可绘制的排版 / 图表数据。 */
             bool isFlowchart = false;
             std::wstring label;
@@ -80,30 +81,40 @@ namespace easypad
 
             if (card.math)
             {
-                const LatexMathValidation validation = validateLatexMath(sourceUtf8);
-                card.valid = validation.valid;
-                card.statusText = validation.message;
-                if (card.valid && !trimmed.empty())
+                if (trimmed.empty())
                 {
-                    const float fontSize = kind == MarkdownObjectKind::MATH_DISPLAY ? 19.0f : 18.0f;
-                    MathTypeset formula = typesetLatexMath(text::utf8ToWide(trimmed), fontSize);
-                    if (formula.valid() && formula.width > 0.0f)
-                    {
-                        card.formula = std::move(formula);
-                        card.hasRenderable = true;
-                        card.previewHeight = std::max(28.0f, card.formula.ascent
-                            + card.formula.descent + 6.0f);
-                    }
-                    else
-                    {
-                        card.valid = false;
-                        card.statusText = L"公式暂时无法排版，请检查 LaTeX 写法。";
-                        card.previewHeight = 40.0f;
-                    }
+                    // 内容删空：不再提示“公式不能为空”，也不渲染公式；提交时由宿主移除该公式节点。
+                    card.valid = true;
+                    card.empty = true;
+                    card.previewHeight = 44.0f;
                 }
                 else
                 {
-                    card.previewHeight = card.valid ? 40.0f : 44.0f;
+                    const LatexMathValidation validation = validateLatexMath(sourceUtf8);
+                    card.valid = validation.valid;
+                    card.statusText = validation.message;
+                    if (card.valid)
+                    {
+                        const float fontSize = kind == MarkdownObjectKind::MATH_DISPLAY ? 19.0f : 18.0f;
+                        MathTypeset formula = typesetLatexMath(text::utf8ToWide(trimmed), fontSize);
+                        if (formula.valid() && formula.width > 0.0f)
+                        {
+                            card.formula = std::move(formula);
+                            card.hasRenderable = true;
+                            card.previewHeight = std::max(28.0f, card.formula.ascent
+                                + card.formula.descent + 6.0f);
+                        }
+                        else
+                        {
+                            card.valid = false;
+                            card.statusText = L"公式暂时无法排版，请检查 LaTeX 写法。";
+                            card.previewHeight = 40.0f;
+                        }
+                    }
+                    else
+                    {
+                        card.previewHeight = 44.0f;
+                    }
                 }
             }
             else

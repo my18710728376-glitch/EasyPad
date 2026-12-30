@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace easypad
@@ -47,6 +48,13 @@ namespace easypad
 
     /** @brief 去掉源码首尾空白与末尾换行，供编辑器显示与写回。 */
     std::string trimMarkdownObjectSource(const std::string& source);
+
+    /**
+     * @brief 判断一行（不含行尾换行）是否仅由 Markdown 标记符号组成且没有正文。
+     * @details 覆盖空引用（>、> >）、空标题（#、## ）、空无序 / 任务 / 有序列表项
+     *          （-、- 、- [ ]、1.、1. ）等；纯空白行与分隔线（---、***）不算。
+     */
+    bool isMarkdownMarkerOnlyLine(std::string_view line);
 
     /** @brief 生成规范化数学公式源码（保留行内 / 块级与单行 / 多行风格）。 */
     std::string formatMathSource(const std::string& source, bool display, bool multiline,

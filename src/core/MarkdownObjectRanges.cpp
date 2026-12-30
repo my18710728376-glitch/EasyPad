@@ -1153,6 +1153,124 @@ namespace easypad
         return result;
     }
 
+    bool isMarkdownMarkerOnlyLine(std::string_view line)
+    {
+        while (!line.empty() && (line.back() == '\r' || line.back() == '\n'))
+        {
+            line.remove_suffix(1);
+        }
+        if (line.empty() || isBlankView(line) || isThematicBreakLine(line))
+        {
+            return false;
+        }
+        std::size_t pos = 0;
+        while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t'))
+        {
+            ++pos;
+        }
+        if (pos >= line.size())
+        {
+            return false;
+        }
+        const std::string_view body = line.substr(pos);
+        // 引用标记：可多层 `>`，每层后可跟空白。
+        {
+            std::size_t at = 0;
+            bool any = false;
+            while (at < body.size() && body[at] == '>')
+            {
+                any = true;
+                ++at;
+                while (at < body.size() && (body[at] == ' ' || body[at] == '\t'))
+                {
+                    ++at;
+                }
+            }
+            if (any && at == body.size())
+            {
+                return true;
+            }
+        }
+        // 标题标记：1-6 个 `#`，后可跟空白。
+        {
+            std::size_t hashes = 0;
+            while (hashes < body.size() && body[hashes] == '#')
+            {
+                ++hashes;
+            }
+            if (hashes >= 1 && hashes <= 6)
+            {
+                std::size_t at = hashes;
+                while (at < body.size() && (body[at] == ' ' || body[at] == '\t'))
+                {
+                    ++at;
+                }
+                if (at == body.size())
+                {
+                    return true;
+                }
+            }
+        }
+        // 无序 / 任务列表标记：`-`、`*`、`+` 后可无空白或仅空白，或跟 `[ ]` / `[x]`。
+        if (body[0] == '-' || body[0] == '*' || body[0] == '+')
+        {
+            std::size_t at = 1;
+            if (at == body.size())
+            {
+                return true;
+            }
+            if (body[at] != ' ' && body[at] != '\t')
+            {
+                return false;
+            }
+            while (at < body.size() && (body[at] == ' ' || body[at] == '\t'))
+            {
+                ++at;
+            }
+            if (at == body.size())
+            {
+                return true;
+            }
+            if (at + 2 < body.size() && body[at] == '['
+                && (body[at + 1] == ' ' || body[at + 1] == 'x' || body[at + 1] == 'X')
+                && body[at + 2] == ']')
+            {
+                std::size_t end = at + 3;
+                while (end < body.size() && (body[end] == ' ' || body[end] == '\t'))
+                {
+                    ++end;
+                }
+                if (end == body.size())
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+        // 有序列表标记：最多 9 位数字 + `.` / `)`，后可跟空白。
+        if (body[0] >= '0' && body[0] <= '9')
+        {
+            std::size_t at = 0;
+            while (at < body.size() && body[at] >= '0' && body[at] <= '9' && at < 9)
+            {
+                ++at;
+            }
+            if (at < body.size() && (body[at] == '.' || body[at] == ')'))
+            {
+                ++at;
+                while (at < body.size() && (body[at] == ' ' || body[at] == '\t'))
+                {
+                    ++at;
+                }
+                if (at == body.size())
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     MarkdownEditableLine findEditableMarkdownLineAt(const std::string& markdown,
         std::size_t offset)
     {
@@ -1198,7 +1316,8 @@ namespace easypad
         const SourceLine& line = lines[lineIndex];
         const std::string_view view = sourceLineView(markdown, line);
         if (isBlankView(view)
-            || (isSetextUnderline(view) && !parseListMarkerInfo(view).valid))
+            || (isSetextUnderline(view) && !parseListMarkerInfo(view).valid
+                && !isMarkdownMarkerOnlyLine(view)))
         {
             return result;
         }

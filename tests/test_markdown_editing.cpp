@@ -1167,3 +1167,94 @@ TEST_CASE("Live Markdown waits for complete inline delimiters", "[markdown][inli
     CHECK_FALSE(endsWithCompletedMarkdownSpan("普通文字"));
 }
 
+TEST_CASE("Markdown 仅标记行：识别、行内编辑定位与预览占位", "[markdown][wysiwyg]")
+{
+    using namespace easypad;
+
+    // 仅含标记符号（无正文）的行：引用、标题、无序 / 有序 / 任务列表符号。
+    for (const char* line : { "-", "- ", "-   ", "*", "* ", "+", "+ ", "  - ", "\t- ",
+        "1.", "1. ", "1)", "12. ", "- [ ]", "- [ ] ", "- [x] ", "- [X] ", ">", "> ",
+        ">>", "> > ", "#", "# ", "##", "### ", " # " })
+    {
+        INFO("line = " << line);
+        CHECK(isMarkdownMarkerOnlyLine(line));
+    }
+    for (const char* line : { "", "   ", "---", "***", "___", "- 项目", "1. 项目",
+        "> 引用", "# 标题", "1.2", "- [ ]x", "#######", "普通文本", "- -", "#标签" })
+    {
+        INFO("line = " << line);
+        CHECK_FALSE(isMarkdownMarkerOnlyLine(line));
+    }
+
+    // 仅标记行可定位到可编辑行：前缀保留，正文起点即行末（最后一个内容位置）。
+    const std::string bullet = "- \n";
+    const MarkdownEditableLine bulletLine = findEditableMarkdownLineAt(bullet, 0);
+    REQUIRE(bulletLine.valid);
+    CHECK(bulletLine.kind == MarkdownEditBlockKind::LIST);
+    CHECK(bulletLine.prefix == "- ");
+    CHECK(bulletLine.contentStart == 2);
+    CHECK(bulletLine.lineEnd == 2);
+
+    const std::string ordered = "1. \n";
+    const MarkdownEditableLine orderedLine = findEditableMarkdownLineAt(ordered, 0);
+    REQUIRE(orderedLine.valid);
+    CHECK(orderedLine.prefix == "1. ");
+    CHECK(orderedLine.contentStart == orderedLine.lineEnd);
+
+    const std::string task = "- [ ] \n";
+    const MarkdownEditableLine taskLine = findEditableMarkdownLineAt(task, 0);
+    REQUIRE(taskLine.valid);
+    CHECK(taskLine.prefix == "- [ ] ");
+    CHECK(taskLine.contentStart == taskLine.lineEnd);
+
+    const std::string dashOnly = "-\n";
+    const MarkdownEditableLine dashLine = findEditableMarkdownLineAt(dashOnly, 0);
+    REQUIRE(dashLine.valid);
+    CHECK(dashLine.prefix.empty());
+    CHECK(dashLine.lineStart == 0);
+    CHECK(dashLine.lineEnd == 1);
+
+    const std::string quoteOnly = ">\n";
+    const MarkdownEditableLine quoteLine = findEditableMarkdownLineAt(quoteOnly, 0);
+    REQUIRE(quoteLine.valid);
+    CHECK(quoteLine.kind == MarkdownEditBlockKind::QUOTE);
+    CHECK(quoteLine.prefix == ">");
+    CHECK(quoteLine.contentStart == 1);
+
+    const std::string headingOnly = "#\n";
+    const MarkdownEditableLine headingLine = findEditableMarkdownLineAt(headingOnly, 0);
+    REQUIRE(headingLine.valid);
+    CHECK(headingLine.kind == MarkdownEditBlockKind::HEADING);
+    CHECK(headingLine.prefix == "#");
+    CHECK(headingLine.contentStart == 1);
+
+    // 预览保留仅标记行占位，点击预览行能映射回该行行首而不是文档末尾。
+    MarkdownRenderOptions options;
+    options.preserveLineBreaks = true;
+    const std::string mixed = ">\n第三行\n";
+    const PreviewDocument quoteDoc = buildMarkdownPreview(mixed, options);
+    REQUIRE(quoteDoc.lines.size() >= 2);
+    CHECK(quoteDoc.lines[0].sourceStart == 0);
+    CHECK(quoteDoc.lines[1].sourceStart == mixed.find("第三行"));
+
+    const PreviewDocument quoteBlankDoc = buildMarkdownPreview(">\n\n第三行\n", options);
+    REQUIRE(quoteBlankDoc.lines.size() >= 3);
+    CHECK(quoteBlankDoc.lines[0].sourceStart == 0);   // ">" 占位行
+    CHECK(quoteBlankDoc.lines[1].sourceStart == 2);   // 空行
+    CHECK(quoteBlankDoc.lines[2].sourceStart == 3);   // 第三行
+
+    const PreviewDocument noNewlineDoc = buildMarkdownPreview("- ", options);
+    REQUIRE_FALSE(noNewlineDoc.lines.empty());
+    CHECK(noNewlineDoc.lines[0].sourceStart == 0);
+
+    const PreviewDocument dashDoc = buildMarkdownPreview("-\n", options);
+    REQUIRE(dashDoc.lines.size() >= 2);
+    CHECK(dashDoc.lines[0].sourceStart == 0);         // "-" 占位行
+    CHECK(dashDoc.lines[1].sourceStart == 2);         // 末尾空行
+
+    const PreviewDocument quoteOnlyDoc = buildMarkdownPreview(">\n", options);
+    REQUIRE(quoteOnlyDoc.lines.size() >= 2);
+    CHECK(quoteOnlyDoc.lines[0].sourceStart == 0);
+    CHECK(quoteOnlyDoc.lines[1].sourceStart == 2);
+}
+

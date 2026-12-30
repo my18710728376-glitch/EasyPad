@@ -1824,6 +1824,10 @@ namespace easypad
                     MakeFont(11.5f, false, false, fonts::Role::UI), secondary, inner);
                 return;
             }
+            if (inlineCard_.empty)
+            {
+                return;   // 空公式不渲染任何内容，也不显示校验错误。
+            }
             if (!inlineCard_.valid || !inlineCard_.hasRenderable)
             {
                 const std::wstring message = inlineCard_.statusText.empty()

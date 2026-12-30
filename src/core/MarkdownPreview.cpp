@@ -2261,6 +2261,17 @@ namespace easypad
                         end = lineStart;
                         continue;
                     }
+                    if (isMarkdownMarkerOnlyLine(view))
+                    {
+                        // 仅含标记符号的行（空引用 / 空标题 / 无空格列表符号等）：
+                        // 保留为可编辑占位行，避免被解析器省略后点击定位到别的行。
+                        PreviewLine marker;
+                        marker.sourceStart = lineStart;
+                        marker.sourceEnd = contentEnd;
+                        entries.push_back({ lineStart, std::move(marker) });
+                        end = lineStart;
+                        continue;
+                    }
                     if (view.find_first_not_of(" \t") != std::string_view::npos)
                     {
                         break;
@@ -2313,6 +2324,39 @@ namespace easypad
             }
             if (source.empty() || source.back() == '\n')
                 restoreBefore(source.size(), lastChunk);
+            else
+            {
+                // 文档末尾没有换行：若最后一行是空白行或仅含标记符号，补出可编辑占位行。
+                std::size_t lineStart = source.size();
+                while (lineStart > 0 && source[lineStart - 1] != '\n')
+                {
+                    --lineStart;
+                }
+                const std::string_view view(source.data() + lineStart,
+                    source.size() - lineStart);
+                const bool markerOnly = isMarkdownMarkerOnlyLine(view);
+                const bool blank = view.find_first_not_of(" \t") == std::string_view::npos;
+                if ((markerOnly || blank) && lineStart >= scanned)
+                {
+                    bool exists = false;
+                    for (const auto& line : lines)
+                    {
+                        if (line.sourceStart != std::string::npos
+                            && line.sourceStart >= lineStart && line.sourceStart <= source.size())
+                        {
+                            exists = true;
+                            break;
+                        }
+                    }
+                    if (!exists)
+                    {
+                        PreviewLine placeholder;
+                        placeholder.sourceStart = lineStart;
+                        placeholder.sourceEnd = source.size();
+                        lines.push_back(std::move(placeholder));
+                    }
+                }
+            }
             // 末尾没有换行符的表格也提供可落笔的位置，方向键本身不修改文档。
             if (lastChunk && !source.empty() && source.back() != '\n' && !doc.tables.empty()
                 && doc.tables.back().sourceEnd == source.size())

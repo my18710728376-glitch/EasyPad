@@ -2,8 +2,108 @@
 #include "PreviewTextEdit.h"
 #include "AppPreviewState.h"
 
+#include <string_view>
+
 namespace easypad
 {
+    namespace
+    {
+        std::size_t MarkdownLineStartAt(const std::string& markdown, std::size_t offset)
+        {
+            if (offset > markdown.size())
+            {
+                offset = markdown.size();
+            }
+            if (offset == 0)
+            {
+                return 0;
+            }
+            const std::size_t newline = markdown.rfind('\n', offset - 1);
+            return newline == std::string::npos ? 0 : newline + 1;
+        }
+
+        std::size_t MarkdownLineContentEnd(const std::string& markdown, std::size_t lineStart)
+        {
+            const std::size_t end = markdown.find_first_of("\r\n", lineStart);
+            return end == std::string::npos ? markdown.size() : end;
+        }
+
+        bool IsBlankMarkdownLine(const std::string& markdown, std::size_t lineStart,
+            std::size_t lineEnd)
+        {
+            for (std::size_t i = lineStart; i < lineEnd; ++i)
+            {
+                if (markdown[i] != ' ' && markdown[i] != '\t')
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        bool IsSourceLineAnchoredByOtherPreviewLine(const std::map<int, std::size_t>& offsets,
+            int previewLine, std::size_t lineStart, std::size_t lineEnd)
+        {
+            for (const auto& entry : offsets)
+            {
+                if (entry.first == previewLine || entry.second == std::string::npos)
+                {
+                    continue;
+                }
+                if (entry.second >= lineStart && entry.second <= lineEnd)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        bool PreviewLineHasMarkerPrefix(const std::vector<ZufyUI::TextRun>& runs)
+        {
+            for (const auto& run : runs)
+            {
+                if (run.markerPrefix || run.taskCheckbox || run.bulletOverlay)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** @brief 空行 / 纯空白行 / 仅含 Markdown 标记符号的行：定位到被点击预览行对应的源码行首。 */
+        std::size_t ResolveEmptyPreviewLineStart(const std::string& markdown, int previewLine,
+            const std::map<int, std::size_t>& offsets)
+        {
+            const auto it = offsets.find(previewLine);
+            if (it == offsets.end() || it->second == std::string::npos
+                || it->second > markdown.size())
+            {
+                return std::string::npos;
+            }
+            const std::size_t lineStart = MarkdownLineStartAt(markdown, it->second);
+            const std::size_t lineEnd = MarkdownLineContentEnd(markdown, lineStart);
+            // 预览行为空行时，若上一源码行仅含标记符号且没有被其他预览行占用，
+            // 说明该行是被解析器省略后由空行占位，定位回该标记行。
+            if (IsBlankMarkdownLine(markdown, lineStart, lineEnd) && lineStart > 0)
+            {
+                std::size_t prevEnd = lineStart - 1;   // 上一行行尾换行符位置
+                if (prevEnd > 0 && markdown[prevEnd - 1] == '\r')
+                {
+                    --prevEnd;
+                }
+                const std::size_t prevStart = MarkdownLineStartAt(markdown, prevEnd);
+                const std::string_view prevView(markdown.data() + prevStart, prevEnd - prevStart);
+                if (isMarkdownMarkerOnlyLine(prevView)
+                    && !IsSourceLineAnchoredByOtherPreviewLine(offsets, previewLine, prevStart,
+                        prevEnd))
+                {
+                    return prevStart;
+                }
+            }
+            return lineStart;
+        }
+    }
+
     void App::CycleViewMode()
     {
         TextDocument* document = ActiveDocument();
@@ -422,41 +522,111 @@ namespace easypad
             }
 
             // 所见即所得模式：仅把点击处的行内片段切换为源码编辑（其余内容保持 Markdown 渲染）；
+            // 点击行内空白区域时定位到该行最后一个已有内容的末尾，与点击内容区域行为一致；
             // 图片等无逐字源码映射的特殊行以及代码块继续走既有整体编辑路径。
             if (wysiwygEnabled_ && editor_ != nullptr && previewEdit_ != nullptr)
             {
                 const std::string markdown = editor_->GetText();
                 const std::vector<ZufyUI::TextRun>& runs =
                     previewEdit_->GetRichLineRuns(previewLine);
+                // 表格行由单元格编辑负责，行内空白不能误触发单元格文本片段编辑。
+                bool tableLine = false;
+                for (const PreviewTableGrid& table : previewTables_)
+                {
+                    if (previewLine >= table.firstLine
+                        && previewLine < table.firstLine + table.rowCount)
+                    {
+                        tableLine = true;
+                        break;
+                    }
+                }
+
                 int start = 0;
                 bool mappedLine = false;
+                const ZufyUI::TextRun* lastContent = nullptr;
+                int lastContentLength = 0;
                 for (const auto& run : runs)
                 {
                     const int length = static_cast<int>(run.text.size());
                     if (run.sourceStart < run.sourceEnd && run.sourceEnd <= markdown.size())
                     {
                         mappedLine = true;
-                        if (glyph >= 0 && column >= start && column < start + length)
+                        const bool content = length > 0 && !run.markerPrefix && !run.taskCheckbox
+                            && run.text.find_first_not_of(L" \t\u3000") != std::wstring::npos;
+                        if (content)
                         {
-                            std::size_t caret = std::string::npos;
-                            MarkdownInlineEditSpan span;
-                            if (run.footnoteRef)
+                            lastContent = &run;
+                            lastContentLength = length;
+                            if (!tableLine && glyph >= 0 && column >= start
+                                && column < start + length)
                             {
-                                span = findMarkdownInlineEditSpanAt(markdown, run.sourceStart);
-                                caret = span.contentStart;
+                                std::size_t caret = std::string::npos;
+                                MarkdownInlineEditSpan span;
+                                if (run.footnoteRef)
+                                {
+                                    span = findMarkdownInlineEditSpanAt(markdown, run.sourceStart);
+                                    caret = span.contentStart;
+                                }
+                                else
+                                {
+                                    span = resolveMarkdownInlineEdit(markdown, run.sourceStart,
+                                        run.sourceEnd, run.text, column - start,
+                                        std::clamp(caretColumn - start, 0, length), caret);
+                                }
+                                if (span.valid)
+                                    StartInlineSpanEdit(markdown, span, caret, previewLine);
+                                return;
                             }
-                            else
-                            {
-                                span = resolveMarkdownInlineEdit(markdown, run.sourceStart,
-                                    run.sourceEnd, run.text, column - start,
-                                    std::clamp(caretColumn - start, 0, length), caret);
-                            }
-                            if (span.valid)
-                                StartInlineSpanEdit(markdown, span, caret, previewLine);
-                            return;
                         }
                     }
                     start += length;
+                }
+                // 点击行尾空白、装饰条或生成的标签：只在本行最后一个已有内容处进入编辑，
+                // 不跨行定位，避免误触发其他行或特殊块的编辑状态。
+                if (!tableLine && lastContent != nullptr)
+                {
+                    const ZufyUI::TextRun& run = *lastContent;
+                    std::size_t caret = std::string::npos;
+                    MarkdownInlineEditSpan span;
+                    if (run.footnoteRef)
+                    {
+                        span = findMarkdownInlineEditSpanAt(markdown, run.sourceStart);
+                        caret = span.contentStart;
+                    }
+                    else
+                    {
+                        span = resolveMarkdownInlineEdit(markdown, run.sourceStart, run.sourceEnd,
+                            run.text, static_cast<std::size_t>(lastContentLength - 1),
+                            static_cast<std::size_t>(lastContentLength), caret);
+                    }
+                    if (span.valid)
+                    {
+                        if (caret == std::string::npos)
+                        {
+                            caret = span.contentStart;
+                        }
+                        StartInlineSpanEdit(markdown, span,
+                            std::clamp(caret, span.start, span.end), previewLine);
+                        return;
+                    }
+                }
+                // 空行、纯空白行或仅含 Markdown 标记符号的行：与空行一致进入行内编辑，
+                // 光标定位到该行最后一个内容的位置（行末），不跨行触发其他模块。
+                if (!tableLine && lastContent == nullptr)
+                {
+                    const std::size_t lineStart = ResolveEmptyPreviewLineStart(
+                        markdown, previewLine, previewLineSourceOffsets_);
+                    if (lineStart != std::string::npos)
+                    {
+                        // 没有可见前缀占位（空行 / 空引用 / 空标题等）时编辑整行源码，
+                        // 光标自然落在该行最后一个内容（标记符号）的末尾。
+                        const bool rawSource = !PreviewLineHasMarkerPrefix(runs);
+                        StartInlineLineEdit(lineStart, previewLine, rawSource);
+                        if (inlineEdit_.active)
+                        {
+                            return;
+                        }
+                    }
                 }
                 // 行尾空白、装饰条及生成的标签不能触发邻近模块或整行源码。
                 if (mappedLine) return;

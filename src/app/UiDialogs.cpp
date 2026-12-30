@@ -5,6 +5,7 @@
 #include "MermaidDiagramRenderer.h"
 #include "UiTheme.h"
 #include "core/MathFormula.h"
+#include "core/MarkdownObjectRanges.h"
 #include "core/MermaidFlowchart.h"
 #include "core/MermaidSequence.h"
 #include "core/MermaidValidation.h"
@@ -2803,6 +2804,12 @@ namespace easypad
                 const LatexMathValidation result = validateLatexMath(utf8);
                 valid = result.valid;
                 message = result.message;
+                if (!host.inserting && trimMarkdownObjectSource(utf8).empty())
+                {
+                    // 编辑已有公式时清空内容：允许应用以移除公式节点，不再提示空公式错误。
+                    valid = true;
+                    message = L"内容为空，应用后将移除该公式。";
+                }
             }
             if (valid && message.empty())
             {

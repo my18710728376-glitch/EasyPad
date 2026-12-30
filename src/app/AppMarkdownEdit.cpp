@@ -1513,9 +1513,21 @@ namespace easypad
 
     bool App::HandleInlineBackspaceAtStart()
     {
-        if (!editor_ || !inlineSourceEdit_ || !inlineEdit_.active
-            || !(inlineEdit_.spanEdit || inlineEdit_.lineEdit))
+        if (!editor_ || !inlineSourceEdit_ || !inlineEdit_.active)
         {
+            return false;
+        }
+        if (!(inlineEdit_.spanEdit || inlineEdit_.lineEdit))
+        {
+            // 数学公式内容已删空时按退格：提交空内容以移除该公式节点。
+            const bool mathObject = inlineEdit_.kind == MarkdownObjectKind::MATH_INLINE
+                || inlineEdit_.kind == MarkdownObjectKind::MATH_DISPLAY;
+            if (mathObject && trimMarkdownObjectSource(
+                    text::wideToUtf8(inlineSourceEdit_->GetText())).empty())
+            {
+                FinishInlineObjectEdit();
+                return true;
+            }
             return false;
         }
         const InlineObjectEditState state = inlineEdit_;
@@ -2193,8 +2205,11 @@ namespace easypad
         bool changed = false;
         const bool rangeValid = state.sourceStart != std::string::npos
             && state.sourceEnd >= state.sourceStart && state.sourceEnd <= markdown.size();
+        // 数学公式内容删空时 replacement 为空，需要执行空替换以移除整个公式节点。
+        const bool mathObject = state.kind == MarkdownObjectKind::MATH_INLINE
+            || state.kind == MarkdownObjectKind::MATH_DISPLAY;
         if (rangeValid && (state.blockEdit || state.spanEdit || state.lineEdit
-            || !replacement.empty()))
+            || !replacement.empty() || mathObject))
         {
             const std::string original = markdown.substr(state.sourceStart,
                 state.sourceEnd - state.sourceStart);
@@ -2376,12 +2391,13 @@ namespace easypad
         host.inserting = false;
         host.onApply = [this, range](const std::string& source)
         {
-            const std::string replacement = formatMathSource(source, range.display,
-                range.multiline, CurrentEol());
-            if (replacement.empty() || !editor_ || range.end > editor_->GetText().size())
+            if (!editor_ || range.end > editor_->GetText().size())
             {
                 return;
             }
+            const std::string replacement = formatMathSource(source, range.display,
+                range.multiline, CurrentEol());
+            // 清空已有公式内容时 replacement 为空，直接移除整个公式节点。
             ApplyMarkdownSourceEdit(range.start, range.end, replacement);
         };
         ShowMarkdownObjectEditorDialog(window_, std::move(host));
