@@ -264,7 +264,7 @@ namespace easypad
                 }
             }
             root["recentFiles"] = std::move(recentFiles);
-            const std::string payload = root.dump();
+
 
             const std::filesystem::path target(filePath);
             std::error_code code;
@@ -280,7 +280,7 @@ namespace easypad
                     error = "无法写入会话临时文件";
                     return false;
                 }
-                output.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+                output << root;
                 output.flush();
                 if (!output)
                 {
@@ -331,7 +331,7 @@ namespace easypad
 
         try
         {
-            const OrderedJson root = OrderedJson::parse(payload);
+            OrderedJson root = OrderedJson::parse(payload);
             if (!root.is_object())
             {
                 error = "会话文件格式无效";
@@ -350,7 +350,7 @@ namespace easypad
             }
 
             SessionState loaded;
-            for (const OrderedJson& item : *found)
+            for (OrderedJson& item : *found)
             {
                 if (!item.is_object())
                 {
@@ -362,14 +362,14 @@ namespace easypad
                 document.language = ParseLanguage(item.value("language", std::string()));
                 document.encoding = ParseEncoding(item.value("encoding", std::string()));
                 document.eol = ParseEol(item.value("eol", std::string()));
-                document.text = item.value("text", std::string());
+                if (item.contains("text")) document.text = std::move(item["text"].get_ref<std::string&>());
                 document.caret = item.value("caret", std::size_t{ 0 });
                 document.dirty = item.value("dirty", false);
                 // 基线字段为后续新增：旧会话文件缺失时保持无基线，沿用脏标记判断。
                 document.hasSavedText = item.value("hasSavedText", false);
                 if (document.hasSavedText)
                 {
-                    document.savedText = item.value("savedText", std::string());
+                    if (item.contains("savedText")) document.savedText = std::move(item["savedText"].get_ref<std::string&>());
                 }
                 // 旧会话文件无该字段时默认为 0（跟随主题）。
                 // 真实颜色编码为 0xFFRRGGBB（前缀区分黑色与"默认"），非法值回退为默认。

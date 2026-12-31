@@ -808,15 +808,18 @@ namespace easypad::text
     }
 
     std::string replaceAllMatches(const std::string& utf8Text, const std::string& query,
-        const std::string& replacement, bool matchCase, bool wholeWord, bool useRegex)
+        const std::string& replacement, bool matchCase, bool wholeWord, bool useRegex,
+        std::size_t* replaced)
     {
+        if (replaced) *replaced = 0;
         const auto matches = findAllMatches(utf8Text, query, matchCase, wholeWord, useRegex);
         if (matches.empty())
         {
             return utf8Text;
         }
 
-        std::string result = utf8Text;
+        if (replaced) *replaced = matches.size();
+        std::string result;
         if (useRegex)
         {
             try
@@ -824,6 +827,7 @@ namespace easypad::text
                 const auto flags = std::regex::ECMAScript
                     | (matchCase ? std::regex::flag_type{} : std::regex::icase);
                 std::regex compiled(query, flags);
+                result = utf8Text;
                 for (std::size_t index = matches.size(); index-- > 0;)
                 {
                     const std::size_t start = matches[index].first;
@@ -840,11 +844,15 @@ namespace easypad::text
             }
             return result;
         }
-        for (std::size_t index = matches.size(); index-- > 0;)
+        result.reserve(utf8Text.size());
+        std::size_t cursor = 0;
+        for (const auto& [start, end] : matches)
         {
-            result.replace(matches[index].first, matches[index].second - matches[index].first,
-                replacement);
+            result.append(utf8Text, cursor, start - cursor);
+            result += replacement;
+            cursor = end;
         }
+        result.append(utf8Text, cursor);
         return result;
     }
 }

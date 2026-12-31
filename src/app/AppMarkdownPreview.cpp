@@ -489,12 +489,14 @@ namespace easypad
                             PreviewEmbeddedImage item;
                             item.line = static_cast<int>(lines.size()) - 1;
                             item.alt = block->alt;
+                            item.remoteUrl = pendingUrl;
+                            item.availableWidth = previewContentWidth;
                             if (loaded)
                                 item.Fit(image, previewContentWidth);
                             else
                             {
                                 item.pendingUrl = std::move(pendingUrl);
-                                item.availableWidth = previewContentWidth;
+                                item.failed = remoteLoader_ && remoteLoader_->Failed(item.pendingUrl);
                                 item.height = 24.0f;
                             }
                             embeddedImages.push_back(std::move(item));
@@ -1760,6 +1762,12 @@ namespace easypad
         int lineOffset, bool append, bool documentChanged,
         const PreviewScrollAnchor* scrollAnchor, float previousOffset)
     {
+        if (!append) splitAnchors_.clear();
+        for (const auto& [line, offset] : out.lineSourceOffsets)
+        {
+            if (offset != std::string::npos && (splitAnchors_.empty() || offset > splitAnchors_.back().first))
+                splitAnchors_.emplace_back(offset, line + lineOffset);
+        }
         auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_);
         std::unique_lock<std::recursive_mutex> previewUpdateLock;
         if (preview)
@@ -2028,6 +2036,7 @@ namespace easypad
         previewEdit_->SetSelectionColor(style.selectionColor);
         previewEdit_->SetBorderColor(style.surface);
         previewLineSourceOffsets_.clear();
+        splitAnchors_.clear();
         previewEdit_->SetRichText({});
         if (auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_))
         {
@@ -2244,6 +2253,7 @@ namespace easypad
             document->snapshot = editor_->TextSnapshot();
         }
         if (remoteLoader_) remoteLoader_->ClearPending();
+        if (imageViewportTimer_) imageViewportTimer_->Stop();
         const bool documentChanged = previewBuiltDocumentIndex_ != activeIndex_;
         if (documentChanged)
         {
@@ -2266,14 +2276,25 @@ namespace easypad
         // 大文档：按块懒加载，只渲染首屏附近的分块，其余在滚动到附近时按需追加。
         if (document->Text().size() >= kPreviewLazyThresholdBytes && !inlineEdit_.active)
         {
+            parsedSource_.reset();
+            parsedPreview_ = {};
             BuildLazyPreview(*document, style, markdownOptions, documentChanged, scrollAnchor);
             UpdatePreviewSearch(true);
             return;
         }
         previewLazy_.reset();
 
-        const PreviewDocument model = buildMarkdownPreview(document->Text(), markdownOptions);
-        PreviewConverted converted = ConvertPreviewModel(model, style, 0);
+        const bool sameOptions = parsedOptions_.preserveLineBreaks == markdownOptions.preserveLineBreaks
+            && parsedOptions_.collapsedDetails == markdownOptions.collapsedDetails;
+        if (parsedSource_ != document->snapshot || !sameOptions)
+        {
+            if (!sameOptions || !parsedSource_ || documentChanged
+                || !updatePlainTail(parsedPreview_, *parsedSource_, document->Text()))
+                parsedPreview_ = buildMarkdownPreview(document->Text(), markdownOptions);
+            parsedSource_ = document->snapshot;
+            parsedOptions_ = markdownOptions;
+        }
+        PreviewConverted converted = ConvertPreviewModel(parsedPreview_, style, 0);
 
         // 纯文本：建立渲染行 → 源码行的单调映射（点按渲染内容定位源码）
         previewSourceLines_.clear();

@@ -168,11 +168,14 @@ namespace easypad
 
         int GetCursorLine() const;
         int GetCursorColumn() const;
+        int LineAtOffset(std::size_t offset) const;
         int GetLineCount() const;
         std::size_t GetSelectionCharCount() const;
 
         /** @brief 顶部可见行（开启换行时为显示行）。 */
         int GetTopVisibleLine() const;
+        int SourceLine(int display) const;
+        int DisplayLine(int source) const;
         /** @brief 顶部可见行的最大值，坐标系与 GetTopVisibleLine 一致。 */
         int GetMaxTopVisibleLine() const;
         /** @brief 立即把指定行设为顶部可见行。 */
@@ -268,6 +271,7 @@ namespace easypad
         bool keywordHighlightBusy_ = false;
         std::string keywordHighlightText_;
         std::size_t keywordHighlightDocRevision_ = 0;
+        mutable std::size_t countedRevision_ = 0, countedStart_ = 0, countedEnd_ = 0, countedChars_ = 0;
         std::size_t keywordHighlightRevision_ = 0;
         bool suppressNextChar_ = false;
         bool pendingListRenumber_ = false;

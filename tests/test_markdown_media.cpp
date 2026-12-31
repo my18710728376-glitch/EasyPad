@@ -55,6 +55,30 @@ TEST_CASE("Preview image pipeline limits concurrency, deduplicates and reuses by
     CHECK(result.url == L"0");
 }
 
+TEST_CASE("Image failure notifies the preview and manual retry clears backoff", "[image]")
+{
+    using namespace std::chrono_literals;
+    using Loader = easypad::PreviewImageLoader<int>;
+    std::binary_semaphore ready(0);
+    std::atomic<int> calls{0};
+    Loader loader([&](const std::wstring&, std::stop_token) {
+        return ++calls == 1 ? Loader::Bytes{} : Loader::Bytes{7};
+    }, [](const auto& bytes) { return bytes.front(); }, [&] { ready.release(); });
+    REQUIRE(loader.Request(L"image"));
+    REQUIRE(ready.try_acquire_for(3s));
+    Loader::Result result;
+    REQUIRE(loader.Take(result));
+    CHECK_FALSE(result.image);
+    CHECK(loader.Failed(L"image"));
+    CHECK_FALSE(loader.Request(L"image"));
+    loader.RetryFailures();
+    REQUIRE(loader.Request(L"image"));
+    REQUIRE(ready.try_acquire_for(3s));
+    REQUIRE(loader.Take(result));
+    CHECK(result.image == 7);
+    CHECK_FALSE(loader.Failed(L"image"));
+}
+
 TEST_CASE("数学公式：LaTeX 转 Unicode 与 Markdown 预览渲染", "[markdown][math]")
 {
     using namespace easypad;

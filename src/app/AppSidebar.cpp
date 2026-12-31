@@ -713,7 +713,7 @@ namespace easypad
         }
         else if (editor_)
         {
-            const int topLine = editor_->GetTopVisibleLine();
+            const int topLine = editor_->SourceLine(editor_->GetTopVisibleLine());
             const auto next = std::upper_bound(outlineEntries_.begin(), outlineEntries_.end(), topLine,
                 [](int line, const OutlineEntry& entry) { return line < entry.sourceLine; });
             current = static_cast<int>(next - outlineEntries_.begin()) - 1;
@@ -755,7 +755,7 @@ namespace easypad
         const OutlineEntry entry = outlineEntries_[static_cast<std::size_t>(index)];
         if (editor_ && entry.sourceLine >= 0)
         {
-            editor_->SetTopVisibleLine(entry.sourceLine);
+            editor_->SetTopVisibleLine(editor_->DisplayLine(entry.sourceLine));
         }
         if (previewEdit_ && previewCard_ && previewCard_->IsVisible() && entry.previewLine >= 0)
         {
@@ -967,6 +967,7 @@ namespace easypad
         {
             recentFiles_.resize(kRecentFilesMax);
         }
+        if (batchOpening_) return;
         RebuildRecentFileRows();
         SaveSession();
     }

@@ -76,6 +76,18 @@ namespace easypad
             for (auto& worker : workers_) worker.request_stop();
         }
 
+        bool Failed(const std::wstring& url)
+        {
+            std::lock_guard lock(mutex_);
+            return failures_.Find(url).retry > Clock::now();
+        }
+
+        void RetryFailures()
+        {
+            std::lock_guard lock(mutex_);
+            failures_ = ImageCache<Failure>(256, 256);
+        }
+
         void ClearPending()
         {
             std::lock_guard lock(mutex_);
@@ -152,11 +164,12 @@ namespace easypad
                         failure.attempts = (std::min)(4, failure.attempts + 1);
                         failure.retry = Clock::now() + std::chrono::seconds(3 * failure.attempts);
                         failures_.Put(url, failure, 1);
-                        active_.erase(url);
-                        continue;
                     }
-                    failures_.Put(url, {}, 1);
-                    compressed_.Put(url, bytes, bytes->capacity());
+                    else
+                    {
+                        failures_.Put(url, {}, 1);
+                        compressed_.Put(url, bytes, bytes->capacity());
+                    }
                     ready_.push_back({std::move(url), std::move(image)});
                 }
                 notify_();

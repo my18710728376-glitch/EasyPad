@@ -1242,7 +1242,7 @@ namespace easypad
             const auto hit = host.search ? host.search(query, options, advance) : SearchHit{};
             std::wstring message = hit.current > 0
                 ? L"第 " + std::to_wstring(hit.current) + L" 处 / " : L"";
-            message += L"共 " + std::to_wstring(hit.total) + L" 处";
+            message += hit.total < 0 ? L"正在搜索…" : L"共 " + std::to_wstring(hit.total) + L" 处";
             if (replaced >= 0) message += L" · 已替换 " + std::to_wstring(replaced) + L" 处";
             else if (options.global && !hit.location.empty()) message += L" · " + hit.location;
             status->SetText(message);
@@ -2307,7 +2307,9 @@ namespace easypad
         textColumn->SetSpacing(8.0f);
         textColumn->SetHorizontalStretchWeight(1.0f);
         textColumn->AddChild(MakeLabel(prompt, 17.0f, GetUiPalette().text, true));
-        textColumn->AddChild(MakeLabel(L"如果不保存，您所做的修改将会丢失。",
+        textColumn->AddChild(MakeLabel(title == L"退出 EasyPad"
+            ? L"不保存将保留会话草稿，不会写回原文件。"
+            : L"不保存将关闭这些标签，不会写回原文件。",
             12.0f, GetUiPalette().textSecondary));
         body->AddChild(textColumn);
         root->AddChild(body);
@@ -3440,9 +3442,10 @@ namespace easypad
 
     void ShowCommandPaletteDialog(ZufyUI::Window& owner,
         const std::vector<CommandPaletteEntry>& entries,
-        const std::function<void(const std::string&)>& onExecute)
+        const std::function<void(const std::string&)>& onExecute,
+        const std::wstring& title, const std::wstring& searchHint)
     {
-        auto dialog = CreateModalWindow(owner, 580, 470, L"命令面板");
+        auto dialog = CreateModalWindow(owner, 580, 470, title);
         if (!dialog)
         {
             return;
@@ -3450,7 +3453,7 @@ namespace easypad
         auto root = dialog->GetRootColumnBox();
         root->SetSpacing(10.0f);
 
-        auto field = MakeSearchField(L"搜索命令、分类或命令 ID", L"");
+        auto field = MakeSearchField(searchHint, L"");
         root->AddChild(field.card);
 
         auto scroll = std::make_shared<ZufyUI::ScrollViewer>();
@@ -3537,7 +3540,16 @@ namespace easypad
                 row->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
                 row->SetSpacing(12);
                 auto category = MakeLabel(entry.category, 11.5f, p.textSecondary);
-                category->SetWidth(48);
+                const bool fileList = title == L"所有标签";
+                category->SetWidth(fileList ? 206.f : 48.f);
+                category->SetTextOverflow(ZufyUI::Label::TextOverflow::Ellipsis);
+                if (fileList)
+                {
+                    button->SetToolTip(entry.category);
+                    button->SetAccessibleName(entry.title + L" " + entry.category);
+                    if (entry.category.size() > 27)
+                        category->SetText(L"…" + entry.category.substr(entry.category.size() - 26));
+                }
                 row->AddChild(category);
                 auto title = MakeLabel(entry.title, 13.0f, p.text, true);
                 title->SetHorizontalStretchWeight(1);
@@ -3562,11 +3574,11 @@ namespace easypad
             }
             if (matches.empty())
             {
-                list->AddChild(MakeLabel(L"没有匹配的命令，试试其他关键词", 13.0f,
+                list->AddChild(MakeLabel(L"没有匹配项，试试其他关键词", 13.0f,
                     GetUiPalette().textSecondary));
             }
             // An empty query must not run the first registry command on an accidental Enter.
-            else if (!query.empty()) select(0);
+            else if (!query.empty() || title != L"命令面板") select(0);
         };
         field.box->Connect(field.box->TextChanged, [refresh](const std::wstring&) { refresh(); });
         field.box->Connect(field.box->ReturnPressed, [&]()

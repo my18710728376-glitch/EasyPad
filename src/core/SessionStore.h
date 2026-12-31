@@ -56,6 +56,12 @@ namespace easypad
         void Submit(SessionState state);
         /** @brief 等待写入排空并返回最近一次保存结果；未提交过快照时返回成功。 */
         bool Flush(std::string& error);
+        std::optional<bool> LastResult()
+        {
+            std::lock_guard lock(mutex_);
+            if (pending_ || writing_) return std::nullopt;
+            return saved_;
+        }
 
     private:
         void Run();

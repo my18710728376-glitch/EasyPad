@@ -1,9 +1,53 @@
 #include "AppUi.h"
 #include "PreviewTextEdit.h"
 #include "AppTabWidgets.h"
+#include "AppPreviewState.h"
 
 namespace easypad
 {
+    class PanelGrip final : public ZufyUI::UIElement
+    {
+    public:
+        explicit PanelGrip(std::function<void(float, bool)> resize) : resize_(std::move(resize))
+        {
+            SetHeight(6);
+            SetToolTip(L"拖动调整面板高度");
+        }
+        ZufyUI::Size MeasureOverride(const ZufyUI::Size&) override { return {0, 6}; }
+        void Draw(ID2D1RenderTarget* target) override
+        {
+            if (!target) return;
+            const auto rect = GetArrangedRect();
+            const float x = rect.x + rect.width / 2, y = rect.y + 3;
+            const auto c = ZufyUI::ThemeManager::AppTheme().Get(ZufyUI::ThemeRole::TextSecondary);
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
+            if (SUCCEEDED(target->CreateSolidColorBrush(D2D1::ColorF(c.r, c.g, c.b, 0.55f), &brush)))
+                target->DrawLine({x-22, y}, {x+22, y}, brush.Get(), 2);
+        }
+        void OnMouseDown(float, float y) override
+        {
+            last_ = y;
+            dragging_ = true;
+            if (auto window = GetWindow()) window->SetMouseCapture(this);
+        }
+        void OnMouseMove(float, float y) override
+        {
+            SetCursor(LoadCursor(nullptr, IDC_SIZENS));
+            if (dragging_) { resize_(last_ - y, false); last_ = y; }
+        }
+        void OnMouseUp(float, float) override
+        {
+            if (!dragging_) return;
+            dragging_ = false;
+            if (auto window = GetWindow()) window->ReleaseMouseCapture(this);
+            resize_(0, true);
+        }
+    private:
+        float last_ = 0;
+        bool dragging_ = false;
+        std::function<void(float, bool)> resize_;
+    };
+
     bool App::CreateWindowAndUi()
     {
         // 固定初始尺寸：宽 38cm、高 25cm，按 96 DPI 换算为逻辑单位（DIP），
@@ -271,6 +315,12 @@ namespace easypad
                     return false;   // 交给单元格编辑框自身的撤销 / 选择 / 剪贴板处理
                 }
                 FinishTableCellEdit(false);
+            }
+            if (shift && vk == 'T') { ReopenClosedTab(); return true; }
+            if (!shift && (vk == '0' || vk == VK_NUMPAD0) && previewCard_->IsVisible())
+            {
+                ApplyPreviewZoomSteps(static_cast<int>(kPreviewFontSizeDefault - previewFontSize_));
+                return true;
             }
             if (vk == 'Z')
             {
@@ -1009,6 +1059,15 @@ namespace easypad
         menuBar_->AddMenu(L"格式(O)", formatMenu);
 
         auto viewMenu = std::make_shared<ZufyUI::Menu>();
+        viewMenu->AddItem(L"查找标签…", [this]() { ShowNavigator(false); });
+        viewMenu->AddItem(L"恢复关闭的标签    Ctrl+Shift+T", [this]() { ReopenClosedTab(); });
+        viewMenu->AddItem(L"查找标题…", [this]() { ShowNavigator(true); });
+        auto toolbar = std::make_shared<ZufyUI::Menu>();
+        toolbar->AddItem(L"标准", [this]() { toolbarMode_ = 0; UpdateToolbarVisibility(); });
+        toolbar->AddItem(L"精简", [this]() { toolbarMode_ = 1; UpdateToolbarVisibility(); });
+        toolbar->AddItem(L"隐藏", [this]() { toolbarMode_ = 2; UpdateToolbarVisibility(); });
+        viewMenu->AddSubmenu(L"工具栏", toolbar);
+        viewMenu->AddItem(L"阅读设置…", [this]() { ShowReadingMenu(); });
         viewMenu->AddItem(L"命令面板…        Ctrl+Shift+P", [this]() { ShowCommandPalette(); });
         viewMenu->AddSeparator();
         wysiwygMenuItem_ = std::make_shared<ZufyUI::MenuItem>();
@@ -1269,6 +1328,24 @@ namespace easypad
             [this]() { ValidateData(true, true, true); });
         validateButton_->SetWidth(48.0f);
         validateButton_->SetFont(MakeFont(11.5f));
+        makeTextIconButton(L"查找", L"查找", L"查找（Ctrl+F）", [this]() { ShowFind(); })->SetWidth(44);
+        makeTextIconButton(L"替换", L"替换", L"替换（Ctrl+H）", [this]() { ShowReplace(); })->SetWidth(44);
+        moreButton_ = makeTextIconButton(L"…", L"更多格式", L"更多 Markdown 操作", [this]()
+        {
+            toolsPopup_ = std::make_shared<ZufyUI::Menu>();
+            toolsPopup_->AddItem(L"代码块", [this]() { OpenInsertCodeBlockDialog(); });
+            toolsPopup_->AddItem(L"数学公式", [this]() { OpenMathEditor(); });
+            toolsPopup_->AddItem(L"Mermaid", [this]() { OpenMermaidEditor(); });
+            toolsPopup_->AddItem(L"文字颜色", [this]() { PickTextColor(); });
+            toolsPopup_->AddItem(L"脚注", [this]() { editor_->InsertFootnote(); });
+            toolsPopup_->AddItem(L"引用", [this]() { editor_->ToggleBlockQuote(); });
+            toolsPopup_->AddItem(L"行内代码", [this]() { editor_->ToggleInlineWrap("`", "`"); });
+            toolsPopup_->ShowAtCursor();
+        });
+        readingButton_ = makeTextIconButton(L"阅读", L"阅读设置", L"排版、缩放、复制与导航",
+            [this]() { ShowReadingMenu(); });
+        readingButton_->SetWidth(116);
+        readingButton_->SetFont(MakeFont(11.5f));
 
         auto stretch = std::make_shared<ZufyUI::Label>(L"");
         stretch->SetHeight(1.0f);
@@ -1308,7 +1385,7 @@ namespace easypad
 
         tabScroll_ = std::make_shared<TabScrollViewer>();
         tabScroll_->SetHeight(38.0f);
-        tabScroll_->SetMargin(ZufyUI::Thickness(12, 5, 12, 1));
+        tabScroll_->SetMargin(ZufyUI::Thickness(0, 5, 0, 1));
         tabScroll_->SetHorizontalScrollEnabled(true);
         tabScroll_->SetVerticalScrollEnabled(false);
         tabScroll_->SetVerticalScrollBarVisibility(ZufyUI::ScrollViewer::ScrollBarVisibility::Hidden);
@@ -1316,7 +1393,25 @@ namespace easypad
         tabScroll_->SetScrollBarWidth(6.0f);
         tabScroll_->SetContent(tabBar_);
 
-        root_->AddChild(tabScroll_);
+        auto strip = std::make_shared<ZufyUI::RowBox>();
+        strip->SetHeight(44);
+        strip->SetMargin(ZufyUI::Thickness(12, 0, 12, 0));
+        strip->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
+        tabScroll_->SetHorizontalStretchWeight(1);
+        strip->AddChild(tabScroll_);
+        auto all = std::make_shared<ZufyUI::Button>(L"全部 ▾");
+        all->SetWidth(64);
+        all->SetHeight(26);
+        const auto& theme = ZufyUI::ThemeManager::AppTheme();
+        all->SetAutoSizeToText(false);
+        all->SetFont(MakeFont(12));
+        all->SetColors(Transparent(), theme.Get(ZufyUI::ThemeRole::ControlHover),
+            theme.Get(ZufyUI::ThemeRole::ControlPressed));
+        all->SetTextColor(theme.Get(ZufyUI::ThemeRole::TextSecondary));
+        all->SetToolTip(L"按名称或路径查找标签");
+        all->Connect(all->Clicked, [this]() { ShowNavigator(false); });
+        strip->AddChild(all);
+        root_->AddChild(strip);
     }
 
     void App::BuildWorkspace()
@@ -1525,6 +1620,17 @@ namespace easypad
             preview->SetInlineEditor(inlineSourceEdit_);
             preview->SetCellEditor(tableCellEditor_);
             // 用户滚动（滚轮 / 滚动条拖动）接近已加载内容底部时按需追加后续分块。
+            imageViewportTimer_ = window_.CreateTimer(0);
+            if (imageViewportTimer_)
+            {
+                imageViewportTimer_->Tick.connect([this]() {
+                    if (!remoteLoader_ || !previewCard_->IsVisible()) return;
+                    auto view = std::static_pointer_cast<PreviewTextEdit>(previewEdit_);
+                    view->UpdateImageViewport(previewImageCache_,
+                        [this](const auto& url) { remoteLoader_->Request(url); });
+                });
+            }
+            preview->onCopyAll = [this]() { CopyMarkdown(false); };
             preview->onUserScroll = [this]() { SchedulePreviewChunk(); };
             preview->onWidthChanged = [this]()
             {
@@ -1591,7 +1697,7 @@ namespace easypad
             }
             // 目标：分界线中心跟随鼠标（分隔条紧跟编辑区面板，间隔一个 spacing）
             float editorWidth = x - rect.x - spacing - dividerWidth * 0.5f;
-            splitRatio_ = workspace::PaneWidth(usable, editorWidth / usable) / usable;
+            splitRatio_ = x == -1.f ? 0.5f : workspace::PaneWidth(usable, editorWidth / usable) / usable;
             ApplySplitRatio();
             if (previewCard_ && previewCard_->IsVisible())
             {
@@ -1699,6 +1805,12 @@ namespace easypad
         toolsStretch->SetFillWidth(true);
         toolsStretch->SetHorizontalStretchWeight(1.0f);
         outlineTools->AddChild(toolsStretch);
+        auto search = std::make_shared<ZufyUI::Button>(L"查找");
+        search->SetWidth(44);
+        search->SetHeight(22);
+        search->SetToolTip(L"按标题或层级查找");
+        search->Connect(search->Clicked, [this]() { ShowNavigator(true); });
+        outlineTools->AddChild(search);
         outlineTools->AddChild(outlineCollapseAllButton_);
 
         outlineList_ = std::make_shared<ZufyUI::ColumnBox>();
@@ -1857,6 +1969,16 @@ namespace easypad
             }
         }
         const float spacing = workspaceRow_ ? workspaceRow_->GetSpacing() : 8.0f;
+        if (compactTools_ != (rowWidth < 1110))
+        {
+            compactTools_ = rowWidth < 1110;
+            UpdateToolbarVisibility();
+        }
+        if (leftVisible && !static_cast<OutlineSidebar*>(recentSidebar_.get())->IsAnimating())
+        {
+            const float target = std::clamp(rowWidth * 0.18f, 140.f, kRecentSidebarExpandedWidth);
+            if (std::abs(recentSidebar_->GetWidth() - target) > 0.5f) recentSidebar_->SetWidth(target);
+        }
         const float leftWidth = leftVisible ? recentSidebar_->GetWidth() : 0.0f;
         const float rightWidth = rightVisible ? outlineSidebar_->GetWidth() : 0.0f;
         // 间距必须与 Row 布局一致：按子元素 IsVisible() 计数（而不是按宽度阈值过滤）。
@@ -1932,7 +2054,8 @@ namespace easypad
         const float innerWidth = std::max(1.0f, rect.width - cardPadding * 2.0f);
 
         // 阅读列只由可用空间决定，重命名或移动标签不会改变换行。
-        const float side = workspace::ReadingInset(innerWidth, splitMode);
+        const float side = readingWidth_ == 0 ? workspace::ReadingInset(innerWidth, splitMode)
+            : readingWidth_ < 0 ? 0.f : std::max(0.f, (innerWidth - readingWidth_) * 0.5f);
 
         const ZufyUI::Thickness margin = previewEdit_->GetMargin();
         if (std::abs(margin.left - side) > 0.5f || std::abs(margin.right - side) > 0.5f)
@@ -1982,8 +2105,25 @@ namespace easypad
         }
         if (previewEdit_)
         {
-            const float target = scrollSync::offsetFromRatio(
-                clamped, previewEdit_->GetMaxScrollOffsetY());
+            float target = scrollSync::offsetFromRatio(clamped, previewEdit_->GetMaxScrollOffsetY());
+            if (editor_ && clamped > 0 && clamped < 1 && splitAnchors_.size() > 1 && !previewLazy_)
+            {
+                const float top = clamped * editor_->GetMaxTopVisibleLine();
+                const auto display = [this](const auto& anchor) {
+                    return editor_->DisplayLine(editor_->LineAtOffset(anchor.first));
+                };
+                auto after = std::upper_bound(splitAnchors_.begin(), splitAnchors_.end(), top,
+                    [&](float y, const auto& anchor) { return y < display(anchor); });
+                const float end = previewEdit_->GetMaxScrollOffsetY();
+                const float first = after == splitAnchors_.begin() ? 0.f : float(display(*std::prev(after)));
+                const float last = after == splitAnchors_.end() ? float(editor_->GetMaxTopVisibleLine())
+                    : std::min(float(editor_->GetMaxTopVisibleLine()), float(display(*after)));
+                const float y0 = after == splitAnchors_.begin() ? 0.f :
+                    previewEdit_->GetLineTopOffsetY(std::prev(after)->second);
+                const float y1 = last >= editor_->GetMaxTopVisibleLine() ? end :
+                    previewEdit_->GetLineTopOffsetY(after->second);
+                if (last > first) target = std::clamp(y0 + (y1 - y0) * (top - first) / (last - first), 0.f, end);
+            }
             if (animatePreview)
             {
                 previewEdit_->AnimateScrollOffsetY(target);
@@ -2073,12 +2213,12 @@ namespace easypad
         previewEdit_->SnapScrollOffsetY(std::clamp(target, 0.0f, maxScroll));
     }
 
-    static float SplitWheelBase(float ratio, float notches, const ZufyUI::TextEdit& preview)
+    static float SplitWheelBase(float ratio, float notches, const ZufyUI::TextEdit& preview, bool anchored)
     {
         // 反向时从可见位置起算，避免两侧继续追赶尚未到达的预览目标。
         const float offset = preview.GetScrollOffsetY();
         const float range = preview.GetMaxScrollOffsetY();
-        if (range > 0.0f && (preview.GetTargetScrollOffsetY() - offset) * notches > 0.0f)
+        if (!anchored && range > 0.0f && (preview.GetTargetScrollOffsetY() - offset) * notches > 0.0f)
         {
             return scrollSync::ratioFromOffset(offset, range);
         }
@@ -2110,7 +2250,7 @@ namespace easypad
 
         // 以编辑区行范围作为共享刻度：换行宽度或预览高度变化时仍保持同一进度。
         const int maxTopLine = editor_->GetMaxTopVisibleLine();
-        const int stepLines = std::max(4, editor_->GetWheelStepLines());
+        const int stepLines = editor_->GetWheelStepLines();
         if (maxTopLine <= 0 || stepLines <= 0)
         {
             // 编辑区无法滚动（或系统禁用滚轮）时，分屏两侧都保持当前位置。
@@ -2132,7 +2272,7 @@ namespace easypad
             ? std::fabs(previewOffset - splitSyncPreviewOffset_) <= 1.0f
             : editor_->GetTopVisibleLine() == splitSyncEditorTopLine_);
         ApplySplitScrollRatio(scrollSync::advanceRatio(
-            sourceUnchanged ? SplitWheelBase(splitScrollRatio_, notches, *previewEdit_) : actual, notches,
+            sourceUnchanged ? SplitWheelBase(splitScrollRatio_, notches, *previewEdit_, !previewLazy_ && splitAnchors_.size() > 1) : actual, notches,
             static_cast<float>(stepLines), static_cast<float>(maxTopLine)), true);
         return true;
     }
@@ -2199,6 +2339,8 @@ namespace easypad
             FinishTableCellEdit(false);
         }
         previewFontSize_ = target;
+        UpdateToolbarVisibility();
+        ShowStatusFeedback(L"预览缩放 " + std::to_wstring(std::lround(target * 100 / kPreviewFontSizeDefault)) + L"%", false);
         // 立即按新字号重建预览；BuildPreview 内部记录并恢复阅读位置，无需刷新页面。
         BuildPreview(false);
     }
@@ -2212,7 +2354,7 @@ namespace easypad
         if (IsSplitScrollSyncActive())
         {
             const int maxTopLine = editor_->GetMaxTopVisibleLine();
-            const int stepLines = std::max(4, editor_->GetWheelStepLines());
+            const int stepLines = editor_->GetWheelStepLines();
             if (maxTopLine <= 0 || stepLines <= 0)
             {
                 return true;
@@ -2222,7 +2364,7 @@ namespace easypad
                 : scrollSync::ratioFromOffset(previewEdit_->GetTargetScrollOffsetY(),
                     previewEdit_->GetMaxScrollOffsetY());
             ApplySplitScrollRatio(scrollSync::advanceRatio(
-                SplitWheelBase(actual, deltaY, *previewEdit_), deltaY,
+                SplitWheelBase(actual, deltaY, *previewEdit_, !previewLazy_ && splitAnchors_.size() > 1), deltaY,
                 static_cast<float>(stepLines), static_cast<float>(maxTopLine)), true);
             return true;
         }
@@ -2233,12 +2375,93 @@ namespace easypad
         return false;
     }
 
+    void App::CopyMarkdown(bool source)
+    {
+        if (!ActiveDocument() || !editor_) return;
+        if (inlineEdit_.active) FinishInlineObjectEdit();
+        if (tableCellEdit_.active) FinishTableCellEdit(false);
+        if (source)
+        {
+            const bool ok = CopyTextToClipboard(text::utf8ToWide(*editor_->TextSnapshot()));
+            ShowStatusFeedback(ok ? L"已复制源码" : L"无法访问剪贴板", !ok);
+            return;
+        }
+        const auto snapshot = editor_->TextSnapshot();
+        MarkdownRenderOptions options;
+        options.preserveLineBreaks = wysiwygEnabled_;
+        const bool ok = CopyTextToClipboard(markdownPlainText(*snapshot, options, kPreviewLazyChunkBytes));
+        if (ok)
+        {
+            if (auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_))
+                preview->ShowCopyFeedback();
+        }
+        ShowStatusFeedback(ok ? L"已复制预览全文" : L"未复制，请检查内容或剪贴板", !ok);
+    }
+
+    void App::ShowReadingMenu()
+    {
+        if (!ActiveDocument()) return;
+        toolsPopup_ = std::make_shared<ZufyUI::Menu>();
+        auto& menu = *toolsPopup_;
+        auto density = [this](float scale)
+        {
+            previewEdit_->SetLineSpacingScale(scale);
+            BuildPreview(true);
+        };
+        menu.AddItem(L"紧凑行距", [density]() { density(1.15f); });
+        menu.AddItem(L"标准行距", [density]() { density(1.35f); });
+        menu.AddItem(L"宽松行距", [density]() { density(1.6f); });
+        auto width = [this](float value)
+        {
+            readingWidth_ = value;
+            UpdatePreviewMargins();
+            previewLayoutPending_ = true;
+            editor_->ArmContentTimer(1);
+        };
+        menu.AddSeparator();
+        menu.AddItem(L"自动宽度", [width]() { width(0); });
+        menu.AddItem(L"窄版 680", [width]() { width(680); });
+        menu.AddItem(L"宽版 860", [width]() { width(860); });
+        menu.AddItem(L"通栏", [width]() { width(-1); });
+        menu.AddItem(L"恢复 100%    Ctrl+0", [this]() {
+            ApplyPreviewZoomSteps(static_cast<int>(kPreviewFontSizeDefault - previewFontSize_));
+        });
+        menu.AddSeparator();
+        menu.AddItem(L"复制预览全文（纯文本）", [this]() { CopyMarkdown(false); });
+        menu.AddItem(L"复制源码", [this]() { CopyMarkdown(true); });
+        menu.AddItem(L"重试失败图片", [this]() { if (remoteLoader_) remoteLoader_->RetryFailures(); BuildPreview(true); });
+        menu.AddItem(L"回到顶部", [this]() {
+            if (IsSplitScrollSyncActive()) ApplySplitScrollRatio(0);
+            else previewEdit_->SnapScrollOffsetY(0);
+        });
+        menu.ShowAtCursor();
+    }
+
+    void App::ResizeBottomPanel(float height, bool persist)
+    {
+        const float available = root_->GetArrangedRect().height;
+        bottomHeight_ = std::clamp(height, 120.f, available > 1 ?
+            std::clamp(available * 0.45f, 120.f, 400.f) : 400.f);
+        if (problemsCard_) problemsCard_->SetHeight(bottomHeight_);
+        if (searchResultsCard_) searchResultsCard_->SetHeight(bottomHeight_);
+        if (persist)
+        {
+            const DWORD value = static_cast<DWORD>(bottomHeight_);
+            RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\EasyPad", L"PanelHeight",
+                REG_DWORD, &value, sizeof(value));
+        }
+    }
+
     void App::BuildProblemsPanel()
     {
+        DWORD value = 0, size = sizeof(value);
+        if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\EasyPad", L"PanelHeight",
+            RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS)
+            ResizeBottomPanel(static_cast<float>(value), false);
         const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
 
         problemsCard_ = std::make_shared<ZufyUI::Card>();
-        problemsCard_->SetHeight(160.0f);
+        problemsCard_->SetHeight(bottomHeight_);
         problemsCard_->SetMargin(ZufyUI::Thickness(12, 0, 12, 8));
         problemsCard_->SetPadding(8.0f);
         problemsCard_->SetCornerRadius(8.0f);
@@ -2249,6 +2472,9 @@ namespace easypad
 
         auto column = std::make_shared<ZufyUI::ColumnBox>();
         column->SetSpacing(4.0f);
+        column->AddChild(std::make_shared<PanelGrip>([this](float delta, bool persist) {
+            ResizeBottomPanel(bottomHeight_ + delta, persist);
+        }));
 
         auto headerRow = std::make_shared<ZufyUI::RowBox>();
         headerRow->SetHeight(26.0f);
@@ -2258,6 +2484,13 @@ namespace easypad
         problemsTitle_->SetTextColor(theme.Get(ZufyUI::ThemeRole::Text));
         problemsTitle_->SetFillWidth(true);
         headerRow->AddChild(problemsTitle_);
+        auto results = std::make_shared<ZufyUI::Button>(L"查找结果");
+        results->SetHeight(24);
+        results->Connect(results->Clicked, [this]() {
+            if (globalSearchQuery_.empty()) ShowFind();
+            else { SetSearchResultsVisible(true); RefreshGlobalSearchResults(); }
+        });
+        headerRow->AddChild(results);
         auto closeButton = std::make_shared<ZufyUI::Button>(L"\u00D7");
         closeButton->SetWidth(26.0f);
         closeButton->SetHeight(24.0f);
@@ -2289,7 +2522,7 @@ namespace easypad
         const ZufyUI::Theme& theme = ZufyUI::ThemeManager::AppTheme();
 
         searchResultsCard_ = std::make_shared<ZufyUI::Card>();
-        searchResultsCard_->SetHeight(190.0f);
+        searchResultsCard_->SetHeight(bottomHeight_);
         searchResultsCard_->SetMargin(ZufyUI::Thickness(12, 0, 12, 8));
         searchResultsCard_->SetPadding(8.0f);
         searchResultsCard_->SetCornerRadius(8.0f);
@@ -2300,6 +2533,9 @@ namespace easypad
 
         auto column = std::make_shared<ZufyUI::ColumnBox>();
         column->SetSpacing(4.0f);
+        column->AddChild(std::make_shared<PanelGrip>([this](float delta, bool persist) {
+            ResizeBottomPanel(bottomHeight_ + delta, persist);
+        }));
 
         auto headerRow = std::make_shared<ZufyUI::RowBox>();
         headerRow->SetHeight(26.0f);
@@ -2315,6 +2551,10 @@ namespace easypad
         searchResultsStats_->SetTextColor(theme.Get(ZufyUI::ThemeRole::TextSecondary));
         searchResultsStats_->SetFillWidth(true);
         headerRow->AddChild(searchResultsStats_);
+        auto issues = issuesTab_ = std::make_shared<ZufyUI::Button>(L"问题");
+        issues->SetHeight(24);
+        issues->Connect(issues->Clicked, [this]() { ToggleProblems(); });
+        headerRow->AddChild(issues);
         auto closeButton = std::make_shared<ZufyUI::Button>(L"\u00D7");
         closeButton->SetWidth(26.0f);
         closeButton->SetHeight(24.0f);
@@ -2344,6 +2584,7 @@ namespace easypad
 
     void App::SetSearchResultsVisible(bool visible)
     {
+        if (visible) SetProblemsVisible(false);
         showSearchResults_ = visible;
         if (searchResultsCard_)
         {
@@ -2361,6 +2602,15 @@ namespace easypad
         SetSearchResultsVisible(true);
     }
 
+    bool App::SearchCurrent(const std::wstring& query, const SearchOptions& options) const
+    {
+        if (searchEpoch_ != documentEpoch_ || query != searchedQuery_ || options != searchedOptions_
+            || documents_.size() != searchSources_.size()) return false;
+        for (std::size_t i = 0; i < documents_.size(); ++i)
+            if (searchSources_[i].lock() != documents_[i].snapshot) return false;
+        return true;
+    }
+
     void App::RefreshGlobalSearchResults()
     {
         if (!searchResultsList_ || globalSearchQuery_.empty())
@@ -2376,68 +2626,140 @@ namespace easypad
 
         const std::string needle = ExpandSearchQuery(text::wideToUtf8(globalSearchQuery_),
             globalSearchOptions_.newlineMode);
-        auto lineSnippet = [](const std::string& text, std::size_t offset) -> std::wstring
+        if (SearchCurrent(globalSearchQuery_, globalSearchOptions_)) return;
+        if (searchTask_.valid()) return;
+        if (!searchTimer_)
         {
-            std::size_t lineStart = offset == 0 ? 0 : offset - 1;
-            const std::size_t found = offset == 0 ? std::string::npos : text.rfind('\n', lineStart);
-            lineStart = found == std::string::npos ? 0 : found + 1;
-            std::size_t lineEnd = text.find('\n', offset);
-            if (lineEnd == std::string::npos)
-            {
-                lineEnd = text.size();
-            }
-            std::string line = text.substr(lineStart, lineEnd - lineStart);
-            if (!line.empty() && line.back() == '\r')
-            {
-                line.pop_back();
-            }
-            std::wstring wide = text::utf8ToWide(line);
-            std::replace(wide.begin(), wide.end(), L'\t', L' ');
-            const std::size_t first = wide.find_first_not_of(L' ');
-            if (first != std::wstring::npos)
-            {
-                wide = wide.substr(first);
-            }
-            if (wide.size() > 160)
-            {
-                wide.resize(160);
-                wide += L"\u2026";
-            }
-            return wide;
-        };
-
-        globalSearchHits_.clear();
-        for (int i = 0; i < static_cast<int>(documents_.size()); ++i)
-        {
-            const TextDocument& document = documents_[i];
-            if (document.Text().empty())
-            {
-                continue;
-            }
-            const auto matches = text::findAllMatches(document.Text(), needle,
-                globalSearchOptions_.matchCase, globalSearchOptions_.wholeWord,
-                globalSearchOptions_.useRegex);
-            text::PositionCursor cursor;
-            int previousLine = -1;
-            std::shared_ptr<const std::wstring> snippet;
-            for (const auto& match : matches)
-            {
-                const TextPosition position = cursor.advance(document.Text(), match.first);
-                if (position.line != previousLine)
-                {
-                    previousLine = position.line;
-                    snippet = std::make_shared<const std::wstring>(lineSnippet(document.Text(), match.first));
-                }
-                GlobalSearchHit hit;
-                hit.path = document.path;
-                hit.name = document.name;
-                hit.line = position.line;
-                hit.column = position.column;
-                hit.snippet = snippet;
-                globalSearchHits_.push_back(std::move(hit));
-            }
+            searchTimer_ = window_.CreateTimer(0);
+            if (searchTimer_) searchTimer_->Tick.connect([this]() { PollSearch(); });
         }
+        searchEpoch_ = documentEpoch_;
+        searchResultsStats_->SetText(L"正在搜索…");
+        searchedQuery_ = globalSearchQuery_;
+        searchedOptions_ = globalSearchOptions_;
+        searchSources_.clear();
+        searchRanges_.clear();
+        struct Input {
+            std::wstring name, path;
+            std::shared_ptr<const std::string> snapshot;
+            const std::string& Text() const { return *snapshot; }
+        };
+        std::vector<Input> inputs;
+        for (const auto& doc : documents_)
+        {
+            searchSources_.push_back(doc.snapshot);
+            inputs.push_back({doc.name, doc.path, doc.snapshot});
+        }
+        auto scan = [documents = std::move(inputs), options = globalSearchOptions_, needle]()
+        {
+            auto lineSnippet = [](const std::string& text, std::size_t offset) -> std::wstring
+            {
+                std::size_t lineStart = offset == 0 ? 0 : offset - 1;
+                const std::size_t found = offset == 0 ? std::string::npos : text.rfind('\n', lineStart);
+                lineStart = found == std::string::npos ? 0 : found + 1;
+                std::size_t lineEnd = text.find('\n', offset);
+                if (lineEnd == std::string::npos)
+                {
+                    lineEnd = text.size();
+                }
+                std::string line = text.substr(lineStart, lineEnd - lineStart);
+                if (!line.empty() && line.back() == '\r')
+                {
+                    line.pop_back();
+                }
+                std::wstring wide = text::utf8ToWide(line);
+                std::replace(wide.begin(), wide.end(), L'\t', L' ');
+                const std::size_t first = wide.find_first_not_of(L' ');
+                if (first != std::wstring::npos)
+                {
+                    wide = wide.substr(first);
+                }
+                if (wide.size() > 160)
+                {
+                    wide.resize(160);
+                    wide += L"\u2026";
+                }
+                return wide;
+            };
 
+            SearchBatch batch;
+            batch.ranges.resize(documents.size());
+            auto& hits = batch.hits;
+            for (int i = 0; i < static_cast<int>(documents.size()); ++i)
+            {
+                const auto& document = documents[i];
+                if (document.Text().empty())
+                {
+                    continue;
+                }
+                const auto& matches = batch.ranges[i] = text::findAllMatches(document.Text(), needle,
+                    options.matchCase, options.wholeWord,
+                    options.useRegex);
+                text::PositionCursor cursor;
+                int previousLine = -1;
+                std::shared_ptr<const std::wstring> snippet;
+                for (const auto& match : matches)
+                {
+                    const TextPosition position = cursor.advance(document.Text(), match.first);
+                    if (position.line != previousLine)
+                    {
+                        previousLine = position.line;
+                        snippet = std::make_shared<const std::wstring>(lineSnippet(document.Text(), match.first));
+                    }
+                    GlobalSearchHit hit;
+                    hit.path = document.path;
+                    hit.name = document.name;
+                    hit.line = position.line;
+                    hit.column = position.column;
+                    hit.offset = match.first;
+                    hit.source = document.snapshot;
+                    hit.snippet = snippet;
+                    hits.push_back(std::move(hit));
+                }
+            }
+
+            return batch;
+        };
+        if (!searchTimer_)
+        {
+            auto batch = scan();
+            globalSearchHits_ = std::move(batch.hits);
+            searchRanges_ = std::move(batch.ranges);
+            RenderSearchResults();
+            return;
+        }
+        searchTask_ = std::async(std::launch::async, std::move(scan));
+        searchTimer_->Start(35);
+    }
+
+    void App::PollSearch()
+    {
+        if (!searchTask_.valid() || searchTask_.wait_for(std::chrono::milliseconds(0))
+            != std::future_status::ready) return;
+        searchTimer_->Stop();
+        try
+        {
+            auto batch = searchTask_.get();
+            if (ActiveDocument() && editor_) ActiveDocument()->snapshot = editor_->TextSnapshot();
+            if (!SearchCurrent(globalSearchQuery_, globalSearchOptions_))
+            {
+                RefreshGlobalSearchResults();
+                return;
+            }
+            globalSearchHits_ = std::move(batch.hits);
+            searchRanges_ = std::move(batch.ranges);
+            RenderSearchResults();
+            RefreshFindDialog();
+        }
+        catch (const std::exception&)
+        {
+            searchSources_.clear();
+            searchResultsStats_->SetText(L"搜索失败，请检查表达式或缩小范围");
+        }
+    }
+
+    void App::RenderSearchResults()
+    {
         // 按文件分组：文件名行可折叠，展开后逐行列出命中行号与上下文。
         struct SearchGroup
         {
@@ -2650,7 +2972,7 @@ namespace easypad
             auto found = searchGroupExpanded_.find(key);
             const bool expanded = found == searchGroupExpanded_.end() ? true : found->second;
             searchGroupExpanded_[key] = !expanded;
-            RefreshGlobalSearchResults();
+            RenderSearchResults();
             return;
         }
 
@@ -2673,7 +2995,9 @@ namespace easypad
             return;
         }
         if (target != activeIndex_) ActivateDocument(target, true);
-        const auto offset = text::offsetAt(*editor_->TextSnapshot(), TextPosition{ hit.line, hit.column });
+        const auto current = editor_->TextSnapshot();
+        const auto offset = hit.source.lock() == current ? hit.offset
+            : text::offsetAt(*current, TextPosition{ hit.line, hit.column });
         editor_->SetCursorPosition(offset);
         if (!RefreshFindDialog()) SearchDocuments(globalSearchQuery_, globalSearchOptions_, false);
         if (editorPane_->IsVisible()) editor_->FocusEditor();
@@ -2750,6 +3074,7 @@ namespace easypad
             ToggleRecentSidebar();
         });
         row->AddChild(statusRecentButton_);
+        saveState_ = makeItem(L"");
 
         // 状态栏左侧临时保存反馈（表格修改自动保存成功 / 失败、权限拒绝等），由定时器自动隐藏。
         statusFeedbackLabel_ = std::make_shared<ZufyUI::Label>(L"");
@@ -2781,8 +3106,14 @@ namespace easypad
         statusWordsLabel_ = makeItem(L"字数: 0");
         addSeparator();
         statusSelectionLabel_ = makeItem(L"选中: 0");
-        statusIssuesLabel_ = makeItem(L"无问题");
+        statusIssuesLabel_ = std::make_shared<ZufyUI::Button>(L"无问题");
+        statusIssuesLabel_->SetHeight(24);
+        statusIssuesLabel_->SetFont(MakeFont(11.5f));
+        statusIssuesLabel_->SetColors(transparent, hover, pressed);
+        row->AddChild(statusIssuesLabel_);
         statusIssuesLabel_->SetVisible(false);
+        statusIssuesLabel_->SetToolTip(L"查看问题");
+        statusIssuesLabel_->Connect(statusIssuesLabel_->Clicked, [this]() { ToggleProblems(); });
 
         statusCard_->SetContent(row);
         root_->AddChild(statusCard_);

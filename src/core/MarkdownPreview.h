@@ -228,6 +228,10 @@ namespace easypad
      *          代码块、表格、分隔线、数学公式、图片与 Mermaid 流程图；不输出原始 HTML，
      *          避免预览注入；任务列表、数学公式、图片与 Mermaid 作为核心能力始终启用。
      */
+    std::wstring markdownPlainText(const std::string& source, const MarkdownRenderOptions& options,
+        std::size_t chunkSize);
+    bool updatePlainTail(PreviewDocument& model, const std::string& previous, const std::string& source);
+
     PreviewDocument buildMarkdownPreview(const std::string& utf8Markdown,
         const MarkdownRenderOptions& options = {});
 

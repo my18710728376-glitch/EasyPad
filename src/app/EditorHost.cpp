@@ -874,6 +874,7 @@ namespace easypad
         // 让宽度跟踪从当前文档重新开始，避免短文档沿用上一个标签的横向滚动范围。
         SendMessageW(sciWindow_, SCI_SETSCROLLWIDTH, 1, 0);
         textSnapshot_.reset();
+        countedEnd_ = 0;
         SendMessageW(sciWindow_, SCI_SETTEXT, 0, reinterpret_cast<LPARAM>(utf8Text.c_str()));
         SendMessageW(sciWindow_, SCI_EMPTYUNDOBUFFER, 0, 0);
         SendMessageW(sciWindow_, SCI_SETSAVEPOINT, 0, 0);
@@ -3098,8 +3099,36 @@ namespace easypad
         {
             return 0;
         }
-        return static_cast<std::size_t>(
-            SendMessageW(sciWindow_, SCI_COUNTCHARACTERS, start, static_cast<sptr_t>(end)));
+        auto count = [this](std::size_t a, std::size_t b) {
+            return static_cast<std::size_t>(SendMessageW(sciWindow_, SCI_COUNTCHARACTERS, a, b));
+        };
+        const auto a = static_cast<std::size_t>(start), b = static_cast<std::size_t>(end);
+        if (countedRevision_ == keywordHighlightRevision_ && countedStart_ == a && countedEnd_ > a
+            && (countedEnd_ <= b || countedEnd_ - b < b - a))
+        {
+            if (b > countedEnd_) countedChars_ += count(countedEnd_, b);
+            else if (b < countedEnd_) countedChars_ -= count(b, countedEnd_);
+        }
+        else countedChars_ = count(a, b);
+        countedRevision_ = keywordHighlightRevision_;
+        countedStart_ = a;
+        countedEnd_ = b;
+        return countedChars_;
+    }
+
+    int EditorHost::LineAtOffset(std::size_t offset) const
+    {
+        return static_cast<int>(SendMessageW(sciWindow_, SCI_LINEFROMPOSITION, offset, 0));
+    }
+
+    int EditorHost::SourceLine(int display) const
+    {
+        return static_cast<int>(SendMessageW(sciWindow_, SCI_DOCLINEFROMVISIBLE, display, 0));
+    }
+
+    int EditorHost::DisplayLine(int source) const
+    {
+        return static_cast<int>(SendMessageW(sciWindow_, SCI_VISIBLEFROMDOCLINE, source, 0));
     }
 
     int EditorHost::GetTopVisibleLine() const
@@ -3184,9 +3213,8 @@ namespace easypad
                 SendMessageW(sciWindow_, SCI_LINESONSCREEN, 0, 0));
             return std::max(1, visibleLines - 1);
         }
-        // 预览 TextEdit 使用约 4 行/DIP 一格；编辑区跟随同一常用步长，
-        // 同时保留系统对高灵敏度设备的小步长设置，避免把细粒度滚轮放大。
-        return static_cast<int>(std::min<UINT>(std::max<UINT>(lines, 4u), 100u));
+        // Preserve the system's one- and two-line settings for high-resolution wheels.
+        return static_cast<int>(std::min<UINT>(lines, 100u));
     }
 
     void EditorHost::ApplyPendingOrderedListRenumber()

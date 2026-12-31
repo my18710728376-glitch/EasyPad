@@ -34,7 +34,7 @@ namespace easypad
     /** @brief 触发预览懒加载的文档体积下限（字节）：超过后按块解析，滚动到附近再加载下一块。 */
     constexpr std::size_t kPreviewLazyThresholdBytes = 2 * 1024 * 1024;
     /** @brief 懒加载分块目标字节数：实际切点会吸附到安全块边界。 */
-    constexpr std::size_t kPreviewLazyChunkBytes = 32 * 1024;
+    constexpr std::size_t kPreviewLazyChunkBytes = 16 * 1024;
 
     /** @brief 预览转换上下文：主题配色、字体与排版宽度（分块懒加载时逐块复用）。 */
     struct App::PreviewRenderStyle

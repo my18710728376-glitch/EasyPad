@@ -255,7 +255,9 @@ namespace easypad
             float width = 0.0f;
             float height = 0.0f;
             std::wstring alt;
+            std::wstring remoteUrl;
             std::wstring pendingUrl;
+            bool failed = false;
             float availableWidth = 0;
 
             void Fit(std::shared_ptr<ZufyUI::Image> loaded, float contentWidth)
@@ -409,7 +411,7 @@ namespace easypad
             {
                 return result;
             }
-            WinHttpSetTimeouts(session, 4000, 4000, 8000, 12000);
+            WinHttpSetTimeouts(session, 2000, 2500, 3000, 3500);
             HINTERNET connection = WinHttpConnect(session, host, parts.nPort, 0);
             if (connection != nullptr)
             {

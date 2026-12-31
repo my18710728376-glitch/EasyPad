@@ -552,6 +552,17 @@ namespace easypad
         host.initialOptions = lastSearchOptions_;
         host.search = [this](const std::wstring& query, const SearchOptions& options, bool advance)
         {
+            if (options.global && !advance && !query.empty() && editor_ && ActiveDocument())
+            {
+                ActiveDocument()->snapshot = editor_->TextSnapshot();
+                if (!SearchCurrent(query, options) || searchTask_.valid())
+                {
+                    globalSearchQuery_ = query;
+                    globalSearchOptions_ = options;
+                    RefreshGlobalSearchResults();
+                    if (searchTask_.valid()) return SearchHit{0, -1, {}};
+                }
+            }
             return SearchDocuments(query, options, advance);
         };
         host.showGlobalResults = [this](const std::wstring& query,
@@ -640,17 +651,12 @@ namespace easypad
                 {
                     TextDocument& document = documents_[i];
                     if (i == activeIndex_) continue;
-                    const int matches = static_cast<int>(text::findAllMatches(
-                        document.Text(), needle, options.matchCase, options.wholeWord,
-                        options.useRegex).size());
-                    if (matches == 0)
-                    {
-                        continue;
-                    }
-                    document.snapshot = std::make_shared<const std::string>(text::replaceAllMatches(document.Text(), needle,
-                        replacementText, options.matchCase, options.wholeWord,
-                        options.useRegex));
-                    total += matches;
+                    std::size_t matches = 0;
+                    auto updated = text::replaceAllMatches(document.Text(), needle, replacementText,
+                        options.matchCase, options.wholeWord, options.useRegex, &matches);
+                    if (!matches) continue;
+                    document.snapshot = std::make_shared<const std::string>(std::move(updated));
+                    total += static_cast<int>(matches);
                     document.dirty = true;
                     document.editedInSession = true;
                     document.issues.clear();
@@ -681,6 +687,7 @@ namespace easypad
             {
                 RefreshGlobalSearchResults();
             }
+            if (total > activeReplaced) SaveSession();
             return total;
         };
         return host;
@@ -704,8 +711,11 @@ namespace easypad
         if (inlineEdit_.active) FinishInlineObjectEdit();
         if (tableCellEdit_.active) FinishTableCellEdit(false);
         ActiveDocument()->snapshot = editor_->TextSnapshot();
-        std::vector<text::MatchRanges> files(documents_.size());
-        for (int i = 0; i < static_cast<int>(documents_.size()); ++i)
+        const bool cached = options.global && !searchTask_.valid() && SearchCurrent(query, options)
+            && searchRanges_.size() == documents_.size();
+        std::vector<text::MatchRanges> scratch(cached ? 0 : documents_.size());
+        auto& files = cached ? searchRanges_ : scratch;
+        for (int i = 0; !cached && i < static_cast<int>(documents_.size()); ++i)
         {
             if (i != activeIndex_ && !options.global) continue;
             files[i] = text::findAllMatches(documents_[i].Text(), needle, options.matchCase,
@@ -728,7 +738,8 @@ namespace easypad
         }
         previewMatchDocument_ = activeIndex_;
         previewMatchIndex_ = position.index;
-        previewMatches_ = std::move(files[activeIndex_]);
+        if (cached) previewMatches_ = files[activeIndex_];
+        else previewMatches_ = std::move(files[activeIndex_]);
         UpdatePreviewSearch(true);
         return hit;
     }

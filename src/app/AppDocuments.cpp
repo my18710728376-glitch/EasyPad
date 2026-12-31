@@ -57,6 +57,7 @@ namespace easypad
 
     void App::SaveSession()
     {
+        if (batchOpening_) return;
         // 活动文档以编辑器中的实时内容为准，确保未保存修改也被完整记录。
         if (editor_ && activeIndex_ >= 0 && activeIndex_ < static_cast<int>(documents_.size()))
         {
@@ -91,6 +92,19 @@ namespace easypad
         }
 
         sessionWriter_.Submit(std::move(state));
+        if (!backupTimer_ && saveState_)
+        {
+            backupTimer_ = window_.CreateTimer(0);
+            if (backupTimer_) backupTimer_->Tick.connect([this]() {
+                auto result = sessionWriter_.LastResult();
+                if (!result) return;
+                backupTimer_->Stop();
+                if (!*result) ShowStatusFeedback(L"会话备份失败", true);
+                else if (ActiveDocument() && ActiveDocument()->dirty && !pendingSessionFlush_)
+                    saveState_->SetText(L"● 未保存 · 已备份");
+            });
+        }
+        if (backupTimer_) backupTimer_->Start(400);
         lastSessionSave_ = std::chrono::steady_clock::now();
         pendingSessionFlush_ = false;
     }
@@ -285,10 +299,7 @@ namespace easypad
         options.filters = BuildFilters(TextLanguage::PLAIN_TEXT, false);
 
         const std::vector<std::wstring> files = ZufyUI::FileDialog::OpenFiles(window_.GetHwnd(), options);
-        for (const std::wstring& file : files)
-        {
-            OpenPath(file);
-        }
+        OpenPaths(files);
     }
 
     bool App::OpenPath(const std::wstring& path)
@@ -296,7 +307,8 @@ namespace easypad
         const int existing = FindDocumentByPath(path);
         if (existing >= 0)
         {
-            ActivateDocument(existing);
+            if (batchOpening_) batchTarget_ = existing;
+            else ActivateDocument(existing);
             RecordRecentFile(path);
             return true;
         }
@@ -327,6 +339,12 @@ namespace easypad
 
         documents_.push_back(std::move(document));
         const int index = static_cast<int>(documents_.size()) - 1;
+        if (batchOpening_)
+        {
+            batchTarget_ = index;
+            RecordRecentFile(path);
+            return true;
+        }
         ActivateDocument(index, true);
         RecordRecentFile(path);
 
@@ -341,6 +359,8 @@ namespace easypad
 
     void App::OpenPaths(const std::vector<std::wstring>& paths)
     {
+        const bool batch = paths.size() > 1 && !batchOpening_;
+        if (batch) { batchOpening_ = true; batchTarget_ = -1; }
         for (const std::wstring& path : paths)
         {
             if (path.empty())
@@ -360,6 +380,16 @@ namespace easypad
             catch (...)
             {
                 OutputDebugStringW(L"EasyPad: open forwarded file failed with unknown exception.\n");
+            }
+        }
+        if (batch)
+        {
+            batchOpening_ = false;
+            RebuildRecentFileRows();
+            if (batchTarget_ >= 0)
+            {
+                if (batchTarget_ == activeIndex_) { RefreshTabStrip(); SaveSession(); }
+                else ActivateDocument(batchTarget_, true);
             }
         }
     }
@@ -423,6 +453,7 @@ namespace easypad
         std::string error;
         if (!saveTextFile(targetPath, document.Text(), document.encoding, document.eol, error))
         {
+            ShowStatusFeedback(L"保存失败", true);
             ShowMessage(L"保存失败", Utf8ToWide(error) + L"\n\n" + targetPath.wstring(),
                 ZufyUI::MessageBox::Icon::Error);
             return false;
@@ -443,6 +474,8 @@ namespace easypad
             }
         }
 
+        if (document.path != newPath || document.name != FileNameOf(newPath))
+            searchSources_.clear();
         document.path = newPath;
         document.name = FileNameOf(newPath);
         document.savedText = document.snapshot;
@@ -453,6 +486,7 @@ namespace easypad
         document.editedInSession = false;
         RefreshDocumentDiskState(document);
         RecordRecentFile(newPath);
+        if (showSearchResults_) RefreshGlobalSearchResults();
 
         RefreshTabStrip();
         UpdateWindowTitle();

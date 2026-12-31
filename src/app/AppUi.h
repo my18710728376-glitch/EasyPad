@@ -2280,7 +2280,7 @@ namespace easypad
         {
             SetWidth(10.0f);
             SetMinWidth(10.0f);
-            SetToolTip(L"拖动调整左右区域宽度");
+            SetToolTip(L"拖动调整左右区域宽度，双击恢复等宽");
         }
 
         void SetRatioHandler(RatioHandler handler)
@@ -2310,7 +2310,15 @@ namespace easypad
 
         void OnMouseDown(float x, float y) override
         {
-            (void)y;
+            const auto now = GetTickCount64();
+            if (lastDown_ && now - lastDown_ <= GetDoubleClickTime() && std::abs(y - lastY_) < 5)
+            {
+                lastDown_ = 0;
+                Emit(-1);
+                return;
+            }
+            lastY_ = y;
+            lastDown_ = now;
             dragging_ = true;
             if (ZufyUI::Window* window = GetWindow())
             {
@@ -2401,6 +2409,8 @@ namespace easypad
             }
         }
 
+        ULONGLONG lastDown_ = 0;
+        float lastY_ = 0;
         RatioHandler ratioHandler_;
         bool hovered_ = false;
         bool dragging_ = false;

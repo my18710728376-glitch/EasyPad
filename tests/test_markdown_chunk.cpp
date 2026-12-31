@@ -163,3 +163,29 @@ TEST_CASE("Markdown 分块：10MB 文档分块覆盖连续且流式渲染与整�
     CHECK(mismatches == 0);
 }
 
+
+TEST_CASE("Plain preview copy includes unloaded tail without editor layout", "[markdown]")
+{
+    using namespace easypad;
+    std::string source = "# Heading\n\n";
+    const std::string paragraph(4096, 'a');
+    for (int i = 0; i < 515; ++i) source += paragraph + "\n\n";
+    source += "**LastMarker**";
+    auto plain = markdownPlainText(source, {}, 16384);
+    CHECK(plain.find(L"Heading") != std::wstring::npos);
+    CHECK(plain.ends_with(L"LastMarker"));
+    CHECK(plain.find(L"**") == std::wstring::npos);
+    CHECK(std::count(plain.begin(), plain.end(), L'a') == 515 * 4096 + 3);
+}
+
+TEST_CASE("Plain tail reuse requires a stable prefix and no Markdown syntax", "[markdown]")
+{
+    using namespace easypad;
+    std::string before = "# Title\n\nHello";
+    auto model = buildMarkdownPreview(before);
+    CHECK_FALSE(updatePlainTail(model, before, "# Changed\n\nHello"));
+    CHECK_FALSE(updatePlainTail(model, before, before + "**x**"));
+    REQUIRE(updatePlainTail(model, before, before + "World"));
+    CHECK(model.lines.back().runs.front().text == L"HelloWorld");
+    CHECK(model.lines.back().runs.front().sourceEnd == before.size() + 5);
+}

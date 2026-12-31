@@ -71,6 +71,7 @@ namespace easypad
     /** @brief 查找/替换选项。 */
     struct SearchOptions
     {
+        bool operator==(const SearchOptions&) const = default;
         bool matchCase = false;
         bool wholeWord = false;   /**< 全字匹配：不命中更长的单词组合。 */
         bool newlineMode = false;
@@ -241,5 +242,6 @@ namespace easypad
      */
     void ShowCommandPaletteDialog(ZufyUI::Window& owner,
         const std::vector<CommandPaletteEntry>& entries,
-        const std::function<void(const std::string&)>& onExecute);
+        const std::function<void(const std::string&)>& onExecute,
+        const std::wstring& title = L"命令面板", const std::wstring& hint = L"搜索命令、分类或命令 ID");
 }

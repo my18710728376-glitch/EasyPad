@@ -10209,6 +10209,16 @@ namespace ZufyUI {
             }
 
             // 视口附近有界预排版：滚动时下一屏行已提前测量，避免懒加载行首次进入视口才 shape。
+            // Retain measured heights for scrolling, release only distant shaped text.
+            if (readOnly_ && !rich_.empty() && lineCache_.size() > 768) {
+                for (int n = 0; n < 128; ++n) {
+                    if (trimLine_ >= lineCache_.size()) trimLine_ = 0;
+                    const int line = static_cast<int>(trimLine_++);
+                    if ((line < first - 256 || line > lastVisible + 256)
+                        && lineCache_[line].layout && line != inlineObjectLine_ && CanEstimateRichLine(line))
+                        lineCache_[line].layout.Reset();
+                }
+            }
             if (PrefetchRichLayouts(first, lastVisible)) {
                 RequestRepaint();
             }
@@ -11771,6 +11781,7 @@ namespace ZufyUI {
         float editHeight_ = 0.0f;
         std::vector<float> richLineMinHeights_;
         std::vector<RichTableGrid> grids_;
+        size_t trimLine_ = 0;
         std::vector<LineEntry> lineCache_;
         /** @brief 上次富文本布局上下文快照：用于判断行布局缓存能否跨次复用。 */
         FontSpec richBaseFont_;

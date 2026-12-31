@@ -26,6 +26,8 @@
 #include "core/MarkdownInsertService.h"
 #include "core/MarkdownObjectRanges.h"
 #include "core/MarkdownPreview.h"
+#include <future>
+#include "core/TextUtils.h"
 #include "core/PrintLayout.h"
 #include "core/TextTypes.h"
 #include "core/SessionStore.h"
@@ -144,7 +146,25 @@ namespace easypad
         void RenameTab(int index);
         void SetTabColor(int index);
         void ResetTabColor(int index);
-        void CloseDocument(int index);
+        void ReopenClosedTab();
+        void ShowNavigator(bool headings);
+        void ShowReadingMenu();
+        void CopyMarkdown(bool source);
+        void ResizeBottomPanel(float height, bool persist);
+        void SyncTabIndices();
+        std::vector<TextDocument> closedTabs_;
+        bool batchOpening_ = false;
+        int batchTarget_ = -1;
+        float bottomHeight_ = 180;
+        float readingWidth_ = 0;
+        int toolbarMode_ = 0;
+        std::shared_ptr<ZufyUI::Menu> toolsPopup_;
+        std::shared_ptr<ZufyUI::Button> readingButton_, moreButton_;
+        std::shared_ptr<ZufyUI::Button> issuesTab_;
+        std::shared_ptr<ZufyUI::Timer> imageViewportTimer_;
+        std::shared_ptr<ZufyUI::Timer> backupTimer_;
+        std::shared_ptr<ZufyUI::Label> saveState_;
+        bool compactTools_ = false;
         bool CanCloseApplication();
         void ActivateDocument(int index, bool force = false);
         /** @brief 防抖的标签激活入口：合并连续点击，只处理最后一次请求。 */
@@ -172,6 +192,8 @@ namespace easypad
             std::wstring name;      /**< 标签显示名。 */
             int line = 1;
             int column = 1;
+            std::size_t offset = 0;
+            std::weak_ptr<const std::string> source;
             std::shared_ptr<const std::wstring> snippet;   /**< 命中行上下文。 */
         };
 
@@ -734,6 +756,7 @@ namespace easypad
         /** @brief 预览折叠块标题行对应的 `<details>` 源码偏移（键为预览输出行索引）。 */
         std::map<int, std::size_t> previewDetailsMarkers_;
         /** @brief 预览输出行对应的源文本起始字节偏移（所见即所得点击定位可编辑块）。 */
+        std::vector<std::pair<std::size_t, int>> splitAnchors_;
         std::map<int, std::size_t> previewLineSourceOffsets_;
         /** @brief 当前预览中被用户折叠的 `<details>` 标签字节偏移（不改源码）。 */
         std::set<std::size_t> collapsedDetailsOffsets_;
@@ -745,6 +768,9 @@ namespace easypad
         int previewBuiltDocumentIndex_ = -1;
         /** @brief 大文档分块懒加载状态（空表示当前为整篇渲染）。 */
         std::unique_ptr<MarkdownPrefetch> previewParser_;
+        std::shared_ptr<const std::string> parsedSource_;
+        MarkdownRenderOptions parsedOptions_;
+        PreviewDocument parsedPreview_;
         std::unique_ptr<PreviewLazyState> previewLazy_;
         /** @brief 懒加载正在追加分块（防止滚动回调重入）。 */
         bool previewLazyBusy_ = false;
@@ -762,6 +788,21 @@ namespace easypad
         std::shared_ptr<ZufyUI::Card> searchResultsCard_;
         std::shared_ptr<ZufyUI::Label> searchResultsStats_;
         std::shared_ptr<ZufyUI::ListView> searchResultsList_;
+        void RenderSearchResults();
+        void PollSearch();
+        struct SearchBatch
+        {
+            std::vector<GlobalSearchHit> hits;
+            std::vector<text::MatchRanges> ranges;
+        };
+        std::future<SearchBatch> searchTask_;
+        std::vector<text::MatchRanges> searchRanges_;
+        std::vector<std::weak_ptr<const std::string>> searchSources_;
+        std::wstring searchedQuery_;
+        SearchOptions searchedOptions_;
+        bool SearchCurrent(const std::wstring& query, const SearchOptions& options) const;
+        std::shared_ptr<ZufyUI::Timer> searchTimer_;
+        unsigned searchEpoch_ = 0;
         std::vector<GlobalSearchHit> globalSearchHits_;
         /** @brief 文件分组的折叠状态（键为路径；未命名文档使用名称）。 */
         std::map<std::wstring, bool> searchGroupExpanded_;
@@ -780,7 +821,7 @@ namespace easypad
         std::shared_ptr<ZufyUI::Label> statusCursorLabel_;
         std::shared_ptr<ZufyUI::Label> statusWordsLabel_;
         std::shared_ptr<ZufyUI::Label> statusSelectionLabel_;
-        std::shared_ptr<ZufyUI::Label> statusIssuesLabel_;
+        std::shared_ptr<ZufyUI::Button> statusIssuesLabel_;
         /** @brief 状态栏左侧临时提示（表格修改保存成功 / 失败 / 权限拒绝），由定时器自动隐藏。 */
         std::shared_ptr<ZufyUI::Label> statusFeedbackLabel_;
         std::vector<std::shared_ptr<ZufyUI::Label>> statusRules_;

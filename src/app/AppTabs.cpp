@@ -1,5 +1,6 @@
 #include "AppUi.h"
 #include "AppTabWidgets.h"
+#include "AppPreviewState.h"
 
 namespace easypad
 {
@@ -97,12 +98,41 @@ namespace easypad
             }
         }
 
-        // 按下标从大到小关闭，避免前项删除导致后续下标失效。
         std::sort(targets.begin(), targets.end());
-        for (auto it = targets.rbegin(); it != targets.rend(); ++it)
+        const bool closeActive = std::binary_search(targets.begin(), targets.end(), activeIndex_);
+        const int next = activeIndex_ - static_cast<int>(
+            std::lower_bound(targets.begin(), targets.end(), activeIndex_) - targets.begin());
+        std::vector<TextDocument> kept;
+        kept.reserve(documents_.size() - targets.size());
+        for (int i = 0; i < static_cast<int>(documents_.size()); ++i)
         {
-            CloseDocument(*it);
+            if (!std::binary_search(targets.begin(), targets.end(), i))
+                kept.push_back(std::move(documents_[i]));
+            else
+            {
+                closedTabs_.push_back(std::move(documents_[i]));
+                if (closedTabs_.size() > 10) closedTabs_.erase(closedTabs_.begin());
+            }
         }
+        documents_ = std::move(kept);
+        ++documentEpoch_;
+        pendingTabIndex_ = -1;
+        if (closeActive)
+        {
+            activeIndex_ = -1;
+            previewBuiltDocumentIndex_ = -1;
+            if (documents_.empty()) { NewDocument(TextLanguage::PLAIN_TEXT); RefreshTabStrip(); }
+            else ActivateDocument(std::min(next, static_cast<int>(documents_.size()) - 1), true);
+        }
+        else
+        {
+            activeIndex_ = next;
+            SyncTabIndices();
+            RefreshTabStrip();
+            UpdateWindowTitle();
+            SaveSession();
+        }
+        if (showSearchResults_) RefreshGlobalSearchResults();
         return true;
     }
 
@@ -156,6 +186,9 @@ namespace easypad
             return;
         }
         documents_[index].name = name;
+        searchSources_.clear();
+        if (showSearchResults_) RefreshGlobalSearchResults();
+        SaveSession();
         RefreshTabStrip();
         UpdateWindowTitle();
         UpdateStatus();
@@ -188,48 +221,50 @@ namespace easypad
         SaveSession();
     }
 
-    void App::CloseDocument(int index)
+    void App::SyncTabIndices()
     {
-        if (index < 0 || index >= static_cast<int>(documents_.size()))
-        {
-            return;
-        }
+        if (previewLazy_) previewLazy_->documentIndex = activeIndex_;
+        if (previewBuiltDocumentIndex_ >= 0) previewBuiltDocumentIndex_ = activeIndex_;
+        if (previewMatchDocument_ >= 0) previewMatchDocument_ = activeIndex_;
+        outlineDocumentIndex_ = activeIndex_;
+    }
 
-        const bool wasActive = index == activeIndex_;
-        documents_.erase(documents_.begin() + index);
+    void App::ReopenClosedTab()
+    {
+        if (closedTabs_.empty()) { ShowStatusFeedback(L"没有最近关闭的标签", false, true); return; }
+        auto doc = std::move(closedTabs_.back());
+        closedTabs_.pop_back();
+        if (!doc.path.empty() && !doc.dirty) { OpenPath(doc.path); return; }
+        if (FindDocumentByPath(doc.path) >= 0) doc.path.clear();
+        documents_.push_back(std::move(doc));
+        ActivateDocument(static_cast<int>(documents_.size()) - 1, true);
+    }
 
-        if (documents_.empty())
+    void App::ShowNavigator(bool headings)
+    {
+        std::vector<CommandPaletteEntry> entries;
+        if (headings)
         {
-            activeIndex_ = -1;
-            NewDocument(TextLanguage::PLAIN_TEXT);
-            if (showSearchResults_ && !globalSearchQuery_.empty())
+            RefreshOutline();
+            for (int i = 0; i < static_cast<int>(outlineEntries_.size()); ++i)
             {
-                RefreshGlobalSearchResults();
+                const auto& entry = outlineEntries_[i];
+                entries.push_back({std::to_string(i), entry.text, L"H" + std::to_wstring(entry.level),
+                    L"行 " + std::to_wstring(entry.sourceLine + 1)});
             }
-            return;
         }
-
-        if (wasActive)
+        else for (int i = 0; i < static_cast<int>(documents_.size()); ++i)
         {
-            activeIndex_ = -1;
-            const int next = std::min(index, static_cast<int>(documents_.size()) - 1);
-            ActivateDocument(next, true);
+            const auto& doc = documents_[i];
+            entries.push_back({std::to_string(i), doc.name, doc.path.empty() ? L"未命名" : doc.path,
+                i == activeIndex_ ? L"当前" : L""});
         }
-        else
+        ShowCommandPaletteDialog(window_, entries, [this, headings](const std::string& id)
         {
-            if (index < activeIndex_)
-            {
-                --activeIndex_;
-            }
-            RefreshTabStrip();
-            UpdateWindowTitle();
-        }
-
-        if (showSearchResults_ && !globalSearchQuery_.empty())
-        {
-            RefreshGlobalSearchResults();
-        }
-        SaveSession();
+            if (id.empty()) return;
+            if (headings) OnOutlineHeadingClicked(std::stoi(id));
+            else RequestActivateDocument(std::stoi(id));
+        }, headings ? L"跳转到标题" : L"所有标签", headings ? L"搜索标题或输入 H1、H2 等级" : L"搜索文件名或路径");
     }
 
     bool App::CanCloseApplication()
@@ -367,6 +402,8 @@ namespace easypad
             }
         }
 
+        else if (editor_) editor_->ArmValidationTimer(340);
+
         // 标签数量一致时只原地更新选中样式，避免销毁仍被鼠标/焦点引用的按钮；
         // 新增、关闭、恢复会话等结构变化仍需重建标签栏。
         if (tabButtons_.size() != documents_.size())
@@ -467,6 +504,8 @@ namespace easypad
         tabItems_.reserve(documents_.size());
         tabSlots_.reserve(documents_.size());
 
+        std::unordered_map<std::wstring, int> counts;
+        for (const auto& doc : documents_) ++counts[doc.name];
         for (int i = 0; i < static_cast<int>(documents_.size()); ++i)
         {
             const TextDocument& document = documents_[i];
@@ -481,6 +520,22 @@ namespace easypad
             item->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
 
             std::wstring label = document.name;
+            if (counts[label] > 1)
+            {
+                const auto parent = std::filesystem::path(document.path).parent_path();
+                auto suffix = parent.filename();
+                for (auto base = parent.parent_path(); !base.empty() && !suffix.empty();)
+                {
+                    const auto part = suffix.wstring();
+                    if (std::none_of(documents_.begin(), documents_.end(), [&](const auto& other)
+                        { return &other != &document && other.name == document.name
+                            && std::filesystem::path(other.path).parent_path().wstring().ends_with(part); })) break;
+                    suffix = base.filename() / suffix;
+                    if (base == base.parent_path()) { suffix = parent; break; }
+                    base = base.parent_path();
+                }
+                label += L" · " + (suffix.empty() ? std::to_wstring(i + 1) : suffix.wstring());
+            }
             if (document.dirty)
             {
                 label += L" \u25CF";
@@ -542,6 +597,7 @@ namespace easypad
                 menu->AddItem(L"关闭右侧所有标签", [this, slot]() { CloseTabsToRight(*slot); });
                 menu->AddItem(L"关闭其他所有标签", [this, slot]() { CloseOtherTabs(*slot); });
                 menu->AddSeparator();
+                menu->AddItem(L"恢复关闭的标签   Ctrl+Shift+T", [this]() { ReopenClosedTab(); });
                 menu->AddItem(L"重命名标签…", [this, slot]() { RenameTab(*slot); });
                 menu->AddItem(L"设置标签颜色…", [this, slot]() { SetTabColor(*slot); });
                 menu->AddItem(L"恢复默认颜色", [this, slot]() { ResetTabColor(*slot); });
@@ -728,6 +784,7 @@ namespace easypad
         const int newActive = taborder::slotOf(order, activeIndex_);
         documents_ = std::move(reordered);
         activeIndex_ = newActive;
+        SyncTabIndices();
         tabItems_ = std::move(items);
         tabButtons_ = std::move(buttons);
         tabSlots_ = std::move(slots);
@@ -761,10 +818,12 @@ namespace easypad
             window_.SetTitle(kAppTitle);
             return;
         }
+        if (saveState_) saveState_->SetText(document->dirty ? L"● 未保存" :
+            (document->path.empty() ? L"新建" : L"已保存"));
         std::wstring title = document->name;
         if (document->dirty)
         {
-            title += L" *";
+            title += L" ●";
         }
         title += L" - ";
         title += kAppTitle;
@@ -832,6 +891,19 @@ namespace easypad
             // 格式化 / 校验整组隐藏时同步隐藏分隔线，避免残留占位。
             toolbarDividerAfterFormat_->SetVisible(isData);
         }
+        const bool compact = compactTools_ || toolbarMode_ == 1;
+        toolbarCard_->SetVisible(toolbarMode_ != 2);
+        if (compact)
+        {
+            for (auto& button : { insertCodeBlockButton_, insertMathButton_, insertMermaidButton_,
+                footnoteButton_, textColorButton_, quoteButton_, codeButton_ })
+                button->SetVisible(false);
+        }
+        moreButton_->SetVisible(compact && isMarkdownLike && !isPlainText);
+        if (issuesTab_) issuesTab_->SetVisible(isData);
+        readingButton_->SetVisible(isMarkdownLike && !isPlainText);
+        readingButton_->SetText(std::wstring(wysiwygEnabled_ ? L"所见即所得 " : L"阅读 ")
+            + std::to_wstring(std::lround(previewFontSize_ * 100 / kPreviewFontSizeDefault)) + L"%");
     }
 
 }

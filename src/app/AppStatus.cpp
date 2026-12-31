@@ -168,6 +168,7 @@ namespace easypad
             return;
         }
 
+        if (visible) SetSearchResultsVisible(false);
         showProblems_ = visible && isData;
         if (problemsCard_)
         {
@@ -209,6 +210,8 @@ namespace easypad
         {
             document->caret = editor_->GetCursorPosition();
             editor_->ArmContentTimer(90);
+            if (document->language == TextLanguage::JSON || document->language == TextLanguage::YAML)
+                editor_->ArmValidationTimer(340);
             // Continuous typing resets the content debounce, never the save deadline.
             if (!pendingSessionFlush_)
             {

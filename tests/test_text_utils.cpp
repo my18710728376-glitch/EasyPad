@@ -139,3 +139,15 @@ TEST_CASE("正则查找：合法性校验、匹配选项与分组替换", "[sear
     CHECK(text::replaceAllMatches("a1b2", "(\\d)", "[$1]", true, false, true) == "a[1]b[2]");
 }
 
+
+TEST_CASE("Replacement count follows matched ranges including unchanged replacements", "[search]")
+{
+    using namespace easypad;
+    std::size_t count = 99;
+    CHECK(text::replaceAllMatches("one ONE stone", "one", "one", false, true, false, &count) == "one one stone");
+    CHECK(count == 2);
+    CHECK(text::replaceAllMatches("abc", "z", "", false, false, false, &count) == "abc");
+    CHECK(count == 0);
+    CHECK(text::replaceAllMatches("a1b2", "(\\d)", "[$1]", true, false, true, &count) == "a[1]b[2]");
+    CHECK(count == 2);
+}

@@ -2372,6 +2372,68 @@ namespace easypad
         }
     }
 
+    // Only reuse a final, isolated plain paragraph. A possible delimiter, reference,
+    // block transition or changed prefix must go through the full Markdown parser.
+    bool updatePlainTail(PreviewDocument& model, const std::string& previous, const std::string& source)
+    {
+        if (model.lines.empty() || previous.empty() || source.empty()) return false;
+        auto& line = model.lines.back();
+        if (line.style != PreviewLineStyle::PARAGRAPH || line.runs.size() != 1
+            || line.quoteDepth || line.indent) return false;
+        auto& run = line.runs.front();
+        const auto start = run.sourceStart;
+        if (start >= previous.size() || start >= source.size() || run.sourceEnd != previous.size()
+            || (start && (start < 2 || previous.compare(start - 2, 2, "\n\n") != 0))
+            || source.compare(0, start, previous, 0, start) != 0) return false;
+        auto simple = [start](const std::string& value) {
+            for (auto i = start; i < value.size(); ++i)
+            {
+                const auto ch = static_cast<unsigned char>(value[i]);
+                if (ch < 128 && !std::isalpha(ch)) return false;
+            }
+            return true;
+        };
+        if (!simple(source) || !simple(previous) || text::wideToUtf8(run.text) != previous.substr(start))
+            return false;
+        run.text = text::utf8ToWide(source.substr(start));
+        run.sourceEnd = line.sourceEnd = source.size();
+        return true;
+    }
+
+    std::wstring markdownPlainText(const std::string& source, const MarkdownRenderOptions& options,
+        std::size_t chunkSize)
+    {
+        std::wstring result;
+        auto append = [&](const PreviewDocument& model) {
+            for (const auto& line : model.lines)
+            {
+                for (const auto& run : line.runs) result += run.text;
+                while (!result.empty() && (result.back() == L' ' || result.back() == L'\t'
+                    || result.back() == L'\r')) result.pop_back();
+                result += L'\n';
+            }
+        };
+        if (!chunkSize || source.size() < 2 * 1024 * 1024)
+            append(buildMarkdownPreview(source, options));
+        else
+        {
+            MarkdownFootnoteState notes;
+            scanMarkdownFootnoteDefinitions(source, notes.defs);
+            int block = 1, quote = 1;
+            for (const auto& range : planMarkdownPreviewChunks(source, chunkSize))
+            {
+                auto part = buildMarkdownPreviewChunk(source, range.start, range.end, options, block, quote, &notes);
+                block = part.nextBlockId;
+                quote = part.nextQuoteId;
+                trimPreviewDocumentBlanks(part.document, range.start != 0, range.end == source.size());
+                append(part.document);
+            }
+            if (!notes.order.empty()) append(buildMarkdownFootnoteSection(notes, options));
+        }
+        while (!result.empty() && result.back() == L'\n') result.pop_back();
+        return result;
+    }
+
     PreviewDocument buildMarkdownPreview(const std::string& utf8Markdown,
         const MarkdownRenderOptions& options)
     {

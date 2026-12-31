@@ -146,6 +146,7 @@ namespace easypad
             FinishTableCellEdit(false);
         }
         wysiwygEnabled_ = enabled;
+        UpdateToolbarVisibility();
         if (previewCard_ && previewCard_->IsVisible()) BuildPreview(true);
         if (wysiwygMenuItem_)
         {
@@ -186,6 +187,7 @@ namespace easypad
         {
             previewCard_->SetVisible(showPreview);
             if (!showPreview && remoteLoader_) remoteLoader_->ClearPending();
+            if (!showPreview && imageViewportTimer_) imageViewportTimer_->Stop();
         }
         if (splitDivider_)
         {
@@ -1605,7 +1607,12 @@ namespace easypad
         RemoteLoader::Result result;
         if (!remoteLoader_ || !remoteLoader_->Take(result)) return;
         UINT width = 0, height = 0;
-        if (FAILED(result.image->GetSize(&width, &height)) || !width || !height) return;
+        if (!result.image || FAILED(result.image->GetSize(&width, &height)) || !width || !height)
+        {
+            if (auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_))
+                preview->ResolveImage(result.url, {});
+            return;
+        }
         auto image = ZufyUI::Image::FromSource(result.image.Get(), static_cast<int>(width),
             static_cast<int>(height), true);
         CachePreviewImage(L"url:" + result.url, image);
@@ -1631,6 +1638,8 @@ namespace easypad
         {
             const std::wstring url = text::utf8ToWide(trimmed);
             const std::wstring cacheKey = L"url:" + url;
+            if (imageViewportTimer_) imageViewportTimer_->Start(150);
+            pendingUrl = url;
             if (auto cached = previewImageCache_.Find(cacheKey)) return cached;
             if (!remoteLoader_)
             {
@@ -1638,8 +1647,8 @@ namespace easypad
                 remoteLoader_ = std::make_unique<RemoteLoader>(DownloadRemoteImage, DecodePreviewBitmap,
                     [hwnd] { PostMessageW(hwnd, kRemoteImageMessage, 0, 0); });
             }
-            pendingUrl = url;
-            remoteLoader_->Request(url);
+            // The viewport requests only nearby images after the final line layout.
+            if (!imageViewportTimer_) remoteLoader_->Request(url);
             return {};
         }
         if (IsDataImageSource(trimmed))

@@ -96,5 +96,6 @@ namespace easypad::text
 
     /** @brief 替换全部匹配并返回新文本；正则模式替换串支持 $1..$9 / $& / $$。 */
     std::string replaceAllMatches(const std::string& utf8Text, const std::string& query,
-        const std::string& replacement, bool matchCase, bool wholeWord, bool useRegex = false);
+        const std::string& replacement, bool matchCase, bool wholeWord, bool useRegex = false,
+        std::size_t* replaced = nullptr);
 }

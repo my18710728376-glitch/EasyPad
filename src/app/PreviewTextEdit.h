@@ -8,6 +8,23 @@ namespace easypad
     class PreviewTextEdit final : public ZufyUI::TextEdit
     {
     public:
+        std::function<void()> onCopyAll;
+        bool OnMouseWheel(float dx, float dy) override
+        {
+            UINT lines = 3;
+            if (!(GetKeyState(VK_SHIFT) & 0x8000)
+                && SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0))
+            {
+                if (!lines) return true;
+                const float step = std::max(1.f, GetWheelScrollStep());
+                dy *= lines == WHEEL_PAGESCROLL ? GetArrangedRect().height / step
+                    : static_cast<float>(std::min<UINT>(lines, 100)) / 4.f;
+            }
+            return ZufyUI::TextEdit::OnMouseWheel(dx, dy);
+        }
+
+        void ShowCopyFeedback() { previewCopyFeedbackTimer_ = 1.6f; RequestRepaint(); }
+
         PreviewTextEdit()
         {
             // 正文区通过左右 margin 居中收窄，滚动条需越过正文边界贴到卡片最右侧显示，
@@ -511,6 +528,39 @@ namespace easypad
         /** @brief 当前激活的代码块 blockId（-1 表示无）。 */
         int GetActiveCodeBlockId() const { return activeCodeBlockId_; }
 
+        void UpdateImageViewport(ImageCache<std::shared_ptr<ZufyUI::Image>>& cache,
+            const std::function<void(const std::wstring&)>& request)
+        {
+            if (embeddedImages_.empty()) return;
+            auto lock = GuardRender();
+            int first = 0, last = -1;
+            GetVisibleLineRange(first, last);
+            if (last < first) return;
+            const int margin = std::max(4, last - first);
+            auto start = std::lower_bound(embeddedImages_.begin(), embeddedImages_.end(), first - margin,
+                [](const auto& image, int line) { return image.line < line; });
+            const auto begin = static_cast<std::size_t>(start - embeddedImages_.begin());
+            auto end = begin;
+            while (end < embeddedImages_.size() && embeddedImages_[end].line <= last + margin) ++end;
+            for (auto i = imageBegin_; i < imageEnd_; ++i)
+            {
+                auto& item = embeddedImages_[i];
+                if ((i >= begin && i < end) || item.remoteUrl.empty()) continue;
+                item.image.reset();
+                item.pendingUrl = item.remoteUrl;
+            }
+            imageBegin_ = begin;
+            imageEnd_ = end;
+            for (auto i = begin; i < end; ++i)
+            {
+                auto& item = embeddedImages_[i];
+                if (item.remoteUrl.empty() || item.failed || item.image) continue;
+                const auto url = item.remoteUrl;
+                if (auto cached = cache.Find(L"url:" + url)) ResolveImage(url, cached);
+                else request(url);
+            }
+        }
+
         void ResolveImage(const std::wstring& url, const std::shared_ptr<ZufyUI::Image>& image)
         {
             auto lock = GuardRender();
@@ -519,15 +569,19 @@ namespace easypad
             if (pending == pendingImages_.end()) return;
             for (const auto index : pending->second)
             {
+                if (index < imageBegin_ || index >= imageEnd_) continue;
                 auto& item = embeddedImages_[index];
+                if (!image || image->IsNull()) { item.failed = true; continue; }
+                item.failed = false;
                 item.Fit(image, item.availableWidth);
                 const float height = item.height + 12.0f;
                 if (item.line < static_cast<int>(richMinHeights_.size()))
                     richMinHeights_[item.line] = height;
                 heights.emplace_back(item.line, height);
             }
-            pendingImages_.erase(pending);
-            UpdateEmbeddedHeights(heights);
+
+            if (!heights.empty()) UpdateEmbeddedHeights(heights);
+            RequestRepaint();
         }
 
         /** @brief 设置需要叠加绘制的嵌入图片、流程图、时序图、公式、列表符号与代码块复制按钮。 */
@@ -542,6 +596,8 @@ namespace easypad
         {
             auto _rg = GuardRender();
             embeddedImages_ = std::move(images);
+            imageBegin_ = 0;
+            imageEnd_ = embeddedImages_.size();
             pendingImages_.clear();
             IndexPendingImages(0);
             embeddedDiagrams_ = std::move(diagrams);
@@ -627,6 +683,7 @@ namespace easypad
             };
             const auto firstImage = embeddedImages_.size();
             append(embeddedImages_, images);
+            imageEnd_ = embeddedImages_.size();
             IndexPendingImages(firstImage);
             append(embeddedDiagrams_, diagrams);
             append(embeddedSequences_, sequences);
@@ -854,7 +911,7 @@ namespace easypad
             }
             if (IsOverPreviewCopyButton(x, y))
             {
-                CopyPreviewContent();
+                if (onCopyAll) onCopyAll();
                 return;
             }
             if (inlineCardPresent_ && inlineCard_.line >= 0 && inlineCard_.height > 0.0f)
@@ -1143,7 +1200,7 @@ namespace easypad
         static constexpr float kCodeCopyButtonHeight = 20.0f;
         static constexpr float kCodeButtonGap = 6.0f;
         static constexpr float kRevealDuration = 0.16f;
-        static constexpr float kPreviewCopyButtonWidth = 46.0f;
+        static constexpr float kPreviewCopyButtonWidth = 64.0f;
         static constexpr float kPreviewCopyButtonHeight = 22.0f;
 
         /** @brief 代码块卡片矩形（与 ZufyUI RichLineBand 的背景带矩形完全对齐）。 */
@@ -1568,7 +1625,7 @@ namespace easypad
                     (hovered || copied) ? 0.55f : 0.25f);
                 const ZufyUI::Color copyLabel = (hovered || copied) ? accent : secondary;
                 if (!drawCodeButton(rect,
-                        copied ? L"\u5DF2\u590D\u5236" : L"\u590D\u5236",
+                        copied ? L"已复制" : L"复制",
                         copyFill, copyOutline, copyLabel))
                 {
                     continue;
@@ -1665,47 +1722,6 @@ namespace easypad
         }
 
         /** @brief 复制当前预览显示的文本（去掉行尾空白与首尾空行）。 */
-        void CopyPreviewContent()
-        {
-            std::wstring copied;
-            std::wstring line;
-            const auto flushLine = [&]()
-            {
-                while (!line.empty() && (line.back() == L' ' || line.back() == L'\t'
-                    || line.back() == L'\r'))
-                {
-                    line.pop_back();
-                }
-                if (!copied.empty())
-                {
-                    copied.push_back(L'\n');
-                }
-                copied += line;
-                line.clear();
-            };
-            for (const wchar_t ch : ToPlainText())
-            {
-                if (ch == L'\n')
-                {
-                    flushLine();
-                }
-                else
-                {
-                    line.push_back(ch);
-                }
-            }
-            flushLine();
-            while (!copied.empty() && copied.back() == L'\n')
-            {
-                copied.pop_back();
-            }
-            if (CopyTextToClipboard(copied))
-            {
-                previewCopyFeedbackTimer_ = 1.6f;
-                RequestRepaint();
-            }
-        }
-
         /** @brief 绘制预览区右上角「复制预览」按钮，复制后短暂显示「已复制」。 */
         void DrawPreviewCopyButton(ID2D1RenderTarget* renderTarget)
         {
@@ -1749,7 +1765,7 @@ namespace easypad
                 6.0f, 6.0f);
             renderTarget->FillRoundedRectangle(button, fillBrush.Get());
             renderTarget->DrawRoundedRectangle(button, borderBrush.Get(), 1.0f);
-            DrawPreviewTextInRect(renderTarget, copied ? L"\u5DF2\u590D\u5236" : L"\u590D\u5236",
+            DrawPreviewTextInRect(renderTarget, copied ? L"已复制" : L"复制全文",
                 MakeFont(11.0f, false, false, fonts::Role::UI), labelColor, rect);
         }
 
@@ -1975,7 +1991,7 @@ namespace easypad
                 5.0f, 5.0f);
             renderTarget->FillRoundedRectangle(copyButton, fillBrush.Get());
             renderTarget->DrawRoundedRectangle(copyButton, borderBrush.Get(), 1.0f);
-            DrawPreviewTextInRect(renderTarget, copied ? L"\u5DF2\u590D\u5236" : L"\u590D\u5236",
+            DrawPreviewTextInRect(renderTarget, copied ? L"已复制" : L"复制",
                 MakeFont(11.0f, false, false, fonts::Role::UI), copyLabel, copyRect);
 
             borderBrush->SetColor(dividerColor.ToD2D());
@@ -2130,7 +2146,7 @@ namespace easypad
                 const PreviewEmbeddedImage& item = *it;
                 if (!item.pendingUrl.empty())
                 {
-                    const auto label = L"[图片] " + (item.alt.empty() ? item.pendingUrl : item.alt);
+                    const auto label = (item.failed ? L"[加载失败 · 阅读菜单重试] " : L"[加载中] ") + (item.alt.empty() ? item.pendingUrl : item.alt);
                     DrawPreviewTextInRect(renderTarget, label, MakeFont(13.0f), GetUiPalette().text,
                         ZufyUI::Rect(contentLeft, contentTop + GetLineTopOffsetY(item.line) + 6.0f,
                             contentWidth, item.height));
@@ -2403,11 +2419,12 @@ namespace easypad
         {
             for (auto i = first; i < embeddedImages_.size(); ++i)
             {
-                const auto& url = embeddedImages_[i].pendingUrl;
+                const auto& url = embeddedImages_[i].remoteUrl;
                 if (!url.empty()) pendingImages_[url].push_back(i);
             }
         }
         std::unordered_map<std::wstring, std::vector<std::size_t>> pendingImages_;
+        std::size_t imageBegin_ = 0, imageEnd_ = 0;
         std::vector<PreviewEmbeddedImage> embeddedImages_;
         std::vector<PreviewEmbeddedDiagram> embeddedDiagrams_;
         std::vector<PreviewEmbeddedSequence> embeddedSequences_;
