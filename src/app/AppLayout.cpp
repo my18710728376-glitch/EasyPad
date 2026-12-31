@@ -158,17 +158,7 @@ namespace easypad
             }
             if (message == kRemoteImageMessage)
             {
-                // 远程图片下载完成：延迟到内容定时器按最新源码重建预览。
-                TextDocument* document = ActiveDocument();
-                if (document != nullptr && document->language == TextLanguage::MARKDOWN
-                    && previewCard_ && previewCard_->IsVisible())
-                {
-                    previewNeedsRefresh_ = true;
-                    if (editor_)
-                    {
-                        editor_->ArmContentTimer(1);
-                    }
-                }
+                ApplyRemoteImage();
                 return true;
             }
             if (message == WM_COPYDATA)
@@ -446,6 +436,8 @@ namespace easypad
             UpdateSidebarHighlight();
         };
         callbacks.onContentTimer = [this]() { OnContentTimer(); };
+        callbacks.onSessionTimer = [this]() { if (pendingSessionFlush_) SaveSession(); };
+        callbacks.onPreviewTimer = [this]() { EnsurePreviewChunksLoaded(); };
         callbacks.onValidationTimer = [this]() { OnValidationTimer(); };
         callbacks.onScroll = [this]() { UpdateEditorScrollBar(); };
         callbacks.onShortcut = [this](int key, int modifiers) { return OnEditorShortcut(key, modifiers); };
@@ -1533,7 +1525,7 @@ namespace easypad
             preview->SetInlineEditor(inlineSourceEdit_);
             preview->SetCellEditor(tableCellEditor_);
             // 用户滚动（滚轮 / 滚动条拖动）接近已加载内容底部时按需追加后续分块。
-            preview->onUserScroll = [this]() { EnsurePreviewChunksLoaded(); };
+            preview->onUserScroll = [this]() { SchedulePreviewChunk(); };
             preview->onWidthChanged = [this]()
             {
                 if (editor_ && previewCard_->IsVisible())
@@ -1553,7 +1545,7 @@ namespace easypad
                 if (!inlineEdit_.active)
                 {
                     const auto it = previewLineSourceOffsets_.find(line);
-                    if (it == previewLineSourceOffsets_.end() || it->second > ActiveDocument()->text.size()) return;
+                    if (it == previewLineSourceOffsets_.end() || it->second > ActiveDocument()->Text().size()) return;
                     StartInlineLineEdit(it->second, line);
                     if (inlineEdit_.active) inlineSourceEdit_->SetCursorPosition(0);
                 }
@@ -2008,7 +2000,7 @@ namespace easypad
         splitSyncEditorTopLine_ = editor_ ? editor_->GetTopVisibleLine() : 0;
         splitSyncPreviewOffset_ = previewEdit_ ? previewEdit_->GetTargetScrollOffsetY() : 0.0f;
         // 分屏滚动到已加载内容底部附近时，按需追加后续分块。
-        EnsurePreviewChunksLoaded();
+        SchedulePreviewChunk();
     }
 
     void App::ResetSplitScrollSync()
@@ -2081,6 +2073,18 @@ namespace easypad
         previewEdit_->SnapScrollOffsetY(std::clamp(target, 0.0f, maxScroll));
     }
 
+    static float SplitWheelBase(float ratio, float notches, const ZufyUI::TextEdit& preview)
+    {
+        // 反向时从可见位置起算，避免两侧继续追赶尚未到达的预览目标。
+        const float offset = preview.GetScrollOffsetY();
+        const float range = preview.GetMaxScrollOffsetY();
+        if (range > 0.0f && (preview.GetTargetScrollOffsetY() - offset) * notches > 0.0f)
+        {
+            return scrollSync::ratioFromOffset(offset, range);
+        }
+        return ratio;
+    }
+
     bool App::HandleSplitWheel(int wheelDelta, POINT screenPoint)
     {
         if (HandlePreviewZoomWheel(wheelDelta, screenPoint))
@@ -2128,7 +2132,7 @@ namespace easypad
             ? std::fabs(previewOffset - splitSyncPreviewOffset_) <= 1.0f
             : editor_->GetTopVisibleLine() == splitSyncEditorTopLine_);
         ApplySplitScrollRatio(scrollSync::advanceRatio(
-            sourceUnchanged ? splitScrollRatio_ : actual, notches,
+            sourceUnchanged ? SplitWheelBase(splitScrollRatio_, notches, *previewEdit_) : actual, notches,
             static_cast<float>(stepLines), static_cast<float>(maxTopLine)), true);
         return true;
     }
@@ -2207,7 +2211,6 @@ namespace easypad
         }
         if (IsSplitScrollSyncActive())
         {
-            const int wheelDelta = static_cast<int>(std::lround(deltaY * WHEEL_DELTA));
             const int maxTopLine = editor_->GetMaxTopVisibleLine();
             const int stepLines = std::max(4, editor_->GetWheelStepLines());
             if (maxTopLine <= 0 || stepLines <= 0)
@@ -2218,8 +2221,8 @@ namespace easypad
                 ? splitScrollRatio_
                 : scrollSync::ratioFromOffset(previewEdit_->GetTargetScrollOffsetY(),
                     previewEdit_->GetMaxScrollOffsetY());
-            ApplySplitScrollRatio(scrollSync::advanceRatio(actual,
-                static_cast<float>(wheelDelta) / static_cast<float>(WHEEL_DELTA),
+            ApplySplitScrollRatio(scrollSync::advanceRatio(
+                SplitWheelBase(actual, deltaY, *previewEdit_), deltaY,
                 static_cast<float>(stepLines), static_cast<float>(maxTopLine)), true);
             return true;
         }
@@ -2365,10 +2368,10 @@ namespace easypad
             return;
         }
 
-        // 活动文档内容可能尚未写回 document->text，先同步一次，保证统计实时。
+        // 活动文档内容可能尚未写回 document->Text()，先同步一次，保证统计实时。
         if (TextDocument* active = ActiveDocument(); active != nullptr && editor_)
         {
-            active->text = editor_->GetText();
+            active->snapshot = editor_->TextSnapshot();
         }
 
         const std::string needle = ExpandSearchQuery(text::wideToUtf8(globalSearchQuery_),
@@ -2376,7 +2379,7 @@ namespace easypad
         auto lineSnippet = [](const std::string& text, std::size_t offset) -> std::wstring
         {
             std::size_t lineStart = offset == 0 ? 0 : offset - 1;
-            const std::size_t found = text.rfind('\n', lineStart);
+            const std::size_t found = offset == 0 ? std::string::npos : text.rfind('\n', lineStart);
             lineStart = found == std::string::npos ? 0 : found + 1;
             std::size_t lineEnd = text.find('\n', offset);
             if (lineEnd == std::string::npos)
@@ -2407,22 +2410,30 @@ namespace easypad
         for (int i = 0; i < static_cast<int>(documents_.size()); ++i)
         {
             const TextDocument& document = documents_[i];
-            if (document.text.empty())
+            if (document.Text().empty())
             {
                 continue;
             }
-            const auto matches = text::findAllMatches(document.text, needle,
+            const auto matches = text::findAllMatches(document.Text(), needle,
                 globalSearchOptions_.matchCase, globalSearchOptions_.wholeWord,
                 globalSearchOptions_.useRegex);
+            text::PositionCursor cursor;
+            int previousLine = -1;
+            std::shared_ptr<const std::wstring> snippet;
             for (const auto& match : matches)
             {
-                const TextPosition position = text::positionAt(document.text, match.first);
+                const TextPosition position = cursor.advance(document.Text(), match.first);
+                if (position.line != previousLine)
+                {
+                    previousLine = position.line;
+                    snippet = std::make_shared<const std::wstring>(lineSnippet(document.Text(), match.first));
+                }
                 GlobalSearchHit hit;
                 hit.path = document.path;
                 hit.name = document.name;
                 hit.line = position.line;
                 hit.column = position.column;
-                hit.snippet = lineSnippet(document.text, match.first);
+                hit.snippet = snippet;
                 globalSearchHits_.push_back(std::move(hit));
             }
         }
@@ -2540,6 +2551,14 @@ namespace easypad
         searchResultsList_->Clear();
         searchResultRowHits_.clear();
         searchResultRowKeys_.clear();
+        // Keep the provider independent of App and its mutable search state.
+        struct Row
+        {
+            int line;
+            std::shared_ptr<const std::wstring> snippet;
+        };
+        std::vector<Row> rows;
+        std::map<int, std::vector<ZufyUI::LabelRun>> headers;
         for (const SearchGroup& group : groups)
         {
             auto expandedIt = searchGroupExpanded_.find(group.key);
@@ -2559,9 +2578,8 @@ namespace easypad
             countRun.text = L"（匹配 " + std::to_wstring(group.hits.size()) + L" 次）";
             countRun.font = headerSecondaryFont;
             countRun.color = secondary;
-            auto header = std::make_shared<ZufyUI::Label>();
-            header->SetRichText({ chevronRun, nameRun, countRun });
-            searchResultsList_->AddItemWidget(header);
+            headers[static_cast<int>(rows.size())] = { chevronRun, nameRun, countRun };
+            rows.push_back({0, {}});
             searchResultRowHits_.push_back(-1);
             searchResultRowKeys_.push_back(group.key);
 
@@ -2571,28 +2589,42 @@ namespace easypad
             }
             for (const int hitIndex : group.hits)
             {
-                const GlobalSearchHit& hit = globalSearchHits_[hitIndex];
-                std::vector<ZufyUI::LabelRun> runs;
-                ZufyUI::LabelRun lineRun;
-                lineRun.text = L"     行 " + std::to_wstring(hit.line) + L"： ";
-                lineRun.font = lineFont;
-                lineRun.color = secondary;
-                runs.push_back(std::move(lineRun));
-                appendRuns(runs, hit.snippet, globalSearchQuery_,
-                    globalSearchOptions_.matchCase, lineFont, hitFont, textColor, hitColor);
-                auto row = std::make_shared<ZufyUI::Label>();
-                row->SetRichText(runs);
-                searchResultsList_->AddItemWidget(row);
+                const auto& hit = globalSearchHits_[hitIndex];
+                rows.push_back({hit.line, hit.snippet});
                 searchResultRowHits_.push_back(hitIndex);
                 searchResultRowKeys_.push_back(L"");
             }
         }
         if (globalSearchHits_.empty())
         {
-            searchResultsList_->AddItem(L"未找到匹配");
+            searchResultsList_->SetItemProvider(1, [](int) { return std::wstring(L"未找到匹配"); });
             searchResultsList_->SetItemDisabled(0, true);
             searchResultRowHits_.push_back(-1);
             searchResultRowKeys_.push_back(L"");
+        }
+        else
+        {
+            const int count = static_cast<int>(rows.size());
+            searchResultsList_->SetItemLabelProvider(count,
+                [rows = std::move(rows), headers = std::move(headers), query = globalSearchQuery_,
+                 matchCase = globalSearchOptions_.matchCase, appendRuns, lineFont, hitFont,
+                 secondary, textColor, hitColor](int index, ZufyUI::Label& label)
+                {
+                    const auto& row = rows[index];
+                    if (!row.snippet)
+                    {
+                        label.SetRichText(headers.at(index));
+                        return;
+                    }
+                    std::vector<ZufyUI::LabelRun> runs;
+                    ZufyUI::LabelRun lineRun;
+                    lineRun.text = L"     行 " + std::to_wstring(row.line) + L"： ";
+                    lineRun.font = lineFont;
+                    lineRun.color = secondary;
+                    runs.push_back(std::move(lineRun));
+                    appendRuns(runs, *row.snippet, query, matchCase, lineFont, hitFont, textColor, hitColor);
+                    label.SetRichText(runs);
+                });
         }
         searchResultsList_->ScrollToItem(0);
         searchResultsStats_->SetText(L"已查找文件："
@@ -2641,7 +2673,7 @@ namespace easypad
             return;
         }
         if (target != activeIndex_) ActivateDocument(target, true);
-        const auto offset = text::offsetAt(editor_->GetText(), TextPosition{ hit.line, hit.column });
+        const auto offset = text::offsetAt(*editor_->TextSnapshot(), TextPosition{ hit.line, hit.column });
         editor_->SetCursorPosition(offset);
         if (!RefreshFindDialog()) SearchDocuments(globalSearchQuery_, globalSearchOptions_, false);
         if (editorPane_->IsVisible()) editor_->FocusEditor();

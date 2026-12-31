@@ -1,4 +1,59 @@
 #include "test_support.hpp"
+#include "core/PreviewImageLoader.h"
+#include <atomic>
+#include <semaphore>
+
+TEST_CASE("Image cache evicts least recently used entries by byte and item limits", "[image]")
+{
+    easypad::ImageCache<int> cache(10, 3);
+    cache.Put(L"a", 1, 4);
+    cache.Put(L"b", 2, 4);
+    CHECK(cache.Find(L"a") == 1);
+    cache.Put(L"c", 3, 5);
+    CHECK(cache.Find(L"b") == 0);
+    CHECK(cache.Find(L"a") == 1);
+    cache.Put(L"c", 4, 1);
+    cache.Put(L"d", 5, 1);
+    cache.Put(L"e", 6, 1);
+    CHECK(cache.Find(L"a") == 0);
+    CHECK(cache.Find(L"c") == 4);
+    cache.Put(L"huge", 7, 11);
+    CHECK(cache.Find(L"huge") == 0);
+    CHECK(cache.Find(L"e") == 6);
+}
+
+TEST_CASE("Preview image pipeline limits concurrency, deduplicates and reuses bytes", "[image]")
+{
+    using Loader = easypad::PreviewImageLoader<int>;
+    using namespace std::chrono_literals;
+    std::counting_semaphore<16> started(0), gate(0), ready(0);
+    std::atomic<int> calls{0};
+    Loader loader([&](const std::wstring&, std::stop_token stop)
+    {
+        ++calls;
+        started.release();
+        while (!gate.try_acquire_for(10ms) && !stop.stop_requested()) {}
+        return Loader::Bytes{42};
+    }, [](const auto& bytes) { return bytes.front(); }, [&] { ready.release(); });
+    for (int i = 0; i < 8; ++i) REQUIRE(loader.Request(std::to_wstring(i)));
+    for (int i = 0; i < 4; ++i) REQUIRE(started.try_acquire_for(3s));
+    CHECK(calls.load() == 4);
+    CHECK_FALSE(loader.Request(L"0"));
+    loader.ClearPending();
+    gate.release(4);
+    Loader::Result result;
+    for (int i = 0; i < 4; ++i)
+    {
+        REQUIRE(ready.try_acquire_for(3s));
+        REQUIRE(loader.Take(result));
+        CHECK(result.image == 42);
+    }
+    REQUIRE(loader.Request(L"0"));
+    REQUIRE(ready.try_acquire_for(3s));
+    REQUIRE(loader.Take(result));
+    CHECK(calls.load() == 4);
+    CHECK(result.url == L"0");
+}
 
 TEST_CASE("数学公式：LaTeX 转 Unicode 与 Markdown 预览渲染", "[markdown][math]")
 {

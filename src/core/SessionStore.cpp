@@ -249,9 +249,9 @@ namespace easypad
                 if (document.hasSavedText)
                 {
                     item["hasSavedText"] = true;
-                    item["savedText"] = document.savedText;
+                    item["savedText"] = document.baseline ? *document.baseline : document.savedText;
                 }
-                item["text"] = document.text;
+                item["text"] = document.snapshot ? *document.snapshot : document.text;
                 documents.push_back(std::move(item));
             }
             root["documents"] = std::move(documents);

@@ -185,6 +185,7 @@ namespace easypad
         if (previewCard_)
         {
             previewCard_->SetVisible(showPreview);
+            if (!showPreview && remoteLoader_) remoteLoader_->ClearPending();
         }
         if (splitDivider_)
         {
@@ -509,7 +510,7 @@ namespace easypad
                         const float previewOffset = previewEdit_->GetScrollOffsetY();
                         editor_->ReplaceTextRange(task.sourceOffset, task.sourceOffset + 1,
                             replacement);
-                        document->text = editor_->GetText();
+                        document->snapshot = editor_->TextSnapshot();
                         document->dirty = true;
                         BuildPreview(false);
                         previewEdit_->SnapScrollOffsetY(previewOffset);
@@ -526,7 +527,8 @@ namespace easypad
             // 图片等无逐字源码映射的特殊行以及代码块继续走既有整体编辑路径。
             if (wysiwygEnabled_ && editor_ != nullptr && previewEdit_ != nullptr)
             {
-                const std::string markdown = editor_->GetText();
+                const auto markdownSnapshot = editor_->TextSnapshot();
+                const auto& markdown = *markdownSnapshot;
                 const std::vector<ZufyUI::TextRun>& runs =
                     previewEdit_->GetRichLineRuns(previewLine);
                 // 表格行由单元格编辑负责，行内空白不能误触发单元格文本片段编辑。
@@ -715,7 +717,8 @@ namespace easypad
 
         // 表格位置必须与最近一次预览一致；源码已变化时等待下一次预览刷新，
         // 避免把内容写到错误位置。
-        const std::string text = editor_->GetText();
+        const auto textSnapshot = editor_->TextSnapshot();
+        const auto& text = *textSnapshot;
         ParsedTable table;
         if (!parseMarkdownTableAt(text, preview.sourceStart + 1, table)
             || table.start != preview.sourceStart
@@ -745,7 +748,7 @@ namespace easypad
         const std::string rebuilt = serializeTableGrid(grid, table.eol);
         const float previewOffset = previewEdit_ ? previewEdit_->GetScrollOffsetY() : 0.0f;
         editor_->ReplaceTextRange(table.start, table.end, rebuilt);
-        document->text = editor_->GetText();
+        document->snapshot = editor_->TextSnapshot();
         document->dirty = true;
         document->editedInSession = true;
         BuildPreview(false);
@@ -887,7 +890,8 @@ namespace easypad
         {
             return;
         }
-        const std::string text = editor_->GetText();
+        const auto textSnapshot = editor_->TextSnapshot();
+        const auto& text = *textSnapshot;
         ParsedTable table;
         if (!parseMarkdownTableAt(text, preview.sourceStart + 1, table)
             || table.start != preview.sourceStart
@@ -902,7 +906,7 @@ namespace easypad
         const std::string rebuilt = serializeTableGrid(grid, table.eol);
         const float previewOffset = previewEdit_->GetScrollOffsetY();
         editor_->ReplaceTextRange(table.start, table.end, rebuilt);
-        document->text = editor_->GetText();
+        document->snapshot = editor_->TextSnapshot();
         document->dirty = true;
         document->editedInSession = true;
         previewEdit_->ClearTableSelection();
@@ -934,7 +938,8 @@ namespace easypad
         {
             return;
         }
-        const std::string text = editor_->GetText();
+        const auto textSnapshot = editor_->TextSnapshot();
+        const auto& text = *textSnapshot;
         ParsedTable table;
         if (!parseMarkdownTableAt(text, preview.sourceStart + 1, table)
             || table.start != preview.sourceStart
@@ -963,7 +968,7 @@ namespace easypad
         const std::string rebuilt = serializeTableGrid(grid, table.eol);
         const float previewOffset = previewEdit_->GetScrollOffsetY();
         editor_->ReplaceTextRange(table.start, table.end, rebuilt);
-        document->text = editor_->GetText();
+        document->snapshot = editor_->TextSnapshot();
         document->dirty = true;
         document->editedInSession = true;
         previewEdit_->ClearTableSelection();
@@ -1133,7 +1138,8 @@ namespace easypad
         }
 
         // 预览位置必须与源码一致，避免源码已变化时删错区域。
-        const std::string text = editor_->GetText();
+        const auto textSnapshot = editor_->TextSnapshot();
+        const auto& text = *textSnapshot;
         ParsedTable table;
         if (!parseMarkdownTableAt(text, preview.sourceStart + 1, table)
             || table.start != preview.sourceStart
@@ -1159,7 +1165,7 @@ namespace easypad
         const std::string rebuilt = serializeTableGrid(grid, table.eol);
         const float previewOffset = previewEdit_->GetScrollOffsetY();
         editor_->ReplaceTextRange(table.start, table.end, rebuilt);
-        document->text = editor_->GetText();
+        document->snapshot = editor_->TextSnapshot();
         document->dirty = true;
         document->editedInSession = true;
         previewEdit_->ClearTableSelection();
@@ -1249,7 +1255,8 @@ namespace easypad
             if (!FinishTableCellEdit(false) || !ActiveDocument()
                 || state.tableId >= static_cast<int>(previewTables_.size())) return;
             const auto& updated = previewTables_[state.tableId];
-            const auto& source = ActiveDocument()->text;
+            const auto sourceSnapshot = ActiveDocument()->snapshot;
+            const auto& source = *sourceSnapshot;
             if (updated.sourceStart != state.tableStart || updated.sourceEnd > source.size()) return;
             const auto newline = source.find('\n', updated.sourceEnd);
             const auto next = newline == std::string::npos ? source.size() : newline + 1;
@@ -1298,7 +1305,8 @@ namespace easypad
         {
             return;
         }
-        const std::string markdown = editor_->GetText();
+        const auto markdownSnapshot = editor_->TextSnapshot();
+        const auto& markdown = *markdownSnapshot;
         ParsedTable parsed;
         if (!parseMarkdownTableAt(markdown, previewTable.sourceStart + 1, parsed)
             || parsed.start != previewTable.sourceStart || parsed.end != previewTable.sourceEnd)
@@ -1361,7 +1369,8 @@ namespace easypad
             && normalizedDraft != normalizeTableCellText(state.originalText);
         if (!cancel && changed)
         {
-            const std::string markdown = editor_->GetText();
+            const auto markdownSnapshot = editor_->TextSnapshot();
+            const auto& markdown = *markdownSnapshot;
             ParsedTable parsed;
             if (state.tableStart == std::string::npos || state.tableEnd > markdown.size()
                 || !parseMarkdownTableAt(markdown, state.tableStart + 1, parsed)
@@ -1400,7 +1409,7 @@ namespace easypad
                 TextDocument* document = ActiveDocument();
                 if (document != nullptr)
                 {
-                    document->text = editor_->GetText();
+                    document->snapshot = editor_->TextSnapshot();
                     document->dirty = true;
                     document->editedInSession = true;
                 }
@@ -1461,7 +1470,7 @@ namespace easypad
             return;
         }
         std::string error;
-        if (!saveTextFile(std::filesystem::path(document.path), document.text,
+        if (!saveTextFile(std::filesystem::path(document.path), document.Text(),
                 document.encoding, document.eol, error))
         {
             document.dirty = true;
@@ -1472,7 +1481,7 @@ namespace easypad
             ShowStatusFeedback(L"表格已更新，但保存失败：" + Utf8ToWide(error), true);
             return;
         }
-        document.savedText = document.text;
+        document.savedText = document.snapshot;
         document.hasSavedText = true;
         document.savedEncoding = document.encoding;
         document.savedEol = document.eol;
@@ -1544,7 +1553,68 @@ namespace easypad
         viewModeToggle_->SetMode(isMarkdown && document != nullptr ? document->viewMode : 0);
     }
 
-    std::shared_ptr<ZufyUI::Image> App::LoadPreviewImage(const std::string& source)
+    // Decode on a worker using its own WIC factory. CacheOnLoad detaches the
+    // bitmap from the compressed buffer before the job hands it to the UI.
+    static Microsoft::WRL::ComPtr<IWICBitmap> DecodePreviewBitmap(const std::vector<unsigned char>& bytes)
+    {
+        using Microsoft::WRL::ComPtr;
+        if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return {};
+        struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
+        ComPtr<IWICImagingFactory> factory;
+        ComPtr<IWICStream> stream;
+        ComPtr<IWICBitmapDecoder> decoder;
+        ComPtr<IWICBitmapFrameDecode> frame;
+        ComPtr<IWICFormatConverter> converter;
+        ComPtr<IWICBitmap> bitmap;
+        UINT w = 0, h = 0;
+        if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                IID_PPV_ARGS(factory.GetAddressOf())))
+            || FAILED(factory->CreateStream(&stream))
+            || FAILED(stream->InitializeFromMemory(const_cast<BYTE*>(bytes.data()), static_cast<DWORD>(bytes.size())))
+            || FAILED(factory->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder))
+            || FAILED(decoder->GetFrame(0, &frame)) || FAILED(frame->GetSize(&w, &h)) || !w || !h)
+            return {};
+
+        // Preview height is limited to 560 DIP. Keep 2x pixels for high-DPI displays.
+        ComPtr<IWICBitmapScaler> scaler;
+        IWICBitmapSource* source = frame.Get();
+        if (h > 1120 || w > 4096)
+        {
+            const double scale = std::min(1120.0 / h, 4096.0 / w);
+            if (FAILED(factory->CreateBitmapScaler(&scaler))
+                || FAILED(scaler->Initialize(frame.Get(), std::max(1u, static_cast<UINT>(w * scale)),
+                    std::max(1u, static_cast<UINT>(h * scale)), WICBitmapInterpolationModeLinear))) return {};
+            source = scaler.Get();
+        }
+        if (FAILED(factory->CreateFormatConverter(&converter))
+            || FAILED(converter->Initialize(source, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
+                nullptr, 0, WICBitmapPaletteTypeCustom))
+            || FAILED(factory->CreateBitmapFromSource(converter.Get(), WICBitmapCacheOnLoad, &bitmap))) return {};
+        return bitmap;
+    }
+
+    void App::CachePreviewImage(const std::wstring& key, const std::shared_ptr<ZufyUI::Image>& image)
+    {
+        if (!image || image->IsNull()) return;
+        const std::size_t pixels = static_cast<std::size_t>(image->Width()) * image->Height();
+        previewImageCache_.Put(key, image, pixels * 4 + key.size() * sizeof(wchar_t));
+    }
+
+    void App::ApplyRemoteImage()
+    {
+        RemoteLoader::Result result;
+        if (!remoteLoader_ || !remoteLoader_->Take(result)) return;
+        UINT width = 0, height = 0;
+        if (FAILED(result.image->GetSize(&width, &height)) || !width || !height) return;
+        auto image = ZufyUI::Image::FromSource(result.image.Get(), static_cast<int>(width),
+            static_cast<int>(height), true);
+        CachePreviewImage(L"url:" + result.url, image);
+        if (!previewCard_ || !previewCard_->IsVisible()) return;
+        if (auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_))
+            preview->ResolveImage(result.url, image);
+    }
+
+    std::shared_ptr<ZufyUI::Image> App::LoadPreviewImage(const std::string& source, std::wstring& pendingUrl)
     {
         const std::size_t first = source.find_first_not_of(" \t\r\n");
         if (first == std::string::npos)
@@ -1557,87 +1627,31 @@ namespace easypad
         {
             return {};
         }
-        std::string lower;
-        lower.reserve(trimmed.size());
-        for (const char ch : trimmed)
-        {
-            lower.push_back(ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch - 'A' + 'a') : ch);
-        }
-        if (lower.rfind("http://", 0) == 0 || lower.rfind("https://", 0) == 0)
+        if (IsRemoteImageSource(trimmed))
         {
             const std::wstring url = text::utf8ToWide(trimmed);
             const std::wstring cacheKey = L"url:" + url;
-            const auto found = previewImageCache_.find(cacheKey);
-            if (found != previewImageCache_.end())
+            if (auto cached = previewImageCache_.Find(cacheKey)) return cached;
+            if (!remoteLoader_)
             {
-                if (found->second)
-                {
-                    return found->second;
-                }
-                previewImageCache_.erase(found);
+                const HWND hwnd = window_.GetHwnd();
+                remoteLoader_ = std::make_unique<RemoteLoader>(DownloadRemoteImage, DecodePreviewBitmap,
+                    [hwnd] { PostMessageW(hwnd, kRemoteImageMessage, 0, 0); });
             }
-            std::vector<unsigned char> bytes;
-            bool ready = false;
-            bool needRequest = false;
-            {
-                std::lock_guard<std::mutex> lock(RemoteImageMutex());
-                auto& entries = RemoteImageEntries();
-                const auto entry = entries.find(url);
-                if (entry == entries.end())
-                {
-                    needRequest = true;
-                }
-                else if (entry->second.done)
-                {
-                    if (!entry->second.bytes.empty())
-                    {
-                        bytes = entry->second.bytes;
-                        ready = true;
-                    }
-                    else if (std::chrono::steady_clock::now() >= entry->second.retryAfter)
-                    {
-                        entries.erase(entry);
-                        needRequest = true;
-                    }
-                }
-            }
-            if (!ready)
-            {
-                // 后台下载期间或失败退避窗口内返回空，预览回退显示替代文本；
-                // 到重试时间后再次发起后台下载，恢复网络后可自动显示图片。
-                if (needRequest)
-                {
-                    RequestRemoteImage(url, window_.GetHwnd());
-                }
-                return {};
-            }
-            if (previewImageCache_.size() >= 64)
-            {
-                previewImageCache_.clear();
-            }
-            std::shared_ptr<ZufyUI::Image> image =
-                ZufyUI::Image::FromMemory(bytes.data(), bytes.size());
-            previewImageCache_[cacheKey] = image;
-            return image;
+            pendingUrl = url;
+            remoteLoader_->Request(url);
+            return {};
         }
-        if (lower.rfind("data:", 0) == 0)
+        if (IsDataImageSource(trimmed))
         {
             const std::wstring key = text::utf8ToWide(trimmed);
-            const auto found = previewImageCache_.find(key);
-            if (found != previewImageCache_.end())
-            {
-                return found->second;
-            }
-            if (previewImageCache_.size() >= 64)
-            {
-                previewImageCache_.clear();
-            }
+            if (auto cached = previewImageCache_.Find(key)) return cached;
             std::shared_ptr<ZufyUI::Image> image = ZufyUI::Image::FromBase64(trimmed);
-            previewImageCache_[key] = image;
+            CachePreviewImage(key, image);
             return image;
         }
         std::string pathUtf8 = trimmed;
-        if (lower.rfind("file://", 0) == 0)
+        if (_strnicmp(trimmed.c_str(), "file://", 7) == 0)
         {
             pathUtf8 = trimmed.substr(7);
             if (pathUtf8.size() >= 3 && pathUtf8[0] == '/' && pathUtf8[2] == ':')
@@ -1669,17 +1683,9 @@ namespace easypad
         {
             key += L"|" + std::to_wstring(writeTime.time_since_epoch().count());
         }
-        const auto found = previewImageCache_.find(key);
-        if (found != previewImageCache_.end())
-        {
-            return found->second;
-        }
-        if (previewImageCache_.size() >= 64)
-        {
-            previewImageCache_.clear();
-        }
+        if (auto cached = previewImageCache_.Find(key)) return cached;
         std::shared_ptr<ZufyUI::Image> image = ZufyUI::Image::FromFile(resolved.wstring());
-        previewImageCache_[key] = image;
+        CachePreviewImage(key, image);
         return image;
     }
 

@@ -7,6 +7,7 @@ namespace easypad
 
     App::~App()
     {
+        remoteLoader_.reset();
         if (editor_ && editor_->IsValid())
         {
             HWND editorHwnd = editor_->GetWindowHandle();

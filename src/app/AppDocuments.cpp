@@ -11,7 +11,7 @@ namespace easypad
         welcome.encoding = TextEncoding::UTF8;
         welcome.eol = EolStyle::CRLF;
         welcome.viewMode = 1;
-        welcome.text =
+        welcome.snapshot = std::make_shared<const std::string>(
             "# 欢迎使用 EasyPad\n"
             "\n"
             "一个基于 **ZufyUI + C++20 + Scintilla** 的现代文本编辑器。\n"
@@ -46,8 +46,8 @@ namespace easypad
             "  \"name\": \"EasyPad\",\n"
             "  \"features\": [\"Markdown\", \"JSON\", \"YAML\"]\n"
             "}\n"
-            "```\n";
-        welcome.savedText = welcome.text;
+            "```\n");
+        welcome.savedText = welcome.snapshot;
         welcome.hasSavedText = true;
         welcome.dirty = false;
 
@@ -60,7 +60,7 @@ namespace easypad
         // 活动文档以编辑器中的实时内容为准，确保未保存修改也被完整记录。
         if (editor_ && activeIndex_ >= 0 && activeIndex_ < static_cast<int>(documents_.size()))
         {
-            documents_[activeIndex_].text = editor_->GetText();
+            documents_[activeIndex_].snapshot = editor_->TextSnapshot();
             // 光标位置由选择变更/输入回调持续维护；此处不覆盖，
             // 避免刚恢复文档、窗口尚未显示时读取光标得到 0 而丢失上次位置。
         }
@@ -77,14 +77,14 @@ namespace easypad
             saved.language = document.language;
             saved.encoding = document.encoding;
             saved.eol = document.eol;
-            saved.text = document.text;
+            saved.snapshot = document.snapshot;
             saved.caret = document.caret;
             saved.dirty = document.dirty;
             saved.tabColor = document.tabColor;
             if (document.path.empty() && document.hasSavedText)
             {
                 // 未命名文档无法从磁盘重建基线：持久化初始内容基线，重启后按真实差异判断未保存修改。
-                saved.savedText = document.savedText;
+                saved.baseline = document.savedText;
                 saved.hasSavedText = true;
             }
             state.documents.push_back(std::move(saved));
@@ -107,7 +107,7 @@ namespace easypad
 
         std::vector<TextDocument> restored;
         restored.reserve(state.documents.size());
-        for (const SessionDocumentState& saved : state.documents)
+        for (SessionDocumentState& saved : state.documents)
         {
             TextDocument document;
             document.path = saved.path;
@@ -117,7 +117,7 @@ namespace easypad
             document.eol = saved.eol;
             document.savedEncoding = document.encoding;
             document.savedEol = document.eol;
-            document.text = saved.text;
+            document.snapshot = std::make_shared<const std::string>(std::move(saved.text));
             document.caret = saved.caret;
             document.tabColor = saved.tabColor;
             document.viewMode = document.language == TextLanguage::MARKDOWN ? 2 : 0;
@@ -137,9 +137,10 @@ namespace easypad
                     document.eol = decoded.eol;
                     document.savedEncoding = decoded.encoding;
                     document.savedEol = decoded.eol;
-                    document.savedText = decoded.text;
+                    document.savedText = decoded.text == document.Text() ? document.snapshot
+                        : std::make_shared<const std::string>(std::move(decoded.text));
                     document.hasSavedText = true;
-                    document.dirty = !text::sameTextIgnoringEol(document.text, decoded.text);
+                    document.dirty = !text::sameTextIgnoringEol(document.Text(), *document.savedText);
                     RefreshDocumentDiskState(document);
                 }
                 else
@@ -157,9 +158,9 @@ namespace easypad
                 // 未命名文档：优先用会话保存的内容基线按真实差异判断，避免过期脏标记导致退出误弹确认框。
                 if (saved.hasSavedText)
                 {
-                    document.savedText = saved.savedText;
+                    document.savedText = std::make_shared<const std::string>(std::move(saved.savedText));
                     document.hasSavedText = true;
-                    document.dirty = !text::sameTextIgnoringEol(document.text, document.savedText);
+                    document.dirty = !text::sameTextIgnoringEol(document.Text(), *document.savedText);
                 }
                 else if (saved.dirty)
                 {
@@ -168,7 +169,7 @@ namespace easypad
                 }
                 else
                 {
-                    document.savedText = document.text;
+                    document.savedText = document.snapshot;
                     document.hasSavedText = true;
                     document.dirty = false;
                 }
@@ -263,7 +264,7 @@ namespace easypad
         document.savedEncoding = document.encoding;
         document.savedEol = document.eol;
         document.viewMode = language == TextLanguage::MARKDOWN ? 2 : 0;
-        document.savedText.clear();
+        document.savedText = document.snapshot;
         document.hasSavedText = true;
         document.dirty = false;
 
@@ -317,8 +318,8 @@ namespace easypad
         document.eol = decoded.eol;
         document.savedEncoding = document.encoding;
         document.savedEol = document.eol;
-        document.text = std::move(decoded.text);
-        document.savedText = document.text;
+        document.snapshot = std::make_shared<const std::string>(std::move(decoded.text));
+        document.savedText = document.snapshot;
         document.hasSavedText = true;
         document.dirty = false;
         document.viewMode = document.language == TextLanguage::MARKDOWN ? 2 : 0;
@@ -386,7 +387,7 @@ namespace easypad
         TextDocument& document = documents_[index];
         if (index == activeIndex_ && editor_)
         {
-            document.text = editor_->GetText();
+            document.snapshot = editor_->TextSnapshot();
             document.caret = editor_->GetCursorPosition();
         }
 
@@ -420,7 +421,7 @@ namespace easypad
         }
 
         std::string error;
-        if (!saveTextFile(targetPath, document.text, document.encoding, document.eol, error))
+        if (!saveTextFile(targetPath, document.Text(), document.encoding, document.eol, error))
         {
             ShowMessage(L"保存失败", Utf8ToWide(error) + L"\n\n" + targetPath.wstring(),
                 ZufyUI::MessageBox::Icon::Error);
@@ -444,7 +445,7 @@ namespace easypad
 
         document.path = newPath;
         document.name = FileNameOf(newPath);
-        document.savedText = document.text;
+        document.savedText = document.snapshot;
         document.hasSavedText = true;
         document.savedEncoding = document.encoding;
         document.savedEol = document.eol;
@@ -538,9 +539,9 @@ namespace easypad
         document.diskSize = size;
 
         const std::string currentText = (index == activeIndex_ && editor_)
-            ? editor_->GetText() : document.text;
+            ? editor_->GetText() : document.Text();
         const bool contentDirty = document.hasSavedText
-            ? !text::sameTextIgnoringEol(currentText, document.savedText) : document.dirty;
+            ? !text::sameTextIgnoringEol(currentText, *document.savedText) : document.dirty;
         const bool hasUnsaved = contentDirty || document.encoding != document.savedEncoding
             || document.eol != document.savedEol;
 
@@ -585,11 +586,11 @@ namespace easypad
         }
         if (index == activeIndex_ && editor_)
         {
-            document.text = editor_->GetText();
+            document.snapshot = editor_->TextSnapshot();
             document.caret = editor_->GetCursorPosition();
         }
         const bool contentDirty = document.hasSavedText
-            ? !text::sameTextIgnoringEol(document.text, document.savedText) : document.dirty;
+            ? !text::sameTextIgnoringEol(document.Text(), *document.savedText) : document.dirty;
         const bool hasUnsaved = contentDirty || document.encoding != document.savedEncoding
             || document.eol != document.savedEol;
         if (confirm && hasUnsaved)
@@ -614,17 +615,17 @@ namespace easypad
         }
 
         // 以磁盘真实内容、编码与换行重建文档基线；光标尽量保留，超出新内容时收到末尾。
-        document.text = std::move(decoded.text);
+        document.snapshot = std::make_shared<const std::string>(std::move(decoded.text));
         document.encoding = decoded.encoding;
         document.eol = decoded.eol;
         document.savedEncoding = decoded.encoding;
         document.savedEol = decoded.eol;
-        document.savedText = document.text;
+        document.savedText = document.snapshot;
         document.hasSavedText = true;
         document.dirty = false;
         document.editedInSession = false;
         document.issues.clear();
-        document.caret = std::min(document.caret, document.text.size());
+        document.caret = std::min(document.caret, document.Text().size());
         RefreshDocumentDiskState(document);
 
         if (index == activeIndex_ && editor_)
@@ -662,7 +663,7 @@ namespace easypad
         }
         if (editor_)
         {
-            document->text = editor_->GetText();
+            document->snapshot = editor_->TextSnapshot();
             document->caret = editor_->GetCursorPosition();
         }
         document->encoding = encoding;
@@ -698,7 +699,7 @@ namespace easypad
         }
         if (editor_)
         {
-            document->text = editor_->GetText();
+            document->snapshot = editor_->TextSnapshot();
             document->caret = editor_->GetCursorPosition();
         }
         document->eol = eol;

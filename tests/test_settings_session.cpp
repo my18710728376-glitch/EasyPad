@@ -16,7 +16,7 @@ TEST_CASE("会话：多文档与未保存内容可完整还原", "[session]")
         document.language = TextLanguage::MARKDOWN;
         document.encoding = TextEncoding::UTF8_BOM;
         document.eol = EolStyle::CRLF;
-        document.text = "# 标题\n\n未保存的修改\n";
+        document.snapshot = std::make_shared<const std::string>("# 标题\n\n未保存的修改\n");
         document.caret = 7;
         document.dirty = true;
         document.tabColor = 0xFF18BDB3u;
@@ -27,7 +27,7 @@ TEST_CASE("会话：多文档与未保存内容可完整还原", "[session]")
         document.name = L"未命名-1.txt";
         document.language = TextLanguage::PLAIN_TEXT;
         document.text = "草稿内容";
-        document.savedText = "初始内容";
+        document.baseline = std::make_shared<const std::string>("初始内容");
         document.hasSavedText = true;
         document.caret = 6;
         document.dirty = true;

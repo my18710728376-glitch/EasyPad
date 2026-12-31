@@ -140,7 +140,8 @@ namespace easypad
 
         const std::size_t selectionStart = editor_->GetSelectionStart();
         const std::size_t selectionEnd = editor_->GetSelectionEnd();
-        const std::string text = editor_->GetText();
+        const auto textSnapshot = editor_->TextSnapshot();
+        const auto& text = *textSnapshot;
         const bool atLineStart = selectionStart == 0 || text[selectionStart - 1] == '\n';
 
         std::string insertion;
@@ -196,7 +197,8 @@ namespace easypad
         }
         const std::size_t selectionStart = editor_->GetSelectionStart();
         const std::size_t selectionEnd = editor_->GetSelectionEnd();
-        const std::string text = editor_->GetText();
+        const auto textSnapshot = editor_->TextSnapshot();
+        const auto& text = *textSnapshot;
         const bool atLineStart = selectionStart == 0 || text[selectionStart - 1] == '\n';
         std::string insertion;
         if (!atLineStart)
@@ -219,7 +221,8 @@ namespace easypad
                 ZufyUI::MessageBox::Icon::Info);
             return;
         }
-        const std::string text = editor_->GetText();
+        const auto textSnapshot = editor_->TextSnapshot();
+        const auto& text = *textSnapshot;
         ParsedTable table;
         if (!parseMarkdownTableAt(text, editor_->GetSelectionStart(), table))
         {
@@ -251,7 +254,7 @@ namespace easypad
         editor_->ReplaceTextRange(from, to, replacement);
         if (TextDocument* document = ActiveDocument())
         {
-            document->text = editor_->GetText();
+            document->snapshot = editor_->TextSnapshot();
             document->dirty = true;
         }
         BuildPreview(false);
@@ -259,7 +262,7 @@ namespace easypad
         {
             previewEdit_->SnapScrollOffsetY(previewOffset);
         }
-        const std::size_t caret = std::min(editor_->GetText().size(), from + replacement.size());
+        const std::size_t caret = std::min(editor_->GetTextLength(), from + replacement.size());
         editor_->SelectRange(caret, caret);
         RefreshTabStrip();
         UpdateWindowTitle();
@@ -411,7 +414,8 @@ namespace easypad
             }
             return;
         }
-        const std::string text = editor_->GetText();
+        const auto textSnapshot = editor_->TextSnapshot();
+        const auto& text = *textSnapshot;
         if (range.start == std::string::npos || range.start > range.end || range.end > text.size()
             || range.contentStart > range.contentEnd || range.contentEnd > range.end)
         {
@@ -462,7 +466,8 @@ namespace easypad
             }
             return;
         }
-        const std::string text = editor_->GetText();
+        const auto textSnapshot = editor_->TextSnapshot();
+        const auto& text = *textSnapshot;
         if (range.start == std::string::npos || range.start > range.end || range.end > text.size()
             || range.contentStart > range.contentEnd || range.contentEnd > range.end)
         {
@@ -513,7 +518,8 @@ namespace easypad
             }
             return;
         }
-        const std::string markdown = editor_->GetText();
+        const auto markdownSnapshot = editor_->TextSnapshot();
+        const auto& markdown = *markdownSnapshot;
         if (sourceStart == std::string::npos || sourceStart > sourceEnd
             || sourceEnd > markdown.size())
         {
@@ -601,7 +607,8 @@ namespace easypad
         {
             return;
         }
-        const std::string markdown = editor_->GetText();
+        const auto markdownSnapshot = editor_->TextSnapshot();
+        const auto& markdown = *markdownSnapshot;
         MarkdownEditableLine line = findEditableMarkdownLineAt(markdown, sourceOffset);
         const bool afterTable = sourceOffset == markdown.size() && !previewTables_.empty()
             && previewTables_.back().sourceEnd == sourceOffset && sourceOffset > 0
@@ -828,7 +835,8 @@ namespace easypad
         }
 
         const InlineObjectEditState state = inlineEdit_;
-        const std::string markdownBefore = editor_->GetText();
+        const auto markdownBeforeSnapshot = editor_->TextSnapshot();
+        const auto& markdownBefore = *markdownBeforeSnapshot;
         const int draftPos = inlineSourceEdit_->GetCursorPosition();
         if (state.sourceStart == std::string::npos || state.sourceEnd == std::string::npos
             || state.sourceEnd > markdownBefore.size() || state.sourceStart > state.sourceEnd)
@@ -1126,7 +1134,8 @@ namespace easypad
                     return true;   // 已到文档开头：保持编辑不退出
                 }
                 FinishInlineObjectEdit();
-                const std::string markdown = editor_->GetText();
+                const auto markdownSnapshot = editor_->TextSnapshot();
+                const auto& markdown = *markdownSnapshot;
                 if (probeSourceLine != std::string::npos && !markdown.empty())
                 {
                     const MarkdownEditableLine line = findEditableMarkdownLineAt(markdown,
@@ -1163,7 +1172,8 @@ namespace easypad
                 return true;   // 没有后续可编辑目标：保持编辑不退出
             }
             const std::ptrdiff_t delta = FinishInlineObjectEdit();
-            const std::string markdown = editor_->GetText();
+            const auto markdownSnapshot = editor_->TextSnapshot();
+            const auto& markdown = *markdownSnapshot;
             const std::ptrdiff_t shiftedEnd = static_cast<std::ptrdiff_t>(state.sourceEnd) + delta;
             if (shiftedEnd < 0 || shiftedEnd > static_cast<std::ptrdiff_t>(markdown.size()))
             {
@@ -1305,7 +1315,8 @@ namespace easypad
         }
 
         const std::ptrdiff_t delta = FinishInlineObjectEdit();
-        const std::string markdown = editor_->GetText();
+        const auto markdownSnapshot = editor_->TextSnapshot();
+        const auto& markdown = *markdownSnapshot;
 
         // 提交草稿后重新定位当前块覆盖的预览行，再沿方向寻找目标行。
         const std::size_t lo = std::min(state.sourceStart, markdown.size());
@@ -1531,7 +1542,8 @@ namespace easypad
             return false;
         }
         const InlineObjectEditState state = inlineEdit_;
-        const std::string markdown = editor_->GetText();
+        const auto markdownSnapshot = editor_->TextSnapshot();
+        const auto& markdown = *markdownSnapshot;
         if (state.afterTable) return true;
         if (state.lineKind == MarkdownEditBlockKind::HEADING && !state.linePrefix.empty())
         {
@@ -1633,7 +1645,8 @@ namespace easypad
         {
             return;
         }
-        const std::string markdown = editor_->GetText();
+        const auto markdownSnapshot = editor_->TextSnapshot();
+        const auto& markdown = *markdownSnapshot;
         if (from > to || to > markdown.size())
         {
             return;
@@ -1654,7 +1667,7 @@ namespace easypad
         editor_->ReplaceTextRange(from, to, replacement);
         if (TextDocument* document = ActiveDocument())
         {
-            document->text = editor_->GetText();
+            document->snapshot = editor_->TextSnapshot();
             document->dirty = true;
         }
         if (previewCard_ && previewCard_->IsVisible())
@@ -1664,7 +1677,8 @@ namespace easypad
         RefreshTabStrip();
         UpdateWindowTitle();
         UpdateStatus();
-        const std::string updated = editor_->GetText();
+        const auto updatedSnapshot = editor_->TextSnapshot();
+        const auto& updated = *updatedSnapshot;
         OpenInlineEditAtSourceCaret(updated,
             std::min(caretPos, updated.size()));
     }
@@ -1679,7 +1693,8 @@ namespace easypad
             return false;
         }
         const InlineObjectEditState state = inlineEdit_;
-        const std::string source = editor_->GetText();
+        const auto sourceSnapshot = editor_->TextSnapshot();
+        const auto& source = *sourceSnapshot;
         if (state.sourceStart == std::string::npos || state.sourceStart > source.size()
             || state.sourceEnd > source.size() || state.sourceEnd < state.sourceStart)
         {
@@ -1709,10 +1724,10 @@ namespace easypad
         inlineSourceEdit_->SetCursorPosition(static_cast<int>(pos));
         inlineUpdatingSource_ = false;
         FinishInlineObjectEdit(true);
-        std::size_t actualCaret = std::min(caret, editor_->GetText().size());
+        std::size_t actualCaret = std::min(caret, editor_->GetTextLength());
         editor_->SelectRange(actualCaret, actualCaret);
         editor_->FlushPendingListRenumber();
-        actualCaret = std::min(editor_->GetSelectionStart(), editor_->GetText().size());
+        actualCaret = std::min(editor_->GetSelectionStart(), editor_->GetTextLength());
         if (!editor_->HandleListEnterAt(actualCaret))
         {
             if (previewCard_ && previewCard_->IsVisible()) BuildPreview(false);
@@ -1721,8 +1736,8 @@ namespace easypad
         }
         editor_->FlushPendingListRenumber();
         const std::size_t newCaret = std::min(editor_->GetSelectionStart(),
-            editor_->GetText().size());
-        document->text = editor_->GetText();
+            editor_->GetTextLength());
+        document->snapshot = editor_->TextSnapshot();
         document->dirty = true;
         if (previewCard_ && previewCard_->IsVisible()) BuildPreview(false);
         if (previewEdit_) previewEdit_->SnapScrollOffsetY(previewOffset);
@@ -1757,7 +1772,8 @@ namespace easypad
         if (ch == L' ' && (pos > 7 || draft.find_first_not_of(L'#') != pos - 1 || pos < 2))
             return;
         if (ch != L' ' && pos != draft.size()) return;
-        const auto& source = ActiveDocument()->text;
+        const auto sourceSnapshot = ActiveDocument()->snapshot;
+        const auto& source = *sourceSnapshot;
         if (end > source.size() || start > end) return;
         const bool atStart = inlineEdit_.linePrefix.empty() && (gap || !start || source[start - 1] == '\n');
         if (ch == L' ')
@@ -1784,7 +1800,8 @@ namespace easypad
 
     void App::ResumeMarkdownLine(std::size_t caret, bool afterMarkup)
     {
-        const auto& source = ActiveDocument()->text;
+        const auto sourceSnapshot = ActiveDocument()->snapshot;
+        const auto& source = *sourceSnapshot;
         if (caret > source.size()) return;
         const auto prev = caret ? source.rfind('\n', caret - 1) : std::string::npos;
         const bool afterTable = !afterMarkup && caret == source.size() && !previewTables_.empty()
@@ -1879,7 +1896,8 @@ namespace easypad
                 }
                 inlineSourceEdit_->SetPlainText(snippet + L"\n" + tail);
                 FinishInlineObjectEdit();
-                const auto& source = ActiveDocument()->text;
+                const auto sourceSnapshot = ActiveDocument()->snapshot;
+                const auto& source = *sourceSnapshot;
                 if (snippet.front() == L'|')
                 {
                     for (int i = 0; i < static_cast<int>(previewTables_.size()); ++i)
@@ -2080,7 +2098,8 @@ namespace easypad
             if (!draft.empty() && IsMarkdownSlash(draft.front())
                 && inlineSourceEdit_->GetCursorPosition() == 1 && ActiveDocument())
             {
-                const auto& source = ActiveDocument()->text;
+                const auto sourceSnapshot = ActiveDocument()->snapshot;
+                const auto& source = *sourceSnapshot;
                 const auto start = inlineEdit_.sourceStart;
                 if (start <= source.size() && (inlineEdit_.afterTable || !start || source[start - 1] == '\n'))
                     PostMessageW(window_.GetHwnd(), kMarkdownInsertMenuMessage, 0, 0);
@@ -2129,7 +2148,8 @@ namespace easypad
         const InlineObjectEditState state = inlineEdit_;
         const std::string draft = inlineSourceEdit_ ? text::wideToUtf8(inlineSourceEdit_->GetText())
             : std::string();
-        const std::string markdown = editor_->GetText();
+        const auto markdownSnapshot = editor_->TextSnapshot();
+        const auto& markdown = *markdownSnapshot;
         std::string replacement;
         if (state.spanEdit || state.lineEdit)
         {
@@ -2249,7 +2269,7 @@ namespace easypad
             editor_->FlushPendingListRenumber();
             if (TextDocument* document = ActiveDocument())
             {
-                document->text = editor_->GetText();
+                document->snapshot = editor_->TextSnapshot();
                 document->dirty = true;
             }
         }
@@ -2305,7 +2325,8 @@ namespace easypad
                 ZufyUI::MessageBox::Icon::Info);
             return;
         }
-        const std::string text = editor_->GetText();
+        const auto textSnapshot = editor_->TextSnapshot();
+        const auto& text = *textSnapshot;
         const std::size_t selectionStart = editor_->GetSelectionStart();
         const std::size_t selectionEnd = editor_->GetSelectionEnd();
         if (selectionStart == selectionEnd)
@@ -2347,7 +2368,8 @@ namespace easypad
                 ApplyMarkdownSourceEdit(selectionStart, selectionEnd, replacement);
                 return;
             }
-            const std::string current = editor_->GetText();
+            const auto currentSnapshot = editor_->TextSnapshot();
+            const auto& current = *currentSnapshot;
             std::string insertion;
             const bool atLineStart = selectionStart == 0
                 || current[selectionStart - 1] == '\n';
@@ -2367,7 +2389,7 @@ namespace easypad
 
     void App::OpenMathEditorForRange(const MarkdownMathRange& range)
     {
-        if (!editor_ || range.start == std::string::npos || range.end > editor_->GetText().size()
+        if (!editor_ || range.start == std::string::npos || range.end > editor_->GetTextLength()
             || range.contentStart > range.contentEnd || range.contentEnd > range.end)
         {
             return;
@@ -2380,7 +2402,8 @@ namespace easypad
                 return;
             }
         }
-        const std::string text = editor_->GetText();
+        const auto textSnapshot = editor_->TextSnapshot();
+        const auto& text = *textSnapshot;
         const std::string initial = trimMarkdownObjectSource(text.substr(range.contentStart,
             range.contentEnd - range.contentStart));
         MarkdownObjectEditorHost host;
@@ -2391,7 +2414,7 @@ namespace easypad
         host.inserting = false;
         host.onApply = [this, range](const std::string& source)
         {
-            if (!editor_ || range.end > editor_->GetText().size())
+            if (!editor_ || range.end > editor_->GetTextLength())
             {
                 return;
             }
@@ -2411,7 +2434,8 @@ namespace easypad
                 ZufyUI::MessageBox::Icon::Info);
             return;
         }
-        const std::string text = editor_->GetText();
+        const auto textSnapshot = editor_->TextSnapshot();
+        const auto& text = *textSnapshot;
         const std::size_t selectionStart = editor_->GetSelectionStart();
         const std::size_t selectionEnd = editor_->GetSelectionEnd();
         if (selectionStart == selectionEnd)
@@ -2442,7 +2466,8 @@ namespace easypad
             }
             const std::string eol = CurrentEol();
             const std::string block = buildMermaidBlock(source, eol);
-            const std::string current = editor_->GetText();
+            const auto currentSnapshot = editor_->TextSnapshot();
+            const auto& current = *currentSnapshot;
             std::string insertion = block;
             const bool atLineStart = selectionStart == 0
                 || current[selectionStart - 1] == '\n';
@@ -2462,7 +2487,7 @@ namespace easypad
     void App::OpenMermaidEditorForRange(const MarkdownMermaidRange& range)
     {
         if (!editor_ || range.start == std::string::npos || range.start > range.end
-            || range.end > editor_->GetText().size())
+            || range.end > editor_->GetTextLength())
         {
             return;
         }
@@ -2485,7 +2510,8 @@ namespace easypad
             {
                 return;
             }
-            const std::string markdown = editor_->GetText();
+            const auto markdownSnapshot = editor_->TextSnapshot();
+            const auto& markdown = *markdownSnapshot;
             if (range.end > markdown.size())
             {
                 return;
@@ -2525,7 +2551,8 @@ namespace easypad
 
         const std::size_t selectionStart = editor_->GetSelectionStart();
         const std::size_t selectionEnd = editor_->GetSelectionEnd();
-        const std::string text = editor_->GetText();
+        const auto textSnapshot = editor_->TextSnapshot();
+        const auto& text = *textSnapshot;
         const std::string selected = selectionStart < selectionEnd
             ? text.substr(selectionStart, selectionEnd - selectionStart)
             : std::string();
@@ -2589,7 +2616,8 @@ namespace easypad
         {
             return false;
         }
-        const std::string text = editor_->GetText();
+        const auto textSnapshot = editor_->TextSnapshot();
+        const auto& text = *textSnapshot;
         return parseMarkdownTableAt(text, editor_->GetCursorPosition(), table);
     }
 
@@ -2599,7 +2627,8 @@ namespace easypad
         {
             return false;
         }
-        const std::string text = editor_->GetText();
+        const auto textSnapshot = editor_->TextSnapshot();
+        const auto& text = *textSnapshot;
         return parseMarkdownTableForSelection(text, editor_->GetSelectionStart(),
             editor_->GetSelectionEnd(), table);
     }

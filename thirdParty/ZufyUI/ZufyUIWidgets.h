@@ -9297,8 +9297,39 @@ namespace ZufyUI {
         void SetRichLineMinHeights(std::vector<float> heights) {
             auto _rg = GuardRender();
             richLineMinHeights_ = std::move(heights);
-            metricsDirty_ = true;
+            InvalidateMetrics();
             InvalidateLayout();
+            RequestRepaint();
+        }
+        // Update embedded objects in ascending line order, preserving the viewport
+        // and in-flight wheel destination when content above the viewport grows.
+        void UpdateEmbeddedHeights(const std::vector<std::pair<int, float>>& changes) {
+            if (changes.empty()) return;
+            auto lock = GuardRender();
+            EnsureMetrics();
+            const int n = LineCount();
+            if (rich_.empty() || (int)lineH_.size() != n) return;
+            richLineMinHeights_.resize(n, 0.0f);
+            float shift = 0, anchorShift = 0;
+            int next = n + 1;
+            for (auto [line, height] : changes) {
+                if (line < 0 || line >= n || IsStructuredGridLine(line)) continue;
+                richLineMinHeights_[line] = height;
+                const float actual = max(lineCache_[line].height, LineMinHeightAt(line));
+                const float delta = actual - lineH_[line];
+                if (fabs(delta) < 0.01f) continue;
+                if (lineY_[line + 1] <= scrollY_) anchorShift += delta;
+                for (; next <= line; ++next) lineY_[next] += shift;
+                next = line + 1;
+                lineH_[line] = actual;
+                shift += delta;
+            }
+            for (; next <= n; ++next) lineY_[next] += shift;
+            contentH_ = lineY_.back();
+            scrollY_ += anchorShift;
+            scrollAnimStartY_ += anchorShift;
+            targetScrollY_ += anchorShift;
+            ClampScroll();
             RequestRepaint();
         }
         // Reserve space for a multiline overlay without overwriting embedded object heights.
@@ -9333,7 +9364,7 @@ namespace ZufyUI {
             tableDragging_ = false;
             EnsureVisible_ = false;
             gridCellWidthCache_.clear();
-            metricsDirty_ = true;
+            InvalidateMetrics();
             InvalidateLayout();
             RequestRepaint();
         }
@@ -10421,31 +10452,25 @@ namespace ZufyUI {
         bool OnMouseWheel(float deltaX, float deltaY) override {
             if (LineCount() == 0) return true;
             auto _rg = GuardRender();
-            float step = LineH() * 4.0f;
-            const bool wasAnimating = scrollAnimElapsed_ < scrollAnimDuration_
-                && (fabs(scrollX_ - targetScrollX_) > 0.01f
-                    || fabs(scrollY_ - targetScrollY_) > 0.01f);
-            if (!wasAnimating) {
-                scrollAnimStartX_ = scrollX_;
-                scrollAnimStartY_ = scrollY_;
-                scrollAnimElapsed_ = 0.0f;
+            const bool horizontal = maxScrollX_ > 0 && (GetKeyState(VK_SHIFT) & 0x8000);
+            float& target = horizontal ? targetScrollX_ : targetScrollY_;
+            const float current = horizontal ? scrollX_ : scrollY_;
+            const float movement = -deltaY * GetWheelScrollStep();
+            // 同向累积；反向时丢弃尚未显示的位移，避免继续朝旧方向滚动。
+            const float base = (target - current) * movement < 0.0f ? current : target;
+            const float next = clamp(base + movement, 0.0f, horizontal ? maxScrollX_ : maxScrollY_);
+            if (next == target) {
+                if (onUserScroll) onUserScroll();
+                return true;
             }
-            if ((maxScrollX_ > 0) && (GetKeyState(VK_SHIFT) & 0x8000)) targetScrollX_ -= deltaY * step;
-            else targetScrollY_ -= deltaY * step;
+            target = next;
             ClampScroll();
-            if (!wasAnimating) {
-                scrollAnimDuration_ = clamp(0.10f + (fabs(targetScrollY_ - scrollY_)
-                    + fabs(targetScrollX_ - scrollX_)) / 1200.0f, 0.10f, 0.20f);
-            }
-            else {
-                // 连续滚轮保持同一条动画轨迹；目标距离拉大时缩短剩余时长，避免视口长期落后于指针。
-                const float distance = fabs(targetScrollY_ - scrollY_) + fabs(targetScrollX_ - scrollX_);
-                const float remaining = max(0.0f, scrollAnimDuration_ - scrollAnimElapsed_);
-                const float desiredRemaining = clamp(0.07f + distance / 2200.0f, 0.07f, 0.16f);
-                if (remaining > desiredRemaining) {
-                    scrollAnimDuration_ = scrollAnimElapsed_ + desiredRemaining;
-                }
-            }
+            // 新目标必须从当前画面起步，不能复用旧轨迹已经走过的进度。
+            scrollAnimStartX_ = scrollX_;
+            scrollAnimStartY_ = scrollY_;
+            scrollAnimElapsed_ = 0.0f;
+            const float distance = fabs(targetScrollY_ - scrollY_) + fabs(targetScrollX_ - scrollX_);
+            scrollAnimDuration_ = clamp(0.10f + distance / 1200.0f, 0.10f, 0.20f);
             RequestRepaint();
             if (onUserScroll) onUserScroll();
             return true;
@@ -10665,6 +10690,8 @@ namespace ZufyUI {
         }
         /** @brief 是否属于结构化表格行：这些行的正文由单元格渲染器绘制。 */
         bool IsStructuredGridLine(int l) const {
+            if (!metricsDirty_ && l >= 0 && l < (int)lineGridIdx_.size())
+                return lineGridIdx_[(size_t)l] >= 0;
             for (const RichTableGrid& g : grids_) {
                 if (g.cells.empty()) continue;
                 if (l >= g.firstLine && l < g.firstLine + g.rowCount) return true;
@@ -11514,12 +11541,11 @@ namespace ZufyUI {
             const float tableOriginX = arrangedRect_.x + GutterWidth() + 4.0f - scrollX_;
             EnsureTableMeasures(tableOriginX);
             // 行 -> 表格索引映射：避免逐行遍历全部表格（大文档上为 O(行数 × 表格数)）。
-            if ((int)lineGridIdx_.size() < n) lineGridIdx_.assign(n, -1);
-            else std::fill(lineGridIdx_.begin(), lineGridIdx_.begin() + n, -1);
+            lineGridIdx_.resize(n);
+            std::fill(lineGridIdx_.begin() + from, lineGridIdx_.end(), -1);
             for (size_t gi = 0; gi < grids_.size(); ++gi) {
                 const RichTableGrid& g = grids_[gi];
-                if (g.cells.empty() || g.rowCount <= 0 || gi >= tableMeasureCache_.size()
-                    || !tableMeasureCache_[gi].valid) continue;
+                if (g.cells.empty() || g.rowCount <= 0 || g.firstLine + g.rowCount <= from) continue;
                 for (int r = 0; r < g.rowCount; ++r) {
                     const int l = g.firstLine + r;
                     if (l >= 0 && l < n) lineGridIdx_[(size_t)l] = (int)gi;
@@ -11540,7 +11566,7 @@ namespace ZufyUI {
                 h = max(h, LineMinHeightAt(l));
                 // 结构化表格行按主题行高（含换行内容）排版；文字由单元格渲染器垂直居中
                 const int gi = lineGridIdx_[(size_t)l];
-                if (gi >= 0 && gi < (int)tableMeasureCache_.size()) {
+                if (gi >= 0 && gi < (int)tableMeasureCache_.size() && tableMeasureCache_[gi].valid) {
                     const TableMeasureCache& cache = tableMeasureCache_[(size_t)gi];
                     const int row = l - cache.firstLine;
                     if (row >= 0 && row < (int)cache.rowHeights.size()) {

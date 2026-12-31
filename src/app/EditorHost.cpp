@@ -245,6 +245,9 @@ namespace easypad
         {
             KillTimer(hostWindow_, kContentTimerId);
             KillTimer(hostWindow_, kValidationTimerId);
+            KillTimer(hostWindow_, kSessionTimerId);
+            KillTimer(hostWindow_, kPreviewTimerId);
+            previewTimerPending_ = false;
             RemoveWindowSubclass(hostWindow_, &EditorHost::SubclassProc, kSubclassId);
         }
 
@@ -870,6 +873,7 @@ namespace easypad
         pendingDeletedText_.clear();
         // 让宽度跟踪从当前文档重新开始，避免短文档沿用上一个标签的横向滚动范围。
         SendMessageW(sciWindow_, SCI_SETSCROLLWIDTH, 1, 0);
+        textSnapshot_.reset();
         SendMessageW(sciWindow_, SCI_SETTEXT, 0, reinterpret_cast<LPARAM>(utf8Text.c_str()));
         SendMessageW(sciWindow_, SCI_EMPTYUNDOBUFFER, 0, 0);
         SendMessageW(sciWindow_, SCI_SETSAVEPOINT, 0, 0);
@@ -883,23 +887,33 @@ namespace easypad
         UpdateKeywordHighlight();
     }
 
+    void EditorHost::LoadSnapshot(const std::shared_ptr<const std::string>& snapshot, std::size_t caret)
+    {
+        SetTextSilently(*snapshot, caret);
+        if (GetTextLength() == snapshot->size()) textSnapshot_ = snapshot;
+    }
+
+    std::size_t EditorHost::GetTextLength() const
+    {
+        return sciWindow_ ? static_cast<std::size_t>(SendMessageW(sciWindow_, SCI_GETLENGTH, 0, 0)) : 0;
+    }
+
+    std::shared_ptr<const std::string> EditorHost::TextSnapshot() const
+    {
+        if (auto cached = textSnapshot_.lock()) return cached;
+        auto snapshot = std::make_shared<const std::string>(GetText());
+        textSnapshot_ = snapshot;
+        return snapshot;
+    }
+
     std::string EditorHost::GetText() const
     {
-        if (sciWindow_ == nullptr)
-        {
-            return {};
-        }
-
-        const int length = static_cast<int>(SendMessageW(sciWindow_, SCI_GETLENGTH, 0, 0));
-        if (length <= 0)
-        {
-            return {};
-        }
-
-        std::vector<char> buffer(static_cast<std::size_t>(length) + 1, '\0');
-        SendMessageW(sciWindow_, SCI_GETTEXT, static_cast<WPARAM>(length + 1),
-            reinterpret_cast<LPARAM>(buffer.data()));
-        return std::string(buffer.data(), static_cast<std::size_t>(length));
+        const auto length = GetTextLength();
+        if (!length) return {};
+        std::string result(length + 1, '\0');
+        SendMessageW(sciWindow_, SCI_GETTEXT, length + 1, reinterpret_cast<LPARAM>(result.data()));
+        result.resize(length);
+        return result;
     }
 
     std::string EditorHost::GetRange(std::size_t from, std::size_t to) const
@@ -2866,8 +2880,8 @@ namespace easypad
         {
             const std::string documentText = GetText();
             const bool wholeWord = IsWholeWordMatchAt(selStart, selEnd);
-            const auto matches = text::findAllMatches(documentText, query, true, wholeWord);
-            const std::size_t count = std::min(matches.size(), kMaxMatches);
+            const auto matches = text::findAllMatches(documentText, query, true, wholeWord, false, kMaxMatches);
+            const std::size_t count = matches.size();
             for (std::size_t i = 0; i < count; ++i)
             {
                 SendMessageW(sciWindow_, SCI_INDICATORFILLRANGE,
@@ -3012,6 +3026,17 @@ namespace easypad
         }
     }
 
+    void EditorHost::ArmSessionTimer(int intervalMs)
+    {
+        if (hostWindow_) SetTimer(hostWindow_, kSessionTimerId, std::max(1, intervalMs), nullptr);
+    }
+
+    void EditorHost::ArmPreviewTimer()
+    {
+        if (hostWindow_ && !previewTimerPending_)
+            previewTimerPending_ = SetTimer(hostWindow_, kPreviewTimerId, 16, nullptr) != 0;
+    }
+
     void EditorHost::ArmValidationTimer(int intervalMs)
     {
         if (hostWindow_ != nullptr)
@@ -3026,6 +3051,9 @@ namespace easypad
         {
             KillTimer(hostWindow_, kContentTimerId);
             KillTimer(hostWindow_, kValidationTimerId);
+            KillTimer(hostWindow_, kSessionTimerId);
+            KillTimer(hostWindow_, kPreviewTimerId);
+            previewTimerPending_ = false;
         }
     }
 
@@ -3399,6 +3427,7 @@ namespace easypad
                 displayLineCacheValid_ = false;   // 文本变化会改变换行后的显示行数
                 if ((notification->modificationType & (SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT)) != 0)
                 {
+                    textSnapshot_.reset();
                     ++keywordHighlightRevision_;
                     UpdateLineNumberMarginWidth();
                 }
@@ -3469,6 +3498,19 @@ namespace easypad
                 }
                 return 0;
             }
+            if (wParam == kSessionTimerId)
+            {
+                KillTimer(hwnd, kSessionTimerId);
+                if (callbacks_.onSessionTimer) callbacks_.onSessionTimer();
+                return 0;
+            }
+            if (wParam == kPreviewTimerId)
+            {
+                KillTimer(hwnd, kPreviewTimerId);
+                previewTimerPending_ = false;
+                if (callbacks_.onPreviewTimer) callbacks_.onPreviewTimer();
+                return 0;
+            }
             if (wParam == kValidationTimerId)
             {
                 KillTimer(hwnd, kValidationTimerId);
@@ -3480,6 +3522,8 @@ namespace easypad
             }
             break;
         case WM_DESTROY:
+            KillTimer(hwnd, kSessionTimerId);
+            KillTimer(hwnd, kPreviewTimerId);
             KillTimer(hwnd, kContentTimerId);
             KillTimer(hwnd, kValidationTimerId);
             break;

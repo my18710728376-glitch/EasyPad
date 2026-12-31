@@ -3,6 +3,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -27,6 +28,9 @@ namespace easypad
         bool hasSavedText = false;
         std::size_t caret = 0;                     // 关闭前的字节偏移
         bool dirty = false;
+        // Writer shares the immutable editor buffer. Restored sessions use text.
+        std::shared_ptr<const std::string> snapshot;
+        std::shared_ptr<const std::string> baseline;
         uint32_t tabColor = 0;                     // 0xRRGGBB 标签颜色，0 = 跟随主题默认
     };
 

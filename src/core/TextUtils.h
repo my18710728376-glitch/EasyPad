@@ -70,7 +70,16 @@ namespace easypad::text
     /** @brief 收集全部匹配区间；支持区分大小写、全字匹配与正则模式（useRegex=true）。 */
     std::vector<std::pair<std::size_t, std::size_t>> findAllMatches(
         const std::string& utf8Text, const std::string& query,
-        bool matchCase, bool wholeWord, bool useRegex = false);
+        bool matchCase, bool wholeWord, bool useRegex = false,
+        std::size_t maxMatches = std::string::npos);
+
+    // Reuse the decoded prefix for ordered offsets in one document.
+    struct PositionCursor
+    {
+        std::size_t index = 0;
+        TextPosition position;
+        TextPosition advance(const std::string& text, std::size_t offset);
+    };
 
     using MatchRanges = std::vector<std::pair<std::size_t, std::size_t>>;
     struct SearchPosition

@@ -1,4 +1,27 @@
 #include "test_support.hpp"
+#include "core/MarkdownPrefetch.h"
+
+TEST_CASE("Background preview retains source and cross-chunk footnotes", "[markdown][chunk]")
+{
+    using namespace easypad;
+    MarkdownPrefetch parser;
+    auto source = std::make_shared<const std::string>("first[^abc]\n\nsecond\n\n[^abc]: note\n");
+    MarkdownFootnoteState notes;
+    scanMarkdownFootnoteDefinitions(*source, notes.defs);
+    const auto ranges = planMarkdownPreviewChunks(*source, 8);
+    REQUIRE(!ranges.empty());
+    const auto expected = buildMarkdownPreviewChunk(*source, ranges.front().start,
+        ranges.front().end, {}, 3, 5, &notes);
+    MarkdownFootnoteState initial;
+    initial.defs = notes.defs;
+    auto task = parser.Submit(source, ranges.front(), {}, 3, 5, std::move(initial));
+    source.reset();
+    auto parsed = task.get();
+    CHECK(parsed.footnotes.order == notes.order);
+    CHECK(parsed.chunk.nextBlockId == expected.nextBlockId);
+    CHECK(parsed.chunk.nextQuoteId == expected.nextQuoteId);
+    CHECK(NonBlankSignatures(parsed.chunk.document) == NonBlankSignatures(expected.document));
+}
 
 TEST_CASE("Markdown 分块：小块流式渲染与整篇渲染内容一致", "[markdown][chunk]")
 {

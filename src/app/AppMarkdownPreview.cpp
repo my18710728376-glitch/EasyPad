@@ -89,7 +89,7 @@ namespace easypad
         style.quoteBar = style.accentColor;
         style.arrangedWidth = arrangedWidth;
         style.language = document.language;
-        style.markdown = &document.text;
+        style.markdown = &document.Text();
         if (inlineEdit_.active && inlineSourceEdit_ && !inlineEdit_.lineEdit && !inlineEdit_.spanEdit)
         {
             PreviewInlineCard card;
@@ -154,27 +154,18 @@ namespace easypad
             MathTypeset formula;
         };
         std::vector<PendingInlineMath> pendingInlineMath;
-        const auto findImageBlock = [&model](int line) -> const PreviewImageBlock*
+        // The parser emits media in source order. Each lookup advances only once.
+        auto imageIt = model.images.begin();
+        auto diagramIt = model.mermaid.begin();
+        const auto findImageBlock = [&](int line) -> const PreviewImageBlock*
         {
-            for (const PreviewImageBlock& block : model.images)
-            {
-                if (block.line == line)
-                {
-                    return &block;
-                }
-            }
-            return nullptr;
+            while (imageIt != model.images.end() && imageIt->line < line) ++imageIt;
+            return imageIt != model.images.end() && imageIt->line == line ? &*imageIt : nullptr;
         };
-        const auto findMermaidBlock = [&model](int line) -> const PreviewMermaidBlock*
+        const auto findMermaidBlock = [&](int line) -> const PreviewMermaidBlock*
         {
-            for (const PreviewMermaidBlock& block : model.mermaid)
-            {
-                if (block.line == line)
-                {
-                    return &block;
-                }
-            }
-            return nullptr;
+            while (diagramIt != model.mermaid.end() && diagramIt->line < line) ++diagramIt;
+            return diagramIt != model.mermaid.end() && diagramIt->line == line ? &*diagramIt : nullptr;
         };
         const float previewContentWidth = std::max(40.0f, arrangedWidth - 16.0f);
 
@@ -489,27 +480,24 @@ namespace easypad
                     bool placed = false;
                     if (block != nullptr && !block->source.empty())
                     {
-                        const std::shared_ptr<ZufyUI::Image> image = LoadPreviewImage(block->source);
-                        if (image && !image->IsNull() && image->Width() > 0 && image->Height() > 0)
+                        std::wstring pendingUrl;
+                        const auto image = LoadPreviewImage(block->source, pendingUrl);
+                        const bool loaded = image && !image->IsNull() && image->Width() > 0 && image->Height() > 0;
+                        if (loaded || !pendingUrl.empty())
                         {
-                            const float naturalWidth = static_cast<float>(image->Width());
-                            const float naturalHeight = static_cast<float>(image->Height());
-                            constexpr float kMaxImageHeight = 560.0f;
-                            float scale = 1.0f;
-                            if (naturalWidth > previewContentWidth)
-                            {
-                                scale = std::min(scale, previewContentWidth / naturalWidth);
-                            }
-                            const float scaledHeight = naturalHeight * scale;
-                            if (scaledHeight > kMaxImageHeight)
-                            {
-                                scale = std::min(scale, kMaxImageHeight / naturalHeight);
-                            }
-                            const float width = std::max(1.0f, naturalWidth * scale);
-                            const float height = std::max(1.0f, naturalHeight * scale);
                             lines.push_back({ placeholder });
-                            embeddedImages.push_back({ static_cast<int>(lines.size()) - 1,
-                                image, width, height, block->alt });
+                            PreviewEmbeddedImage item;
+                            item.line = static_cast<int>(lines.size()) - 1;
+                            item.alt = block->alt;
+                            if (loaded)
+                                item.Fit(image, previewContentWidth);
+                            else
+                            {
+                                item.pendingUrl = std::move(pendingUrl);
+                                item.availableWidth = previewContentWidth;
+                                item.height = 24.0f;
+                            }
+                            embeddedImages.push_back(std::move(item));
                             if (line.sourceStart != std::string::npos)
                             {
                                 out.lineSourceOffsets[static_cast<int>(lines.size()) - 1]
@@ -1701,7 +1689,7 @@ namespace easypad
         {
             if (grids[i].firstLine >= 0 && grids[i].rowCount > 0)
             {
-                revealBlocks.push_back({ 200000 + static_cast<int>(i), grids[i].firstLine,
+                revealBlocks.push_back({ 200000 + grids[i].tableId, grids[i].firstLine,
                     grids[i].firstLine + grids[i].rowCount - 1, 0.0f, 0.0f, 8.0f });
             }
         }
@@ -1922,7 +1910,7 @@ namespace easypad
                 previewLineSourceOffsets_[entry.first + lineOffset] = entry.second;
             }
             previewPlainLines_.insert(previewPlainLines_.end(),
-                out.plainLines.begin(), out.plainLines.end());
+                std::make_move_iterator(out.plainLines.begin()), std::make_move_iterator(out.plainLines.end()));
             for (PreviewTableGrid& table : out.tables)
             {
                 // 分块追加的表格行号相对本块，需换算为预览控件中的绝对行号。
@@ -1988,7 +1976,7 @@ namespace easypad
         int restoreLines = 0;
         if (!documentChanged && previewLazy_ && previewLazy_->active
             && previewLazy_->documentIndex == activeIndex_
-            && previewLazy_->source == document.text)
+            && (previewLazy_->source == document.snapshot || *previewLazy_->source == document.Text()))
         {
             restoreLines = previewLazy_->loadedLines;
         }
@@ -1996,16 +1984,16 @@ namespace easypad
         auto lazy = std::make_unique<PreviewLazyState>();
         lazy->active = true;
         lazy->documentIndex = activeIndex_;
-        lazy->source = document.text;
-        lazy->ranges = planMarkdownPreviewChunks(lazy->source, kPreviewLazyChunkBytes);
+        lazy->source = document.snapshot;
+        lazy->ranges = planMarkdownPreviewChunks(*lazy->source, kPreviewLazyChunkBytes);
         lazy->options = markdownOptions;
         lazy->style = std::make_shared<PreviewRenderStyle>(style);
-        lazy->style->markdown = &lazy->source;
-        lazy->sourceHeadings = extractMarkdownHeadings(lazy->source);
+        lazy->style->markdown = lazy->source.get();
+        lazy->sourceHeadings = extractMarkdownHeadings(*lazy->source);
         lazy->targetLines = restoreLines;
         lazy->scrollAnchor = scrollAnchor;
         lazy->previousOffset = previewEdit_->GetScrollOffsetY();
-        scanMarkdownFootnoteDefinitions(lazy->source, lazy->footnotes.defs);
+        scanMarkdownFootnoteDefinitions(*lazy->source, lazy->footnotes.defs);
         previewLazy_ = std::move(lazy);
 
         // 清空控件与行索引，首屏内容由 AppendNextPreviewChunk 逐块追加。
@@ -2029,6 +2017,7 @@ namespace easypad
             entry.previewLine = -1;
             outlineEntries_.push_back(std::move(entry));
         }
+        outlineSource_.reset();
         outlineDocumentIndex_ = activeIndex_;
         outlineCurrentIndex_ = -2;
 
@@ -2038,10 +2027,17 @@ namespace easypad
         previewEdit_->SetTextColor(style.textColor);
         previewEdit_->SetSelectionColor(style.selectionColor);
         previewEdit_->SetBorderColor(style.surface);
+        previewLineSourceOffsets_.clear();
         previewEdit_->SetRichText({});
+        if (auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_))
+        {
+            preview->SetEmbeddedBlocks({}, {}, {}, {}, {}, {}, {}, {});
+            preview->SetRevealBlocks({}, true);
+            preview->SetLineMinHeights({});
+        }
 
         // 同步加载首屏（或重建前已加载的部分），其余分块在滚动到附近时按需追加。
-        EnsurePreviewChunksLoaded();
+        EnsurePreviewChunksLoaded(true);
 
         if (pendingPreviewRatio_ >= 0.0f)
         {
@@ -2109,8 +2105,26 @@ namespace easypad
         const MarkdownPreviewChunkRange range = lazy.ranges[lazy.nextChunk];
         const bool firstChunk = lazy.nextChunk == 0;
         const bool lastChunk = lazy.nextChunk + 1 >= lazy.ranges.size();
-        MarkdownPreviewChunkModel chunk = buildMarkdownPreviewChunk(lazy.source, range.start,
-            range.end, lazy.options, lazy.nextBlockId, lazy.nextQuoteId, &lazy.footnotes);
+        MarkdownPreviewChunkModel chunk;
+        if (lazy.prefetched.valid())
+        {
+            try
+            {
+                auto parsed = lazy.prefetched.get();
+                chunk = std::move(parsed.chunk);
+                lazy.footnotes = std::move(parsed.footnotes);
+            }
+            catch (const std::exception&)
+            {
+                OutputDebugStringW(L"EasyPad: background Markdown parse failed.\n");
+                return false;
+            }
+        }
+        else
+        {
+            chunk = buildMarkdownPreviewChunk(*lazy.source, range.start, range.end,
+                lazy.options, lazy.nextBlockId, lazy.nextQuoteId, &lazy.footnotes);
+        }
         lazy.nextBlockId = chunk.nextBlockId;
         lazy.nextQuoteId = chunk.nextQuoteId;
         ++lazy.nextChunk;
@@ -2119,8 +2133,12 @@ namespace easypad
 
         PreviewConverted converted = ConvertPreviewModel(chunk.document, *lazy.style, lazy.nextTableId);
         lazy.nextTableId += static_cast<int>(chunk.document.tables.size());
-        AppendOutlineHeadings(converted.headings, lazy.sourceHeadings, lazy.outlineCursor,
-            lazy.loadedLines, outlineEntries_);
+        // The full source outline already exists. Fill its positions in place.
+        for (const auto& heading : converted.headings)
+        {
+            if (lazy.outlineCursor >= outlineEntries_.size()) break;
+            outlineEntries_[lazy.outlineCursor++].previewLine = heading.previewLine + lazy.loadedLines;
+        }
         const int added = static_cast<int>(converted.lines.size());
         const int offset = lazy.loadedLines;
         ApplyPreviewConverted(std::move(converted), *lazy.style, offset, true, false, nullptr, 0.0f);
@@ -2133,7 +2151,13 @@ namespace easypad
         return true;
     }
 
-    void App::EnsurePreviewChunksLoaded()
+    void App::SchedulePreviewChunk()
+    {
+        if (editor_ && previewLazy_ && previewLazy_->nextChunk < previewLazy_->ranges.size())
+            editor_->ArmPreviewTimer();
+    }
+
+    void App::EnsurePreviewChunksLoaded(bool synchronous)
     {
         if (!previewLazy_ || !previewLazy_->active || !previewEdit_ || previewLazyBusy_)
         {
@@ -2150,26 +2174,43 @@ namespace easypad
 
         PreviewLazyState& lazy = *previewLazy_;
         const float viewport = std::max(1.0f, previewEdit_->GetArrangedRect().height);
+        if (!synchronous && (!previewCard_ || !previewCard_->IsVisible()
+            || lazy.documentIndex != activeIndex_ || !ActiveDocument()
+            || lazy.source != ActiveDocument()->snapshot)) return;
+
         const auto previousChunk = lazy.nextChunk;
-        for (int guard = 0; guard < 256 && lazy.nextChunk < lazy.ranges.size(); ++guard)
+        const int previousLines = lazy.loadedLines;
+        while (lazy.nextChunk < lazy.ranges.size())
         {
             if (lazy.loadedLines > 0 && lazy.loadedLines >= lazy.targetLines)
             {
                 previewEdit_->GetLineTopOffsetY(0);   // 触发度量更新，取得最新内容高度
                 const float maxY = previewEdit_->GetMaxScrollOffsetY();
                 const float targetY = previewEdit_->GetTargetScrollOffsetY();
-                if (targetY + viewport * 2.0f < maxY + viewport)
+                // Keep a single parsed chunk ahead. Only layout when within two screens.
+                if (!lazy.prefetched.valid() && (!synchronous || targetY + viewport < maxY))
                 {
-                    break;   // 视口下方仍有充足内容，暂不加载下一块
+                    if (!previewParser_) previewParser_ = std::make_unique<MarkdownPrefetch>();
+                    lazy.prefetched = previewParser_->Submit(lazy.source, lazy.ranges[lazy.nextChunk],
+                        lazy.options, lazy.nextBlockId, lazy.nextQuoteId, lazy.footnotes);
+                }
+                if (targetY + viewport * (synchronous ? 1.0f : 2.0f) < maxY) break;
+                if (!synchronous && lazy.prefetched.wait_for(std::chrono::milliseconds(0))
+                    != std::future_status::ready)
+                {
+                    SchedulePreviewChunk();
+                    break;
                 }
             }
-            if (!AppendNextPreviewChunk())
+            if (!AppendNextPreviewChunk()) break;
+            if (!synchronous)
             {
+                SchedulePreviewChunk();
                 break;
             }
         }
         if (previousChunk != lazy.nextChunk && !previewMatches_.empty())
-            UpdatePreviewSearch(false);
+            UpdatePreviewSearch(false, previousLines);
     }
 
     void App::BuildPreview(bool syncFromEditor)
@@ -2200,8 +2241,9 @@ namespace easypad
         }
         if (editor_ && syncFromEditor)
         {
-            document->text = editor_->GetText();
+            document->snapshot = editor_->TextSnapshot();
         }
+        if (remoteLoader_) remoteLoader_->ClearPending();
         const bool documentChanged = previewBuiltDocumentIndex_ != activeIndex_;
         if (documentChanged)
         {
@@ -2222,7 +2264,7 @@ namespace easypad
             collapsedDetailsOffsets_.end());
 
         // 大文档：按块懒加载，只渲染首屏附近的分块，其余在滚动到附近时按需追加。
-        if (document->text.size() >= kPreviewLazyThresholdBytes && !inlineEdit_.active)
+        if (document->Text().size() >= kPreviewLazyThresholdBytes && !inlineEdit_.active)
         {
             BuildLazyPreview(*document, style, markdownOptions, documentChanged, scrollAnchor);
             UpdatePreviewSearch(true);
@@ -2230,7 +2272,7 @@ namespace easypad
         }
         previewLazy_.reset();
 
-        const PreviewDocument model = buildMarkdownPreview(document->text, markdownOptions);
+        const PreviewDocument model = buildMarkdownPreview(document->Text(), markdownOptions);
         PreviewConverted converted = ConvertPreviewModel(model, style, 0);
 
         // 纯文本：建立渲染行 → 源码行的单调映射（点按渲染内容定位源码）
@@ -2241,7 +2283,7 @@ namespace easypad
                 ? std::vector<std::wstring>{ L"在左侧输入内容，这里会实时显示预览。" }
                 : converted.plainLines;
             std::vector<std::wstring> sourceLines;
-            const std::wstring sourceText = text::utf8ToWide(document->text);
+            const std::wstring sourceText = text::utf8ToWide(document->Text());
             std::size_t lineBegin = 0;
             while (true)
             {
@@ -2285,7 +2327,7 @@ namespace easypad
         // 右侧悬浮大纲：层级与标题文本来自预览模型，渲染行用于跳转，
         // 源码行用于分屏时把编辑区顶部同步到同一标题。
         const std::vector<MarkdownHeading> sourceHeadings =
-            extractMarkdownHeadings(document->text);
+            extractMarkdownHeadings(document->Text());
         std::vector<OutlineEntry> outline;
         std::size_t sourceCursor = 0;
         AppendOutlineHeadings(converted.headings, sourceHeadings, sourceCursor, 0, outline);
@@ -2295,6 +2337,7 @@ namespace easypad
             &scrollAnchor, previousOffset);
 
         outlineEntries_ = std::move(outline);
+        outlineSource_.reset();
         outlineDocumentIndex_ = activeIndex_;
         outlineCurrentIndex_ = -2;
         RefreshSidebar();

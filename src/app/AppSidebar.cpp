@@ -13,7 +13,7 @@ namespace easypad
         {
             return;
         }
-        for (const MarkdownHeading& heading : extractMarkdownHeadings(document->text))
+        for (const MarkdownHeading& heading : extractMarkdownHeadings(document->Text()))
         {
             OutlineEntry entry;
             entry.level = heading.level;
@@ -69,9 +69,12 @@ namespace easypad
         }
 
         const bool previewVisible = previewCard_ && previewCard_->IsVisible();
-        if (outlineDocumentIndex_ != activeIndex_ || !previewVisible)
+        const auto* document = ActiveDocument();
+        if (outlineDocumentIndex_ != activeIndex_
+            || (!previewVisible && (!document || outlineSource_.lock() != document->snapshot)))
         {
             RebuildOutlineFromSource();
+            if (document) outlineSource_ = document->snapshot;
         }
         if (!sidebarState_.IsVisible())
         {
@@ -137,11 +140,10 @@ namespace easypad
         {
             return;
         }
-        RefreshOutline();
         if (sidebarState_.ActivePanel() == SidebarPanel::FUNCTIONS)
-        {
             RefreshFunctionList();
-        }
+        else
+            RefreshOutline();
     }
 
     void App::RefreshFunctionList()
@@ -151,27 +153,14 @@ namespace easypad
             return;
         }
         const TextDocument* document = ActiveDocument();
-        const std::string text = document != nullptr ? document->text : std::string();
-        // 以长度 + FNV-1a 哈希判断源码是否变化；未变化时跳过重新扫描与重建。
-        std::uint64_t hash = 1469598103934665603ull;
-        for (const unsigned char ch : text)
-        {
-            hash ^= ch;
-            hash *= 1099511628211ull;
-        }
-        const bool sourceChanged = functionDocumentIndex_ != activeIndex_
-            || functionSourceLength_ != text.size() || functionSourceHash_ != hash
-            || !functionRowsValid_;
-        if (sourceChanged)
+        if (!document) return;
+        if (functionDocumentIndex_ != activeIndex_ || functionSource_.lock() != document->snapshot
+            || functionLanguage_ != document->language || !functionRowsValid_)
         {
             functionDocumentIndex_ = activeIndex_;
-            functionSourceLength_ = text.size();
-            functionSourceHash_ = hash;
-            functions_.clear();
-            if (document != nullptr)
-            {
-                functions_ = ExtractFunctions(text, document->language);
-            }
+            functionSource_ = document->snapshot;
+            functionLanguage_ = document->language;
+            functions_ = ExtractFunctions(document->Text(), document->language);
             std::wstring signature;
             for (const FunctionEntry& entry : functions_)
             {
@@ -714,32 +703,20 @@ namespace easypad
         if (previewVisible)
         {
             const int topLine = previewEdit_->GetTopVisibleLineIndex();
-            for (std::size_t i = 0; i < outlineEntries_.size(); ++i)
-            {
-                if (outlineEntries_[i].previewLine >= 0 && outlineEntries_[i].previewLine <= topLine)
+            // Loaded headings are ordered, followed by unparsed entries (-1).
+            const auto next = std::partition_point(outlineEntries_.begin(), outlineEntries_.end(),
+                [topLine](const OutlineEntry& entry)
                 {
-                    current = static_cast<int>(i);
-                }
-                else if (outlineEntries_[i].previewLine > topLine)
-                {
-                    break;
-                }
-            }
+                    return entry.previewLine >= 0 && entry.previewLine <= topLine;
+                });
+            current = static_cast<int>(next - outlineEntries_.begin()) - 1;
         }
         else if (editor_)
         {
             const int topLine = editor_->GetTopVisibleLine();
-            for (std::size_t i = 0; i < outlineEntries_.size(); ++i)
-            {
-                if (outlineEntries_[i].sourceLine <= topLine)
-                {
-                    current = static_cast<int>(i);
-                }
-                else
-                {
-                    break;
-                }
-            }
+            const auto next = std::upper_bound(outlineEntries_.begin(), outlineEntries_.end(), topLine,
+                [](int line, const OutlineEntry& entry) { return line < entry.sourceLine; });
+            current = static_cast<int>(next - outlineEntries_.begin()) - 1;
         }
         current = ResolveVisibleOutlineEntry(current);
         if (current == outlineCurrentIndex_)

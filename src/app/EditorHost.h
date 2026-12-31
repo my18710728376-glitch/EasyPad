@@ -34,6 +34,8 @@ namespace easypad
             std::function<void()> onTextModified;
             std::function<void()> onSelectionChanged;
             std::function<void()> onContentTimer;
+            std::function<void()> onSessionTimer;
+            std::function<void()> onPreviewTimer;
             std::function<void()> onValidationTimer;
             std::function<bool(int key, int modifiers)> onShortcut;
             /** @brief 纵向滚动位置变化（滚轮、拖动滚动条、键盘翻页）。 */
@@ -58,6 +60,9 @@ namespace easypad
         TextLanguage GetLanguage() const { return language_; }
 
         void SetTextSilently(const std::string& utf8Text, std::size_t caretPosition = 0);
+        void LoadSnapshot(const std::shared_ptr<const std::string>& snapshot, std::size_t caret);
+        std::size_t GetTextLength() const;
+        std::shared_ptr<const std::string> TextSnapshot() const;
         std::string GetText() const;
         void ReplaceAllText(const std::string& utf8Text);
         void SetCursorPosition(std::size_t position);
@@ -156,6 +161,8 @@ namespace easypad
         void JumpToIssue(const TextIssue& issue);
 
         void ArmContentTimer(int intervalMs);
+        void ArmSessionTimer(int intervalMs);
+        void ArmPreviewTimer();
         void ArmValidationTimer(int intervalMs);
         void CancelTimers();
 
@@ -254,6 +261,7 @@ namespace easypad
         syntax::WrapMode wrapMode_ = syntax::WrapMode::NONE;
         /** @brief Markdown/纯文本正文目标行高（DIP），与右侧预览正文行高保持一致。 */
         float plainTextLineHeightDip_ = 0.0f;
+        mutable std::weak_ptr<const std::string> textSnapshot_;
         bool loading_ = false;
         int foldHoverLine_ = -1;
         bool foldHoverTracking_ = false;
@@ -273,6 +281,9 @@ namespace easypad
         static constexpr UINT_PTR kInputSubclassId = 2;
         static constexpr UINT_PTR kContentTimerId = 101;
         static constexpr UINT_PTR kValidationTimerId = 102;
+        static constexpr UINT_PTR kSessionTimerId = 103;
+        static constexpr UINT_PTR kPreviewTimerId = 104;
+        bool previewTimerPending_ = false;
         static constexpr UINT kListRenumberMessage = WM_APP + 0x41;
     };
 }

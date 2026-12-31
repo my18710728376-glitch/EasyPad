@@ -192,10 +192,13 @@ namespace easypad::text
 
     TextPosition positionAt(const std::string& utf8Text, std::size_t offset)
     {
-        const std::size_t end = std::min(offset, utf8Text.size());
-        TextPosition position;
-        std::size_t index = 0;
+        return PositionCursor{}.advance(utf8Text, offset);
+    }
 
+    TextPosition PositionCursor::advance(const std::string& utf8Text, std::size_t offset)
+    {
+        const std::size_t end = std::min(offset, utf8Text.size());
+        if (end < index) *this = {};
         while (index < end)
         {
             if (utf8Text[index] == '\n')
@@ -291,6 +294,7 @@ namespace easypad::text
 
     bool sameTextIgnoringEol(const std::string& a, const std::string& b)
     {
+        if (&a == &b) return true;
         // 流式把 CRLF / CR / LF 统一视为 \n 后逐字符比较，避免为整篇文档分配规范化副本。
         auto next = [](const std::string& text, std::size_t& pos) -> int
         {
@@ -705,10 +709,10 @@ namespace easypad::text
 
     std::vector<std::pair<std::size_t, std::size_t>> findAllMatches(
         const std::string& utf8Text, const std::string& query, bool matchCase, bool wholeWord,
-        bool useRegex)
+        bool useRegex, std::size_t maxMatches)
     {
         std::vector<std::pair<std::size_t, std::size_t>> matches;
-        if (query.empty())
+        if (query.empty() || maxMatches == 0)
         {
             return matches;
         }
@@ -732,6 +736,7 @@ namespace easypad::text
                     if (!wholeWord || isWholeWordMatch(utf8Text, start, finish))
                     {
                         matches.emplace_back(start, finish);
+                        if (matches.size() == maxMatches) break;
                     }
                 }
             }
@@ -746,7 +751,8 @@ namespace easypad::text
             return matches;
         }
 
-        const std::string haystack = matchCase ? utf8Text : toLowerAscii(utf8Text);
+        const std::string folded = matchCase ? std::string{} : toLowerAscii(utf8Text);
+        const std::string& haystack = matchCase ? utf8Text : folded;
         const std::string needle = matchCase ? query : toLowerAscii(query);
         std::size_t position = 0;
         while ((position = haystack.find(needle, position)) != std::string::npos)
@@ -755,6 +761,7 @@ namespace easypad::text
             if (!wholeWord || isWholeWordMatch(utf8Text, position, end))
             {
                 matches.emplace_back(position, end);
+                if (matches.size() == maxMatches) break;
                 position = end;
             }
             else

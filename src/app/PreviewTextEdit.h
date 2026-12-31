@@ -21,10 +21,17 @@ namespace easypad
             bool current;
         };
 
-        void SetSearchMarks(std::vector<SearchMark> marks)
+        void SetSearchMarks(std::vector<SearchMark> marks, int firstLine = 0)
         {
             auto lock = GuardRender();
-            searchMarks_ = std::move(marks);
+            if (firstLine == 0) searchMarks_ = std::move(marks);
+            else
+            {
+                const auto start = std::lower_bound(searchMarks_.begin(), searchMarks_.end(), firstLine,
+                    [](const SearchMark& mark, int line) { return mark.line < line; });
+                searchMarks_.erase(start, searchMarks_.end());
+                searchMarks_.insert(searchMarks_.end(), marks.begin(), marks.end());
+            }
             RequestRepaint();
         }
 
@@ -504,6 +511,25 @@ namespace easypad
         /** @brief 当前激活的代码块 blockId（-1 表示无）。 */
         int GetActiveCodeBlockId() const { return activeCodeBlockId_; }
 
+        void ResolveImage(const std::wstring& url, const std::shared_ptr<ZufyUI::Image>& image)
+        {
+            auto lock = GuardRender();
+            std::vector<std::pair<int, float>> heights;
+            const auto pending = pendingImages_.find(url);
+            if (pending == pendingImages_.end()) return;
+            for (const auto index : pending->second)
+            {
+                auto& item = embeddedImages_[index];
+                item.Fit(image, item.availableWidth);
+                const float height = item.height + 12.0f;
+                if (item.line < static_cast<int>(richMinHeights_.size()))
+                    richMinHeights_[item.line] = height;
+                heights.emplace_back(item.line, height);
+            }
+            pendingImages_.erase(pending);
+            UpdateEmbeddedHeights(heights);
+        }
+
         /** @brief 设置需要叠加绘制的嵌入图片、流程图、时序图、公式、列表符号与代码块复制按钮。 */
         void SetEmbeddedBlocks(std::vector<PreviewEmbeddedImage> images,
             std::vector<PreviewEmbeddedDiagram> diagrams,
@@ -516,6 +542,8 @@ namespace easypad
         {
             auto _rg = GuardRender();
             embeddedImages_ = std::move(images);
+            pendingImages_.clear();
+            IndexPendingImages(0);
             embeddedDiagrams_ = std::move(diagrams);
             embeddedSequences_ = std::move(sequences);
             embeddedMath_ = std::move(math);
@@ -560,6 +588,10 @@ namespace easypad
                     ? found->second : 0.0f;
             }
             revealElapsed_ = std::move(next);
+            std::erase_if(revealBlocks_, [this](const PreviewRevealBlock& block)
+            {
+                return revealElapsed_.at(block.key) >= kRevealDuration;
+            });
             RequestRepaint();
         }
 
@@ -593,7 +625,9 @@ namespace easypad
                 dst.insert(dst.end(), std::make_move_iterator(src.begin()),
                     std::make_move_iterator(src.end()));
             };
+            const auto firstImage = embeddedImages_.size();
             append(embeddedImages_, images);
+            IndexPendingImages(firstImage);
             append(embeddedDiagrams_, diagrams);
             append(embeddedSequences_, sequences);
             append(embeddedMath_, math);
@@ -1078,18 +1112,15 @@ namespace easypad
                     RequestRepaint();
                 }
             }
-            bool revealChanged = false;
-            for (auto& entry : revealElapsed_)
+            if (!revealBlocks_.empty())
             {
-                if (entry.second < kRevealDuration)
+                // Retain finished keys for rebuilds, but only tick and draw active blocks.
+                std::erase_if(revealBlocks_, [this, deltaTime](const PreviewRevealBlock& block)
                 {
-                    entry.second = std::min(kRevealDuration,
-                        entry.second + std::max(0.0f, deltaTime));
-                    revealChanged = true;
-                }
-            }
-            if (revealChanged)
-            {
+                    auto& elapsed = revealElapsed_.at(block.key);
+                    elapsed = std::min(kRevealDuration, elapsed + std::max(0.0f, deltaTime));
+                    return elapsed >= kRevealDuration;
+                });
                 RequestRepaint();
             }
         }
@@ -1103,14 +1134,7 @@ namespace easypad
                 return true;
             }
             auto _rg = GuardRender();
-            for (const auto& entry : revealElapsed_)
-            {
-                if (entry.second < kRevealDuration)
-                {
-                    return true;
-                }
-            }
-            return false;
+            return !revealBlocks_.empty();
         }
 
     private:
@@ -1326,6 +1350,10 @@ namespace easypad
             {
                 return;
             }
+            int first = 0, last = -1;
+            GetVisibleLineRange(first, last);
+            auto rule = std::lower_bound(ruleLines_.begin(), ruleLines_.end(), first - 1);
+            if (rule == ruleLines_.end() || *rule > last + 1) return;
             const ZufyUI::Color lineColor = GetUiPalette().border;
             const ZufyUI::Color diamondColor = GetUiPalette().accent;
             Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> lineBrush;
@@ -1349,8 +1377,9 @@ namespace easypad
             constexpr float kLineGap = 16.0f;
             constexpr float kDiamondRadius = 4.0f;
             constexpr float kLineThickness = 1.0f;
-            for (int ruleLine : ruleLines_)
+            for (; rule != ruleLines_.end() && *rule <= last + 1; ++rule)
             {
+                const int ruleLine = *rule;
                 if (ruleLine < 0)
                 {
                     continue;
@@ -2099,6 +2128,14 @@ namespace easypad
                 it != embeddedImages_.end() && it->line <= maxLine; ++it)
             {
                 const PreviewEmbeddedImage& item = *it;
+                if (!item.pendingUrl.empty())
+                {
+                    const auto label = L"[图片] " + (item.alt.empty() ? item.pendingUrl : item.alt);
+                    DrawPreviewTextInRect(renderTarget, label, MakeFont(13.0f), GetUiPalette().text,
+                        ZufyUI::Rect(contentLeft, contentTop + GetLineTopOffsetY(item.line) + 6.0f,
+                            contentWidth, item.height));
+                    continue;
+                }
                 if (!item.image || item.image->IsNull() || item.width <= 0.0f
                     || item.height <= 0.0f)
                 {
@@ -2270,19 +2307,6 @@ namespace easypad
             {
                 return;
             }
-            bool anyBlockActive = false;
-            for (const auto& entry : revealElapsed_)
-            {
-                if (entry.second < kRevealDuration)
-                {
-                    anyBlockActive = true;
-                    break;
-                }
-            }
-            if (!anyBlockActive)
-            {
-                return;
-            }
             const ZufyUI::Rect area = GetArrangedRect();
             if (area.width <= 1.0f || area.height <= 1.0f)
             {
@@ -2375,6 +2399,15 @@ namespace easypad
 
         float scrollBarRight_ = 0.0f;
         bool overlayScrollBarVisible_ = false;
+        void IndexPendingImages(std::size_t first)
+        {
+            for (auto i = first; i < embeddedImages_.size(); ++i)
+            {
+                const auto& url = embeddedImages_[i].pendingUrl;
+                if (!url.empty()) pendingImages_[url].push_back(i);
+            }
+        }
+        std::unordered_map<std::wstring, std::vector<std::size_t>> pendingImages_;
         std::vector<PreviewEmbeddedImage> embeddedImages_;
         std::vector<PreviewEmbeddedDiagram> embeddedDiagrams_;
         std::vector<PreviewEmbeddedSequence> embeddedSequences_;

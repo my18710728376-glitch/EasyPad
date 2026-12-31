@@ -1,5 +1,27 @@
 #include "test_support.hpp"
 
+TEST_CASE("Search cursor preserves Unicode columns and bounded matches", "[text]")
+{
+    using namespace easypad::text;
+    const std::string value = "a中🙂\r\na中\nabc";
+    PositionCursor cursor;
+    for (std::size_t offset : {0, 1, 4, 8, 10, 11, 15, 100, 1})
+    {
+        const auto actual = cursor.advance(value, offset);
+        const auto expected = positionAt(value, offset);
+        CHECK(actual.line == expected.line);
+        CHECK(actual.column == expected.column);
+    }
+    for (bool regex : {false, true})
+    {
+        CHECK(findAllMatches("aa a a", "a", true, true, regex, 0).empty());
+        auto hits = findAllMatches("aa a a", "a", true, true, regex, 1);
+        REQUIRE(hits.size() == 1);
+        CHECK(hits.front().first == 3);
+    }
+    CHECK(findAllMatches(std::string(10000, '!'), "!", true, false, false, 2000).size() == 2000);
+}
+
 TEST_CASE("文本工具：真实内容变更判定忽略换行风格差异", "[text]")
 {
     using namespace easypad;

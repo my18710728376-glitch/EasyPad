@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AppPreviewTypes.h"
+#include "core/MarkdownPrefetch.h"
 
 namespace easypad
 {
@@ -9,7 +10,8 @@ namespace easypad
     {
         bool active = false;
         int documentIndex = -1;
-        std::string source;                          // 构建时的源码快照（与分块区间对应）
+        std::future<MarkdownPrefetch::Result> prefetched;
+        std::shared_ptr<const std::string> source;                          // 构建时的源码快照（与分块区间对应）
         std::vector<MarkdownPreviewChunkRange> ranges;
         std::size_t nextChunk = 0;                   // 下一个待解析分块下标
         int loadedLines = 0;                         // 已追加到预览控件的输出行数

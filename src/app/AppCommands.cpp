@@ -594,7 +594,7 @@ namespace easypad
                 TextDocument* document = ActiveDocument();
                 if (document != nullptr)
                 {
-                    document->text = editor_->GetText();
+                    document->snapshot = editor_->TextSnapshot();
                     document->dirty = true;
                     document->editedInSession = true;
                     document->issues.clear();
@@ -641,15 +641,15 @@ namespace easypad
                     TextDocument& document = documents_[i];
                     if (i == activeIndex_) continue;
                     const int matches = static_cast<int>(text::findAllMatches(
-                        document.text, needle, options.matchCase, options.wholeWord,
+                        document.Text(), needle, options.matchCase, options.wholeWord,
                         options.useRegex).size());
                     if (matches == 0)
                     {
                         continue;
                     }
-                    document.text = text::replaceAllMatches(document.text, needle,
+                    document.snapshot = std::make_shared<const std::string>(text::replaceAllMatches(document.Text(), needle,
                         replacementText, options.matchCase, options.wholeWord,
-                        options.useRegex);
+                        options.useRegex));
                     total += matches;
                     document.dirty = true;
                     document.editedInSession = true;
@@ -660,7 +660,7 @@ namespace easypad
             TextDocument* document = ActiveDocument();
             if (document != nullptr && editor_)
             {
-                document->text = editor_->GetText();
+                document->snapshot = editor_->TextSnapshot();
                 if (activeReplaced > 0)
                 {
                     document->dirty = true;
@@ -703,12 +703,12 @@ namespace easypad
         lastSearchOptions_ = options;
         if (inlineEdit_.active) FinishInlineObjectEdit();
         if (tableCellEdit_.active) FinishTableCellEdit(false);
-        ActiveDocument()->text = editor_->GetText();
+        ActiveDocument()->snapshot = editor_->TextSnapshot();
         std::vector<text::MatchRanges> files(documents_.size());
         for (int i = 0; i < static_cast<int>(documents_.size()); ++i)
         {
             if (i != activeIndex_ && !options.global) continue;
-            files[i] = text::findAllMatches(documents_[i].text, needle, options.matchCase,
+            files[i] = text::findAllMatches(documents_[i].Text(), needle, options.matchCase,
                 options.wholeWord, options.useRegex);
         }
         const auto position = text::locateMatch(files, activeIndex_, editor_->GetSelectionStart(),
@@ -733,7 +733,7 @@ namespace easypad
         return hit;
     }
 
-    void App::UpdatePreviewSearch(bool reveal)
+    void App::UpdatePreviewSearch(bool reveal, int firstLine)
     {
         auto preview = std::dynamic_pointer_cast<PreviewTextEdit>(previewEdit_);
         if (!preview) return;
@@ -743,7 +743,8 @@ namespace easypad
             preview->SetSearchMarks({});
             return;
         }
-        const auto& source = ActiveDocument()->text;
+        const auto sourceSnapshot = ActiveDocument()->snapshot;
+        const auto& source = *sourceSnapshot;
         const auto& matches = previewMatches_;
         const bool current = previewMatchIndex_ >= 0 && previewMatchIndex_ < static_cast<int>(matches.size());
         if (reveal && current && previewLazy_ && !previewLazyBusy_)
@@ -757,7 +758,7 @@ namespace easypad
         }
         std::vector<PreviewTextEdit::SearchMark> marks;
         int target = -1;
-        for (int line = 0; line < preview->LineCount(); ++line)
+        for (int line = firstLine; line < preview->LineCount(); ++line)
         {
             int column = 0;
             for (const auto& run : preview->GetRichLineRuns(line))
@@ -783,7 +784,7 @@ namespace easypad
                 }
             }
         }
-        preview->SetSearchMarks(std::move(marks));
+        preview->SetSearchMarks(std::move(marks), firstLine);
         if (!reveal || !current) return;
         // 链接地址等不直接显示的 Markdown 源码仍可定位到对应的渲染行。
         if (target < 0)

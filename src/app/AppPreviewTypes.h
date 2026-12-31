@@ -255,6 +255,17 @@ namespace easypad
             float width = 0.0f;
             float height = 0.0f;
             std::wstring alt;
+            std::wstring pendingUrl;
+            float availableWidth = 0;
+
+            void Fit(std::shared_ptr<ZufyUI::Image> loaded, float contentWidth)
+            {
+                image = std::move(loaded);
+                const float scale = std::min({1.0f, contentWidth / image->Width(), 560.0f / image->Height()});
+                width = std::max(1.0f, image->Width() * scale);
+                height = std::max(1.0f, image->Height() * scale);
+                pendingUrl.clear();
+            }
         };
 
         /** @brief 预览中的代码块（用于右上角复制 / 折叠按钮与底部展开提示）。 */
@@ -291,28 +302,6 @@ namespace easypad
         constexpr float kCodeDotFirstOffsetX = 18.0f;
         constexpr float kCodeBadgeOffsetX = 62.0f;
         constexpr float kCodeBadgeHeight = 28.0f;
-
-        /** @brief 远程图片后台下载结果；析构函数省略：detached 线程可能在退出时仍写入。 */
-        struct RemoteImageEntry
-        {
-            bool done = false;
-            std::vector<unsigned char> bytes;
-            int failedAttempts = 0;
-            std::chrono::steady_clock::time_point retryAfter{};
-        };
-
-        inline std::mutex& RemoteImageMutex()
-        {
-            static std::mutex* mutex = new std::mutex();
-            return *mutex;
-        }
-
-        inline std::unordered_map<std::wstring, RemoteImageEntry>& RemoteImageEntries()
-        {
-            static std::unordered_map<std::wstring, RemoteImageEntry>* entries =
-                new std::unordered_map<std::wstring, RemoteImageEntry>();
-            return *entries;
-        }
 
         /** @brief 写入剪贴板（UTF-16 文本），返回是否成功。 */
         inline bool CopyTextToClipboard(const std::wstring& text)
@@ -394,7 +383,7 @@ namespace easypad
         }
 
         /** @brief 用 WinHTTP 同步下载 http/https 图片到内存；失败、非 200 或超限返回空。 */
-        inline std::vector<unsigned char> DownloadRemoteImage(const std::wstring& url)
+        inline std::vector<unsigned char> DownloadRemoteImage(const std::wstring& url, std::stop_token stop = {})
         {
             std::vector<unsigned char> result;
             URL_COMPONENTS parts{};
@@ -447,10 +436,12 @@ namespace easypad
                             for (;;)
                             {
                                 DWORD available = 0;
-                                if (!WinHttpQueryDataAvailable(request, &available) || available == 0)
+                                if (stop.stop_requested() || !WinHttpQueryDataAvailable(request, &available))
                                 {
+                                    valid = false;
                                     break;
                                 }
+                                if (available == 0) break;
                                 if (result.size() + available > kRemoteImageMaxBytes)
                                 {
                                     valid = false;
@@ -482,47 +473,6 @@ namespace easypad
             }
             WinHttpCloseHandle(session);
             return result;
-        }
-
-        /** @brief 在后台线程下载远程图片；完成后向主窗口投递 kRemoteImageMessage。 */
-        inline void RequestRemoteImage(const std::wstring& url, HWND notifyWindow)
-        {
-            {
-                std::lock_guard<std::mutex> lock(RemoteImageMutex());
-                auto& entries = RemoteImageEntries();
-                const auto existing = entries.find(url);
-                if (existing != entries.end())
-                {
-                    const bool canRetry = existing->second.done && existing->second.bytes.empty()
-                        && std::chrono::steady_clock::now() >= existing->second.retryAfter;
-                    if (!canRetry)
-                    {
-                        return;
-                    }
-                    entries.erase(existing);
-                }
-                RemoteImageEntries().emplace(url, RemoteImageEntry{});
-            }
-            std::thread([url, notifyWindow]()
-            {
-                std::vector<unsigned char> bytes = DownloadRemoteImage(url);
-                {
-                    std::lock_guard<std::mutex> lock(RemoteImageMutex());
-                    RemoteImageEntry& entry = RemoteImageEntries()[url];
-                    entry.bytes = std::move(bytes);
-                    entry.done = true;
-                    if (entry.bytes.empty())
-                    {
-                        entry.failedAttempts = std::min(entry.failedAttempts + 1, 4);
-                        entry.retryAfter = std::chrono::steady_clock::now()
-                            + std::chrono::seconds(3 * entry.failedAttempts);
-                    }
-                }
-                if (notifyWindow != nullptr)
-                {
-                    PostMessageW(notifyWindow, kRemoteImageMessage, 0, 0);
-                }
-            }).detach();
         }
 
         /** @brief 预览中的 Mermaid 流程图（按占位行定位绘制）。 */

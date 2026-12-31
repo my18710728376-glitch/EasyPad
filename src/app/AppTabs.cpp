@@ -12,11 +12,11 @@ namespace easypad
         TextDocument& document = documents_[index];
         if (index == activeIndex_ && editor_)
         {
-            document.text = editor_->GetText();
+            document.snapshot = editor_->TextSnapshot();
         }
         if (document.hasSavedText)
         {
-            document.dirty = !text::sameTextIgnoringEol(document.text, document.savedText)
+            document.dirty = !text::sameTextIgnoringEol(document.Text(), *document.savedText)
                 || document.encoding != document.savedEncoding
                 || document.eol != document.savedEol;
         }
@@ -327,7 +327,7 @@ namespace easypad
         if (editor_ && activeIndex_ >= 0 && activeIndex_ < static_cast<int>(documents_.size())
             && activeIndex_ != index)
         {
-            documents_[activeIndex_].text = editor_->GetText();
+            documents_[activeIndex_].snapshot = editor_->TextSnapshot();
             documents_[activeIndex_].caret = editor_->GetCursorPosition();
         }
 
@@ -350,7 +350,7 @@ namespace easypad
             {
                 editor_->SetLanguage(document.language);
             }
-            editor_->SetTextSilently(document.text, document.caret);
+            editor_->LoadSnapshot(document.snapshot, document.caret);
             editor_->SetIssues(document.issues);
             editor_->SetWrap(wrap_);
         }
@@ -401,7 +401,7 @@ namespace easypad
         {
             OutputDebugStringA(("EasyPad: slow tab activation index=" + std::to_string(index)
                 + " tabs=" + std::to_string(documents_.size())
-                + " bytes=" + std::to_string(document.text.size())
+                + " bytes=" + std::to_string(document.Text().size())
                 + " ui_ms=" + std::to_string(uiMs)
                 + " snapshot_ms=" + std::to_string(snapshotMs) + "\n").c_str());
         }

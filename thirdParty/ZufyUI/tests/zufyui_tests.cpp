@@ -3594,6 +3594,25 @@ static void test_textedit_continuous_wheel_scroll() {
     }
     CHECK(edit.GetTargetScrollOffsetY() > firstTarget);
 
+    // Reverse before the viewport has caught up with a burst of wheel events.
+    edit.UpdateAnimation(0.3f);
+    edit.OnMouseWheel(0.0f, -5.0f);
+    edit.UpdateAnimation(0.008f);
+    const float beforeReverse = edit.GetScrollOffsetY();
+    edit.OnMouseWheel(0.0f, 1.0f);
+    CHECK(edit.GetTargetScrollOffsetY() < beforeReverse);
+    edit.UpdateAnimation(1.0f / 120.0f);
+    CHECK(edit.GetScrollOffsetY() < beforeReverse);
+
+    // Retarget late in the animation. A zero-time tick must not move the view.
+    edit.UpdateAnimation(0.3f);
+    edit.OnMouseWheel(0.0f, -1.0f);
+    edit.UpdateAnimation(0.08f);
+    const float beforeRetarget = edit.GetScrollOffsetY();
+    edit.OnMouseWheel(0.0f, -1.0f);
+    edit.UpdateAnimation(0.0f);
+    CHECK(std::fabs(edit.GetScrollOffsetY() - beforeRetarget) < 0.01f);
+
     float previous = edit.GetScrollOffsetY();
     for (int i = 0; i < 60 && edit.HasActiveAnimation(); ++i) {
         edit.UpdateAnimation(1.0f / 120.0f);
@@ -3657,6 +3676,25 @@ static void test_textedit_rich_lazy_layout() {
     const float totalAfter = edit.GetLineTopOffsetY(600);
     CHECK(std::fabs(totalBefore - totalAfter) < 0.05f);
     CHECK(std::fabs((edit.GetLineTopOffsetY(401) - edit.GetLineTopOffsetY(400)) - gap) < 0.05f);
+    edit.SnapScrollOffsetY(edit.GetLineTopOffsetY(100));
+    const float before = edit.GetScrollOffsetY();
+    edit.AnimateScrollOffsetY(before + 50);
+    edit.UpdateEmbeddedHeights({{10, gap + 80}, {30, gap + 40}, {300, gap + 100}});
+    CHECK(std::fabs(edit.GetScrollOffsetY() - before - 120) < 0.1f);
+    CHECK(std::fabs(edit.GetTargetScrollOffsetY() - before - 170) < 0.1f);
+    CHECK(std::fabs(edit.GetLineTopOffsetY(600) - totalAfter - 220) < 0.1f);
+    edit.AppendRichLines({lines.front()});
+    CHECK(std::fabs(edit.GetLineTopOffsetY(601) - totalAfter - 220 - gap) < 0.1f);
+    RichTableGrid grid;
+    grid.rowCount = 1;
+    grid.columnCells = {0, 10};
+    grid.cells.resize(1);
+    grid.rowMinHeight = 125.0f;
+    edit.AppendRichLines({lines.front()}, {}, {grid});
+    CHECK(edit.GetLineTopOffsetY(602) - edit.GetLineTopOffsetY(601) >= 124.9f);
+    edit.AppendRichLines({lines.front()});
+    edit.SetRichTableGrids({});
+    CHECK(std::fabs(edit.GetLineTopOffsetY(602) - edit.GetLineTopOffsetY(601) - gap) < 0.1f);
 }
 
 int main() {

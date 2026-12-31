@@ -45,7 +45,12 @@ namespace easypad
 
         UpdateCursorStatus();
 
-        const std::size_t words = text::countWords(document->text);
+        if (document->countedSnapshot.lock() != document->snapshot)
+        {
+            document->wordCount = text::countWords(document->Text());
+            document->countedSnapshot = document->snapshot;
+        }
+        const std::size_t words = document->wordCount;
         statusWordsLabel_->SetText(L"字数: " + std::to_wstring(words));
         statusLanguageLabel_->SetText(Utf8ToWide(text::languageDisplayName(document->language)));
         statusLanguageLabel_->SetIcon(
@@ -200,11 +205,19 @@ namespace easypad
         {
             previewNeedsRefresh_ = true;
         }
-        pendingSessionFlush_ = true;
         if (editor_)
         {
             document->caret = editor_->GetCursorPosition();
             editor_->ArmContentTimer(90);
+            // Continuous typing resets the content debounce, never the save deadline.
+            if (!pendingSessionFlush_)
+            {
+                pendingSessionFlush_ = true;
+                const auto elapsed = std::chrono::steady_clock::now() - lastSessionSave_;
+                const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::seconds(2) - elapsed).count();
+                editor_->ArmSessionTimer(static_cast<int>(std::clamp<long long>(remaining, 100, 2000)));
+            }
         }
         if (!wasDirty)
         {
@@ -226,14 +239,14 @@ namespace easypad
             return;
         }
 
-        document->text = editor_->GetText();
+        document->snapshot = editor_->TextSnapshot();
         document->caret = editor_->GetCursorPosition();
         // 内容稳定后按保存基线校正脏状态：撤销回原样 / 写回相同文本时不再误标为已修改；
         // 内容与基线一致但编码或换行已切换时仍视为未保存。
         const bool wasDirty = document->dirty;
         if (document->hasSavedText)
         {
-            document->dirty = !text::sameTextIgnoringEol(document->text, document->savedText)
+            document->dirty = !text::sameTextIgnoringEol(document->Text(), *document->savedText)
                 || document->encoding != document->savedEncoding
                 || document->eol != document->savedEol;
         }
@@ -248,21 +261,6 @@ namespace easypad
         {
             searchResultsRefreshPending_ = false;
             RefreshGlobalSearchResults();
-        }
-
-        // 崩溃容错：编辑过程中最多每 2 秒静默持久化一次会话；
-        // 若本次内容变动落在节流窗口内，按剩余时间补排一次延迟快照，避免崩溃时丢失最后输入。
-        const auto now = std::chrono::steady_clock::now();
-        const auto sinceLastSave = now - lastSessionSave_;
-        if (sinceLastSave >= std::chrono::seconds(2))
-        {
-            SaveSession();
-        }
-        else if (pendingSessionFlush_ && editor_)
-        {
-            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::seconds(2) - sinceLastSave).count();
-            editor_->ArmContentTimer(static_cast<int>(std::clamp<long long>(remaining, 50, 2000)));
         }
 
         // 分屏 / 仅预览模式下，左侧内容稳定后自动重建右侧，无需手动触发。
@@ -322,10 +320,10 @@ namespace easypad
             return;
         }
 
-        document->text = editor_->GetText();
+        document->snapshot = editor_->TextSnapshot();
         const ValidationResult result = document->language == TextLanguage::JSON
-            ? validateJson(document->text)
-            : validateYaml(document->text);
+            ? validateJson(document->Text())
+            : validateYaml(document->Text());
         document->issues = result.issues;
         editor_->SetIssues(document->issues);
         UpdateStatus();
@@ -358,14 +356,15 @@ namespace easypad
             return;
         }
 
-        const std::string original = editor_->GetText();
+        const auto originalSnapshot = editor_->TextSnapshot();
+        const auto& original = *originalSnapshot;
         const FormatResult result = document->language == TextLanguage::JSON
             ? formatJson(original)
             : formatYaml(original);
 
         if (!result.ok)
         {
-            document->text = original;
+            document->snapshot = editor_->TextSnapshot();
             document->issues = result.issues;
             editor_->SetIssues(document->issues);
             SetProblemsVisible(true);
@@ -383,7 +382,7 @@ namespace easypad
         }
 
         editor_->ReplaceAllText(result.text);
-        document->text = result.text;
+        document->snapshot = editor_->TextSnapshot();
         document->dirty = true;
         document->issues.clear();
         editor_->SetIssues(document->issues);

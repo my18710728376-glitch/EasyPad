@@ -29,9 +29,11 @@
 #include "core/PrintLayout.h"
 #include "core/TextTypes.h"
 #include "core/SessionStore.h"
+#include "core/PreviewImageLoader.h"
 
 namespace easypad
 {
+    class MarkdownPrefetch;
     class TabStripRow;
     class TabScrollViewer;
     class OutlineToggleButton;
@@ -74,12 +76,15 @@ namespace easypad
             TextLanguage language = TextLanguage::PLAIN_TEXT;
             TextEncoding encoding = TextEncoding::UTF8;
             EolStyle eol = EolStyle::CRLF;
-            std::string text;
+            std::shared_ptr<const std::string> snapshot = std::make_shared<const std::string>();
+            const std::string& Text() const { return *snapshot; }
             bool dirty = false;
             /** @brief 本次运行内是否由 EasyPad 实际修改过：只有它为真时退出才提示保存。 */
             bool editedInSession = false;
             /** @brief 最近一次打开/保存时的内容基线：用于按真实内容判断是否存在未保存修改。 */
-            std::string savedText;
+            std::shared_ptr<const std::string> savedText = snapshot;
+            mutable std::weak_ptr<const std::string> countedSnapshot;
+            mutable std::size_t wordCount = 0;
             bool hasSavedText = false;
             /** @brief 最近一次打开/保存/重载时磁盘上的编码与换行基线：用于判断格式切换是否尚未保存。 */
             TextEncoding savedEncoding = TextEncoding::UTF8;
@@ -167,7 +172,7 @@ namespace easypad
             std::wstring name;      /**< 标签显示名。 */
             int line = 1;
             int column = 1;
-            std::wstring snippet;   /**< 命中行上下文。 */
+            std::shared_ptr<const std::wstring> snippet;   /**< 命中行上下文。 */
         };
 
         void SetSearchResultsVisible(bool visible);
@@ -372,13 +377,14 @@ namespace easypad
         /** @brief 解析并追加下一个分块（全部分块完成后追加脚注汇总区）；无更多内容返回 false。 */
         bool AppendNextPreviewChunk();
         /** @brief 滚动位置接近已加载内容底部时按需追加后续分块。 */
-        void EnsurePreviewChunksLoaded();
+        void EnsurePreviewChunksLoaded(bool synchronous = false);
+        void SchedulePreviewChunk();
         /** @brief 把模型中的标题按出现顺序配对源码标题行，并追加到 target 大纲条目。 */
         void AppendOutlineHeadings(const std::vector<OutlineEntry>& headings,
             const std::vector<MarkdownHeading>& sourceHeadings, std::size_t& sourceCursor,
             int lineOffset, std::vector<OutlineEntry>& target);
         /** @brief 加载预览图片（本地路径 / file:// / data URI），带缓存；失败返回空。 */
-        std::shared_ptr<ZufyUI::Image> LoadPreviewImage(const std::string& source);
+        std::shared_ptr<ZufyUI::Image> LoadPreviewImage(const std::string& source, std::wstring& pendingUrl);
         /** @brief 纯文本渲染视图被点击：切换到该处的源码编辑（同一区域，无分栏）。 */
         void OnPreviewClicked(int previewPos);
         /** @brief 开关预览模式下的所见即所得块编辑；开启时确保 Markdown 文档处于仅预览视图。 */
@@ -514,7 +520,7 @@ namespace easypad
         /** @brief 统计当前查询的匹配数量，并刷新编辑器高亮。 */
         SearchHit SearchDocuments(const std::wstring& query, const SearchOptions& options,
             bool advance);
-        void UpdatePreviewSearch(bool reveal);
+        void UpdatePreviewSearch(bool reveal, int firstLine = 0);
         std::vector<std::pair<std::size_t, std::size_t>> previewMatches_;
         int previewMatchIndex_ = -1;
         int previewMatchDocument_ = -1;
@@ -661,8 +667,9 @@ namespace easypad
         std::set<int> functionCollapsed_;
         int functionCurrentIndex_ = -1;
         int functionDocumentIndex_ = -1;
-        std::size_t functionSourceLength_ = 0;
-        std::uint64_t functionSourceHash_ = 0;
+        std::weak_ptr<const std::string> functionSource_;
+        TextLanguage functionLanguage_ = TextLanguage::PLAIN_TEXT;
+        std::weak_ptr<const std::string> outlineSource_;
         std::wstring functionSignature_;
         bool functionRowsValid_ = false;
         std::vector<int> outlineRowEntries_;
@@ -737,13 +744,18 @@ namespace easypad
         /** @brief 上次构建预览的文档索引：切换文档时重置滚动位置与区块渐显。 */
         int previewBuiltDocumentIndex_ = -1;
         /** @brief 大文档分块懒加载状态（空表示当前为整篇渲染）。 */
+        std::unique_ptr<MarkdownPrefetch> previewParser_;
         std::unique_ptr<PreviewLazyState> previewLazy_;
         /** @brief 懒加载正在追加分块（防止滚动回调重入）。 */
         bool previewLazyBusy_ = false;
         /** @brief 从仅编辑切到仅预览时按编辑区进度恢复位置；<0 表示不使用。 */
         float pendingPreviewRatio_ = -1.0f;
         /** @brief 预览图片缓存（键为解析后的绝对路径或 data URI）。 */
-        std::unordered_map<std::wstring, std::shared_ptr<ZufyUI::Image>> previewImageCache_;
+        using RemoteLoader = PreviewImageLoader<Microsoft::WRL::ComPtr<IWICBitmap>>;
+        std::unique_ptr<RemoteLoader> remoteLoader_;
+        ImageCache<std::shared_ptr<ZufyUI::Image>> previewImageCache_{128u << 20, 64};
+        void ApplyRemoteImage();
+        void CachePreviewImage(const std::wstring& key, const std::shared_ptr<ZufyUI::Image>& image);
         std::shared_ptr<ZufyUI::Card> problemsCard_;
         std::shared_ptr<ZufyUI::ListView> problemsList_;
         std::shared_ptr<ZufyUI::Label> problemsTitle_;
