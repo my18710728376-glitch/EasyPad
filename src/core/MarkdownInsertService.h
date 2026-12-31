@@ -85,6 +85,16 @@ namespace easypad
     /** @brief 供对话框展示的主流语言列表。 */
     const std::vector<CodeLanguageOption>& codeLanguageOptions();
 
+    /** @brief 图表插入模板：菜单显示名与可直接写入 Markdown 的 Mermaid 围栏片段。 */
+    struct DiagramTemplate
+    {
+        std::wstring label;
+        std::string source;
+    };
+
+    /** @brief 可在「插入片段模板 → 图表」中选择的 Mermaid 图表模板。 */
+    const std::vector<DiagramTemplate>& diagramTemplates();
+
     /** @brief 生成带表头与分隔行的 Markdown 表格文本。 */
     std::string buildMarkdownTable(const TableSpec& spec, const std::string& eol = "\n");
 

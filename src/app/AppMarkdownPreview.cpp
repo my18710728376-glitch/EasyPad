@@ -558,7 +558,7 @@ namespace easypad
                 if (block != nullptr && !block->source.empty())
                 {
                     MermaidFlowchart chart;
-                    if (parseMermaidFlowchart(block->source, chart))
+                    if (parseMermaidChart(block->source, chart))
                     {
                         MermaidLayout layout = layoutMermaidFlowchart(chart, previewContentWidth - 8.0f);
                         if (layout.width > 0.0f && !layout.nodes.empty())

@@ -389,6 +389,89 @@ namespace easypad
         return options;
     }
 
+    const std::vector<DiagramTemplate>& diagramTemplates()
+    {
+        static const std::vector<DiagramTemplate> templates = {
+            { L"流程图", R"Mermaid(```mermaid
+flowchart TD
+    A[开始] --> B{是否通过}
+    B -->|是| C[结束]
+    B -->|否| D[调整参数]
+    subgraph Core [核心处理]
+        D --> A
+    end
+```)Mermaid" },
+            { L"时序图", R"Mermaid(```mermaid
+sequenceDiagram
+    participant U as 用户
+    participant E as 编辑器
+    U->>E: 输入内容
+    E-->>U: 实时预览
+```)Mermaid" },
+            { L"甘特图", R"Mermaid(```mermaid
+gantt
+    title 项目计划
+    dateFormat YYYY-MM-DD
+    section 需求
+    需求分析 :done, a1, 2026-01-01, 3d
+    方案设计 :active, a2, after a1, 4d
+    section 开发
+    功能开发 :b1, after a2, 8d
+    测试验收 :b2, after b1, 4d
+```)Mermaid" },
+            { L"类图", R"Mermaid(```mermaid
+classDiagram
+    class Animal {
+        +String name
+        +eat()
+    }
+    class Dog {
+        +bark()
+    }
+    Animal <|-- Dog
+```)Mermaid" },
+            { L"状态图", R"Mermaid(```mermaid
+stateDiagram-v2
+    [*] --> Pending
+    Pending --> Processing: 开始
+    Processing --> Done: 完成
+    Processing --> Cancelled: 取消
+    Done --> [*]
+    Cancelled --> [*]
+```)Mermaid" },
+            { L"饼图", R"Mermaid(```mermaid
+pie
+    title 占比分布
+    "前端" : 45
+    "后端" : 35
+    "测试" : 20
+```)Mermaid" },
+            { L"思维导图", R"Mermaid(```mermaid
+mindmap
+  root((主题))
+    分支一
+      子项 A
+      子项 B
+    分支二
+      子项 C
+```)Mermaid" },
+            { L"实体关系图", R"Mermaid(```mermaid
+erDiagram
+    CUSTOMER ||--o{ ORDER : 下单
+    ORDER ||--|{ ORDER_ITEM : 包含
+    CUSTOMER {
+        string id
+        string name
+    }
+    ORDER {
+        string id
+        string created_at
+    }
+```)Mermaid" }
+        };
+        return templates;
+    }
+
     std::string formatMarkdownTable(const std::vector<std::vector<std::string>>& rows,
         const std::vector<TableAlignment>& alignments, const std::string& eol)
     {

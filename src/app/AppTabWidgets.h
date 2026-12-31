@@ -55,6 +55,12 @@ namespace easypad
             {
                 SetVisible(true);
             }
+            // 显式宽度 0 在 ZufyUI 布局中等价于“未设置”，会退回内容期望宽度（最近文件列表等），
+            // 动画从 0 起步时导致侧边栏短暂占据内容宽度并挤偏右侧大纲栏；可见动画期间保持极小正宽度。
+            if (visible_ && GetWidth() <= 0.0f)
+            {
+                SetWidth(kMinVisibleWidth);
+            }
             RequestRepaint();
         }
 
@@ -87,10 +93,14 @@ namespace easypad
                     {
                         onAnimationFinished();
                     }
+                    // 完成帧同步了最终宽度 / 可见性，必须请求一次重绘，
+                    // 否则最终布局校正可能延迟到下一次外部事件才显示。
+                    needsFrame = true;
                 }
                 else
                 {
-                    SetWidth(startWidth_ + (targetWidth_ - startWidth_) * progress);
+                    SetWidth(std::max(kMinVisibleWidth,
+                        startWidth_ + (targetWidth_ - startWidth_) * progress));
                     needsFrame = true;
                     if (onWidthChanged)
                     {
@@ -110,6 +120,7 @@ namespace easypad
         }
 
     private:
+        static constexpr float kMinVisibleWidth = 0.01f;
         float startWidth_ = 0.0f;
         float elapsed_ = 0.0f;
         float targetWidth_ = 0.0f;

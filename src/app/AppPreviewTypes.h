@@ -129,7 +129,7 @@ namespace easypad
                     if (validation.flowchart)
                     {
                         MermaidFlowchart chart;
-                        if (parseMermaidFlowchart(sourceUtf8, chart))
+                        if (parseMermaidChart(sourceUtf8, chart))
                         {
                             MermaidLayout layout = layoutMermaidFlowchart(chart, maxWidth);
                             if (layout.width > 0.0f && !layout.nodes.empty())
@@ -409,11 +409,11 @@ namespace easypad
             {
                 return result;
             }
-            HINTERNET session = WinHttpOpen(L"EasyPad/2.8.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            HINTERNET session = WinHttpOpen(L"EasyPad/2.9.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                 WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
             if (session == nullptr)
             {
-                session = WinHttpOpen(L"EasyPad/2.8.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                session = WinHttpOpen(L"EasyPad/2.9.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
             }
             if (session == nullptr)

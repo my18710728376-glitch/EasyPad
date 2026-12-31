@@ -1002,14 +1002,14 @@ namespace easypad
             snippetMenu->AddItem(L"三阶矩阵 (bmatrix)",
                 [insertSnippet]() { insertSnippet(
                     "$$\n\\mathbf{A} = \\begin{bmatrix}\n1 & 2 & 3 \\\\\n4 & 5 & 6 \\\\\n7 & 8 & 9\n\\end{bmatrix}\n$$"); });
-            snippetMenu->AddItem(L"Mermaid 流程图（含子图）",
-                [insertSnippet]() { insertSnippet(
-                    "```mermaid\nflowchart TD\n    A[开始] --> B{是否通过}\n    B -->|是| C[结束]\n"
-                    "    B -->|否| D[调整参数]\n    subgraph Core [核心处理]\n        D --> A\n    end\n```"); });
-            snippetMenu->AddItem(L"Mermaid 时序图",
-                [insertSnippet]() { insertSnippet(
-                    "```mermaid\nsequenceDiagram\n    participant U as 用户\n    participant E as 编辑器\n"
-                    "    U->>E: 输入内容\n    E-->>U: 实时预览\n```"); });
+            auto diagramMenu = std::make_shared<ZufyUI::Menu>();
+            for (const DiagramTemplate& diagram : diagramTemplates())
+            {
+                const std::string snippet = diagram.source;
+                diagramMenu->AddItem(diagram.label,
+                    [insertSnippet, snippet]() { insertSnippet(snippet); });
+            }
+            snippetMenu->AddSubmenu(L"图表", diagramMenu);
             snippetMenu->AddItem(L"任务清单模板",
                 [insertSnippet]() { insertSnippet("- [ ] 待办事项\n- [x] 已完成事项"); });
             formatMenu->AddSubmenu(L"插入片段模板", snippetMenu);
@@ -1837,15 +1837,13 @@ namespace easypad
 
     void App::SyncOutlineWorkspaceWidth()
     {
-        if (!workspace_)
+        if (!workspace_ || !outlineSidebar_)
         {
             return;
         }
-        const bool rightVisible = outlineSidebar_ && outlineSidebar_->IsVisible()
-            && outlineSidebar_->GetWidth() > 0.5f;
-        const bool leftVisible = recentSidebar_ && recentSidebar_->IsVisible()
-            && recentSidebar_->GetWidth() > 0.5f;
-        const float leftWidth = leftVisible ? recentSidebar_->GetWidth() : 0.0f;
+        // 右侧大纲栏宽度由自身目标值决定，并与左侧边栏的显隐 / 动画状态完全独立。
+        const bool rightVisible = outlineSidebar_->IsVisible();
+        const bool leftVisible = recentSidebar_ && recentSidebar_->IsVisible();
         float rowWidth = workspaceRow_ ? workspaceRow_->GetArrangedRect().width : 0.0f;
         if (rowWidth <= 1.0f && root_)
         {
@@ -1867,8 +1865,11 @@ namespace easypad
             }
         }
         const float spacing = workspaceRow_ ? workspaceRow_->GetSpacing() : 8.0f;
+        const float leftWidth = leftVisible ? recentSidebar_->GetWidth() : 0.0f;
         const float rightWidth = rightVisible ? outlineSidebar_->GetWidth() : 0.0f;
-        // 按可见子元素数量计算间距：左侧边栏默认隐藏，展开/收起动画期间按实际宽度参与布局。
+        // 间距必须与 Row 布局一致：按子元素 IsVisible() 计数（而不是按宽度阈值过滤）。
+        // 左侧边栏动画经过 0 宽度帧时仍参与布局与间距，否则工作区宽度会与 Row 计算错位，
+        // 导致右侧大纲栏被推挤偏移、按钮命中区域与显示位置不一致。
         const float spacingTotal = spacing * ((leftVisible ? 1.0f : 0.0f) + (rightVisible ? 1.0f : 0.0f));
         const float wsWidth = std::max(280.0f,
             rowWidth - spacingTotal - leftWidth - rightWidth);

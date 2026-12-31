@@ -812,7 +812,7 @@ namespace easypad
                 flowLayout_ = MermaidLayout{};
                 sequence_ = MermaidSequence{};
                 sequenceLayout_ = MermaidSequenceLayout{};
-                if (parseMermaidFlowchart(source_, flowchart_))
+                if (parseMermaidChart(source_, flowchart_))
                 {
                     flowLayout_ = layoutMermaidFlowchart(flowchart_, maxWidth);
                 }
@@ -869,7 +869,7 @@ namespace easypad
         nameRow->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
         nameRow->AddChild(MakeLabel(L"EasyPad", 26.0f, GetUiPalette().text, true,
             fonts::Role::LATIN));
-        auto version = MakeLabel(L"v2.8.0", 10.5f, GetUiPalette().accentText, true,
+        auto version = MakeLabel(L"v2.9.0", 10.5f, GetUiPalette().accentText, true,
             fonts::Role::LATIN);
         version->SetBackgroundColor(GetUiPalette().surfaceAlt);
         version->SetBackgroundCornerRadius(8.0f);

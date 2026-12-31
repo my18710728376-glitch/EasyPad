@@ -211,7 +211,7 @@ namespace easypad
         }
         if (firstLine.empty())
         {
-            result.message = L"图表内容为空，请填写流程图或时序图源码。";
+            result.message = L"图表内容为空，请填写 Mermaid 源码。";
             return result;
         }
         if (startsWithWord(firstLine, "flowchart") || startsWithWord(firstLine, "graph"))
@@ -224,8 +224,16 @@ namespace easypad
         }
         else
         {
+            MermaidFlowchart chart;
+            if (parseMermaidChart(cleaned, chart))
+            {
+                // ER 关系中的花括号表示基数，不能按流程图检查括号配对。
+                result.flowchart = true;
+                result.valid = true;
+                return result;
+            }
             result.message = L"第 " + std::to_wstring(lineNumber)
-                + L" 行：缺少图表声明，请以 flowchart、graph 或 sequenceDiagram 开头。";
+                + L" 行：缺少图表声明、类型不支持或图表数据格式有误。";
             return result;
         }
 

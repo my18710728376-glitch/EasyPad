@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
+#include <sstream>
 #include <string>
 
 #include <wrl/client.h>
@@ -141,6 +143,78 @@ namespace easypad
         return palette;
     }
 
+    static void DrawDataChart(ID2D1RenderTarget* rt, const MermaidFlowchart& chart,
+        const MermaidLayout& layout, float x, float y, const ZufyUI::Color& textColor,
+        const ZufyUI::Color& accent)
+    {
+        DrawTextInRect(rt, chart.title, MakeDiagramFont(16), textColor,
+            ZufyUI::Rect(x, y, layout.width, 28));
+        const auto font = MakeDiagramFont(14);
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
+        if (chart.kind == MermaidChartKind::Gantt)
+        {
+            if (!EnsureBrush(rt, brush, accent)) return;
+            for (size_t i = 0; i < chart.nodes.size(); ++i)
+            {
+                const auto& task = chart.nodes[i];
+                const auto& bar = layout.nodes[i];
+                const std::chrono::year_month_day date{std::chrono::sys_days{
+                    std::chrono::days{static_cast<int>(task.start)}}};
+                std::wostringstream caption;
+                caption << task.label << L"   " << unsigned(date.month()) << L"/"
+                    << unsigned(date.day()) << L" · " << task.value << L" 天";
+                DrawTextInRect(rt, caption.str(), font, textColor,
+                    ZufyUI::Rect(x, y + bar.y - 24, layout.width, 23));
+                rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x + bar.x, y + bar.y,
+                    x + bar.x + std::max(1.0f, bar.width), y + bar.y + bar.height), 3, 3), brush.Get());
+            }
+            return;
+        }
+
+        constexpr uint32_t colors[] = {0xFF3685CF, 0xFF20A487, 0xFFE29A38,
+            0xFF9368C7, 0xFFDC6172, 0xFF42B8CA};
+        Microsoft::WRL::ComPtr<ID2D1Factory> factory;
+        rt->GetFactory(factory.GetAddressOf());
+        const float radius = std::min(90.0f, layout.width * 0.5f - 4);
+        const auto center = D2D1::Point2F(x + layout.width / 2,
+            y + layout.nodes.front().y - 12 - radius);
+        double total = 0;
+        for (const auto& item : chart.nodes) total += item.value;
+        float angle = -1.57079633f;
+        const auto point = [&](float a)
+        {
+            return D2D1::Point2F(center.x + radius * std::cos(a), center.y + radius * std::sin(a));
+        };
+        for (size_t i = 0; i < chart.nodes.size(); ++i)
+        {
+            const auto& item = chart.nodes[i];
+            const float row = y + layout.nodes[i].y;
+            const double fraction = item.value / total;
+            const float end = angle + static_cast<float>(fraction * 6.283185307);
+            if (!EnsureBrush(rt, brush, ColorFromArgb(colors[i % std::size(colors)]))) return;
+            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + 12, row + 13), 6, 6), brush.Get());
+            std::wostringstream caption;
+            caption << item.label << L"   " << item.value << L"  (" << std::round(fraction * 1000) / 10 << L"%)";
+            DrawTextInRect(rt, caption.str(), font, textColor,
+                ZufyUI::Rect(x + 22, row, layout.width - 24, 26));
+            if (fraction == 1)
+                rt->FillEllipse(D2D1::Ellipse(center, radius, radius), brush.Get());
+            else if (fraction > 0)
+            {
+                Microsoft::WRL::ComPtr<ID2D1PathGeometry> path;
+                Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+                if (FAILED(factory->CreatePathGeometry(&path)) || FAILED(path->Open(&sink))) return;
+                sink->BeginFigure(center, D2D1_FIGURE_BEGIN_FILLED);
+                sink->AddLine(point(angle));
+                sink->AddArc(D2D1::ArcSegment(point(end), D2D1::SizeF(radius, radius), 0,
+                    D2D1_SWEEP_DIRECTION_CLOCKWISE, fraction > 0.5 ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
+                sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                if (SUCCEEDED(sink->Close())) rt->FillGeometry(path.Get(), brush.Get());
+            }
+            angle = end;
+        }
+    }
+
     void DrawMermaidFlowchartDiagram(ID2D1RenderTarget* renderTarget,
         const MermaidFlowchart& chart, const MermaidLayout& layout,
         float originX, float originY, const MermaidDiagramPalette& palette)
@@ -154,6 +228,11 @@ namespace easypad
         const ZufyUI::Color textColor = ColorFromArgb(palette.text);
         const ZufyUI::Color accent = ColorFromArgb(palette.accent);
         const ZufyUI::Color border = ColorFromArgb(palette.border);
+        if (chart.kind == MermaidChartKind::Pie || chart.kind == MermaidChartKind::Gantt)
+        {
+            DrawDataChart(rt, chart, layout, originX, originY, textColor, accent);
+            return;
+        }
         const ZufyUI::Color nodeFill = ZufyUI::Color::Lerp(surface, accent, 0.10f);
         const ZufyUI::Color nodeBorder = ZufyUI::Color::Lerp(accent, border, 0.45f);
         const ZufyUI::Color edgeColor = ZufyUI::Color::Lerp(border, accent, 0.45f);
@@ -272,7 +351,8 @@ namespace easypad
                     const float pillHeight = 24.0f;
                     // 标签放在连线上方，避免遮住短连线与箭头。
                     const float px = originX + geom.labelX - pillWidth * 0.5f;
-                    const float py = originY + geom.labelY - pillHeight - 5.0f;
+                    const float py = originY + geom.labelY - (chart.kind == MermaidChartKind::Flow
+                        ? pillHeight + 5.0f : pillHeight * 0.5f);
                     ID2D1SolidColorBrush* pillBrush = EnsureBrush(rt, fillBrush, surface);
                     if (pillBrush)
                     {

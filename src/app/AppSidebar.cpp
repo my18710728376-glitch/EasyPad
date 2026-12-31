@@ -101,14 +101,15 @@ namespace easypad
             stack.push_back(static_cast<int>(i));
         }
 
+        // 仅标题结构（层级 / 文本 / 源码行）变化时重建大纲行控件。
+        // 预览换行导致 previewLine 变化（如切换左侧边栏改变工作区宽度）时保留现有按钮，
+        // 避免销毁正在悬浮或按下的展开按钮，导致收起/展开状态丢失或点击无响应。
         std::wstring signature;
         for (const OutlineEntry& entry : outlineEntries_)
         {
             signature += std::to_wstring(entry.level);
             signature += L'|';
             signature += entry.text;
-            signature += L'|';
-            signature += std::to_wstring(entry.previewLine);
             signature += L'|';
             signature += std::to_wstring(entry.sourceLine);
             signature += L'\n';
@@ -121,6 +122,7 @@ namespace easypad
         }
         else
         {
+            RefreshOutlineCollapseButton();
             StyleSidebarButtons();
         }
         if (sidebarState_.ActivePanel() == SidebarPanel::OUTLINE)
@@ -542,6 +544,31 @@ namespace easypad
         outlinePinnedIndex_ = -1;
         outlineCurrentIndex_ = -2;
         StyleSidebarButtons();
+    }
+
+    void App::RefreshOutlineCollapseButton()
+    {
+        if (!outlineCollapseAllButton_)
+        {
+            return;
+        }
+        bool hasChildren = false;
+        bool allCollapsed = true;
+        for (std::size_t i = 0; i < outlineEntries_.size(); ++i)
+        {
+            if (i >= outlineChildCount_.size() || outlineChildCount_[i] <= 0)
+            {
+                continue;
+            }
+            hasChildren = true;
+            if (!IsOutlineCollapsed(static_cast<int>(i)))
+            {
+                allCollapsed = false;
+            }
+        }
+        outlineCollapseAllButton_->SetVisible(hasChildren);
+        outlineCollapseAllButton_->SetText(allCollapsed ? L"展开" : L"收起");
+        outlineCollapseAllButton_->RequestRepaint();
     }
 
     void App::ToggleOutlineExpanded(int index)

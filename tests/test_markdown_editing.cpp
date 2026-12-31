@@ -245,6 +245,42 @@ TEST_CASE("插入服务：CSV/TSV 与 Markdown 表格互转", "[insert]")
     CHECK(formatTableAsDelimited({}).empty());
 }
 
+TEST_CASE("插入服务：图表模板统一包含现有与新增 Mermaid 图表", "[insert]")
+{
+    using namespace easypad;
+
+    struct ExpectedDiagram
+    {
+        const wchar_t* label;
+        const char* declaration;
+    };
+    const ExpectedDiagram expected[] = {
+        { L"流程图", "flowchart TD" },
+        { L"时序图", "sequenceDiagram" },
+        { L"甘特图", "gantt" },
+        { L"类图", "classDiagram" },
+        { L"状态图", "stateDiagram-v2" },
+        { L"饼图", "pie" },
+        { L"思维导图", "mindmap" },
+        { L"实体关系图", "erDiagram" }
+    };
+    const std::vector<DiagramTemplate>& templates = diagramTemplates();
+    REQUIRE(templates.size() == std::size(expected));
+    for (const ExpectedDiagram& item : expected)
+    {
+        const auto it = std::find_if(templates.begin(), templates.end(),
+            [&item](const DiagramTemplate& definition)
+            {
+                return definition.label == item.label;
+            });
+        REQUIRE(it != templates.end());
+        CHECK(it->source.rfind("```mermaid\n", 0) == 0);
+        CHECK(it->source.find(std::string("\n") + item.declaration + "\n") != std::string::npos);
+        CHECK(it->source.size() >= 6);
+        CHECK(it->source.substr(it->source.size() - 3) == "```");
+    }
+}
+
 TEST_CASE("插入服务：围栏代码块与缩进风格", "[insert]")
 {
     using namespace easypad;

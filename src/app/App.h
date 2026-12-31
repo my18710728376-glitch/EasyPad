@@ -330,6 +330,8 @@ namespace easypad
         void ToggleOutlineExpanded(int index);
         /** @brief 一键展开或收起所有含子级的章节。 */
         void SetAllOutlineCollapsed(bool collapse);
+        /** @brief 按当前大纲结构与折叠状态同步全部收起 / 展开按钮。 */
+        void RefreshOutlineCollapseButton();
         /** @brief 当前文档的标题是否处于折叠状态。 */
         bool IsOutlineCollapsed(int index) const;
         /** @brief 折叠条目时向上找到最近可见祖先。 */

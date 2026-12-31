@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(EasyPad VERSION 2.8.0 LANGUAGES C CXX)
+project(EasyPad VERSION 2.9.0 LANGUAGES C CXX)
 
 if(WIN32)
     enable_language(RC)
@@ -51,6 +51,7 @@ add_library(easypad_core STATIC
     src/core/PrintLayout.cpp
     src/core/MarkdownInsertService.cpp
     src/core/MathFormula.cpp
+    src/core/MermaidChart.cpp
     src/core/MermaidFlowchart.cpp
     src/core/MermaidSequence.cpp
     src/core/MermaidValidation.cpp

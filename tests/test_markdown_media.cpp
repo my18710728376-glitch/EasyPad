@@ -507,3 +507,51 @@ TEST_CASE("Mermaid：打印尺寸下的流程图 / 时序图布局与非法源�
     CHECK_FALSE(parseMermaidSequence("not a supported diagram", invalidSequence));
 }
 
+
+TEST_CASE("Mermaid 插入模板经 Markdown 预览后可校验和布局", "[markdown][mermaid]")
+{
+    using namespace easypad;
+    using Kind = MermaidChartKind;
+    int count = 0;
+    for (const auto& item : diagramTemplates())
+    {
+        INFO(item.source);
+        const auto doc = buildMarkdownPreview(item.source);
+        REQUIRE(doc.mermaid.size() == 1);
+        const auto& source = doc.mermaid.front().source;
+        const auto validation = validateMermaidSource(source);
+        REQUIRE(validation.valid);
+        if (validation.sequence) continue;
+        MermaidFlowchart chart;
+        REQUIRE(parseMermaidChart(source, chart));
+        const auto layout = layoutMermaidFlowchart(chart, 620);
+        REQUIRE(layout.nodes.size() == chart.nodes.size());
+        CHECK(layout.height > 0);
+        CHECK(layout.width <= 620);
+        if (chart.kind == Kind::Flow) continue;
+        ++count;
+        if (chart.kind == Kind::Gantt)
+        {
+            REQUIRE(chart.nodes.size() == 4);
+            CHECK(chart.nodes[3].start - chart.nodes[0].start == 15);
+            CHECK(layout.nodes[2].width > layout.nodes[1].width);
+        }
+        else if (chart.kind == Kind::Pie)
+        {
+            REQUIRE(chart.nodes.size() == 3);
+            CHECK(chart.nodes.front().value == 45);
+        }
+        else
+        {
+            CHECK(layout.edges.size() == chart.edges.size());
+            if (chart.kind == Kind::Class) CHECK(chart.nodes.front().label.find(L"+eat()") != std::wstring::npos);
+            if (chart.kind == Kind::State) CHECK(chart.edges.size() == 6);
+            if (chart.kind == Kind::Mindmap) CHECK(chart.edges.size() == 5);
+            if (chart.kind == Kind::Entity) CHECK(chart.nodes.size() == 3);
+        }
+    }
+    CHECK(count == 6);
+    CHECK_FALSE(validateMermaidSource("pie\n\"A\" : 0").valid);
+    CHECK_FALSE(validateMermaidSource("gantt\nA :after unknown, 4d").valid);
+    CHECK_FALSE(validateMermaidSource("classDiagram\nclass Foo {").valid);
+}

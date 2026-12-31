@@ -37,6 +37,8 @@ namespace easypad
         std::string id;
         std::wstring label;
         MermaidNodeShape shape = MermaidNodeShape::RECT;
+        double value = 0; // 饼图权重或任务天数
+        double start = 0; // 任务开始日期（距 Unix 纪元天数）
     };
 
     struct MermaidEdge
@@ -57,12 +59,16 @@ namespace easypad
         std::vector<int> nodes;
     };
 
+    enum class MermaidChartKind { Flow, Class, State, Mindmap, Entity, Pie, Gantt };
+
     struct MermaidFlowchart
     {
         MermaidDirection direction = MermaidDirection::TD;
         std::vector<MermaidNode> nodes;
         std::vector<MermaidEdge> edges;
         std::vector<MermaidSubgraph> subgraphs;
+        MermaidChartKind kind = MermaidChartKind::Flow;
+        std::wstring title;
     };
 
     /**
@@ -73,6 +79,9 @@ namespace easypad
      * @return 至少解析出一个节点时返回 true。
      */
     bool parseMermaidFlowchart(const std::string& source, MermaidFlowchart& out);
+
+    // 除时序图外的原生图表共用预览、打印和编辑卡片的布局入口。
+    bool parseMermaidChart(const std::string& source, MermaidFlowchart& out);
 
     struct MermaidLayoutNode
     {

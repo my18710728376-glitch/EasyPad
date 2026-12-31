@@ -664,6 +664,33 @@ namespace easypad
         maxWidth = std::max(80.0f, maxWidth);
         fontSize = std::max(8.0f, fontSize);
 
+        if (chart.kind == MermaidChartKind::Pie || chart.kind == MermaidChartKind::Gantt)
+        {
+            const bool pie = chart.kind == MermaidChartKind::Pie;
+            layout.width = std::min(maxWidth, pie ? 340.0f : 760.0f);
+            float y = chart.title.empty() ? 4.0f : 32.0f;
+            if (pie) y += std::min(180.0f, layout.width - 8.0f) + 12.0f;
+            double first = chart.nodes.front().start, last = first;
+            for (const auto& entry : chart.nodes)
+            {
+                first = std::min(first, entry.start);
+                last = std::max(last, entry.start + entry.value);
+            }
+            for (const auto& entry : chart.nodes)
+            {
+                if (pie) layout.nodes.push_back({0, y, layout.width, 26});
+                else
+                {
+                    const double scale = (layout.width - 8) / std::max(1.0, last - first);
+                    layout.nodes.push_back({4 + static_cast<float>((entry.start - first) * scale),
+                        y + 24, static_cast<float>(entry.value * scale), 14});
+                }
+                y += pie ? 26 : 48;
+            }
+            layout.height = y + 4;
+            return layout;
+        }
+
         // 节点尺寸估算
         std::vector<float> nodeWidths(static_cast<std::size_t>(nodeCount), 0.0f);
         std::vector<float> nodeHeights(static_cast<std::size_t>(nodeCount), 0.0f);

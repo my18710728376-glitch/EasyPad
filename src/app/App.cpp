@@ -57,7 +57,7 @@ namespace easypad
                 ExtensionDescriptor core;
                 core.id = "easypad.core";
                 core.name = "EasyPad 核心功能";
-                core.version = "2.8.0";
+                core.version = "2.9.0";
                 core.description = "内置 Markdown/Mermaid/数学公式/表格/JSON/YAML 与导出能力";
                 core.capabilities = {
                     extension::kCapabilityDocumentFormat,

@@ -973,7 +973,7 @@ namespace easypad
             MermaidSequence sequence;
             MermaidSequenceLayout sequenceLayout;
             bool flowchart = false;
-            if (parseMermaidFlowchart(source, chart))
+            if (parseMermaidChart(source, chart))
             {
                 flowchartLayout = layoutMermaidFlowchart(chart, maxLayoutWidth);
                 flowchart = flowchartLayout.width > 0.0f && !flowchartLayout.nodes.empty();
