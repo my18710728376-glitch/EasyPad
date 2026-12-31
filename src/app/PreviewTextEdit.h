@@ -9,6 +9,7 @@ namespace easypad
     {
     public:
         std::function<void()> onCopyAll;
+        std::function<void(std::size_t, std::size_t)> onDeleteImage;
         bool OnMouseWheel(float dx, float dy) override
         {
             UINT lines = 3;
@@ -595,6 +596,7 @@ namespace easypad
             std::vector<int> ruleLines)
         {
             auto _rg = GuardRender();
+            selectedImage_ = std::string::npos;
             embeddedImages_ = std::move(images);
             imageBegin_ = 0;
             imageEnd_ = embeddedImages_.size();
@@ -876,6 +878,7 @@ namespace easypad
             deferClickUntilRelease_ = false;
             deferredClickPos_ = -1;
             ClearCellRangeSelection();
+            ClearImageSelection();
             if (inlineLineEditActive_)
             {
                 // 行内编辑框内部点击由子控件处理；父控件收到即表示点击了其他位置：
@@ -912,6 +915,21 @@ namespace easypad
             if (IsOverPreviewCopyButton(x, y))
             {
                 if (onCopyAll) onCopyAll();
+                return;
+            }
+            for (auto i = imageBegin_; i < imageEnd_; ++i)
+            {
+                const auto& item = embeddedImages_[i];
+                if (!item.image) continue;
+                const auto rect = ImageRect(item);
+                if (x < rect.x || x > rect.x + rect.width || y < rect.y || y > rect.y + rect.height)
+                    continue;
+                if (GetWindow()) GetWindow()->FocusElement(this);
+                Deselect();
+                ClearTableSelection();
+                SetActiveCodeBlockId(-1);
+                selectedImage_ = i;
+                RequestRepaint();
                 return;
             }
             if (inlineCardPresent_ && inlineCard_.line >= 0 && inlineCard_.height > 0.0f)
@@ -1035,8 +1053,25 @@ namespace easypad
             }
         }
 
+        void OnBlur() override
+        {
+            ClearImageSelection();
+            ZufyUI::TextEdit::OnBlur();
+        }
+
         void OnKeyDown(WPARAM key, LPARAM lParam) override
         {
+            if (selectedImage_ < embeddedImages_.size())
+            {
+                const auto& item = embeddedImages_[selectedImage_];
+                ClearImageSelection();
+                if (key == VK_DELETE || key == VK_BACK)
+                {
+                    if (onDeleteImage) onDeleteImage(item.sourceStart, item.sourceEnd);
+                    return;
+                }
+                if (key == VK_ESCAPE) return;
+            }
             if (key == VK_ESCAPE && !cellRangeSelection_.Empty())
             {
                 ClearCellRangeSelection();
@@ -2157,13 +2192,17 @@ namespace easypad
                 {
                     continue;
                 }
-                const float top = contentTop + GetLineTopOffsetY(item.line) + 6.0f;
-                if (top + item.height < area.y || top > area.y + area.height)
+                const auto rect = ImageRect(item);
+                if (rect.y + rect.height < area.y || rect.y > area.y + area.height) continue;
+                item.image->Draw(renderTarget, rect);
+                if (selectedImage_ < embeddedImages_.size() && &item == &embeddedImages_[selectedImage_])
                 {
-                    continue;
+                    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
+                    if (SUCCEEDED(renderTarget->CreateSolidColorBrush(GetUiPalette().accent.ToD2D(),
+                            brush.GetAddressOf())))
+                        renderTarget->DrawRectangle(D2D1::RectF(rect.x, rect.y,
+                            rect.x + rect.width, rect.y + rect.height), brush.Get(), 3.0f);
                 }
-                const float left = contentLeft + (contentWidth - item.width) * 0.5f;
-                item.image->Draw(renderTarget, ZufyUI::Rect(left, top, item.width, item.height));
             }
             const MermaidDiagramPalette mermaidPalette = AppThemeMermaidPalette();
             for (auto it = firstAtOrAfter(embeddedDiagrams_, minLine);
@@ -2415,6 +2454,23 @@ namespace easypad
 
         float scrollBarRight_ = 0.0f;
         bool overlayScrollBarVisible_ = false;
+        std::size_t selectedImage_ = std::string::npos;
+
+        void ClearImageSelection()
+        {
+            if (selectedImage_ == std::string::npos) return;
+            selectedImage_ = std::string::npos;
+            RequestRepaint();
+        }
+
+        ZufyUI::Rect ImageRect(const PreviewEmbeddedImage& item)
+        {
+            const auto area = GetArrangedRect();
+            const float width = std::max(0.0f, area.width - 16.0f);
+            return ZufyUI::Rect(area.x + 4.0f + (width - item.width) * 0.5f,
+                PaintOriginY() + GetLineTopOffsetY(item.line) + 6.0f, item.width, item.height);
+        }
+
         void IndexPendingImages(std::size_t first)
         {
             for (auto i = first; i < embeddedImages_.size(); ++i)

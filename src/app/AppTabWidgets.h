@@ -64,6 +64,14 @@ namespace easypad
             RequestRepaint();
         }
 
+        void HideImmediately()
+        {
+            animating_ = false;
+            SetVisible(false);
+            SetWidth(0.0f);
+            RequestRepaint();
+        }
+
         bool IsAnimating() const { return animating_; }
         bool HasActiveAnimation() const override
         {

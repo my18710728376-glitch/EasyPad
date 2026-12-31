@@ -250,6 +250,7 @@ namespace easypad
         /** @brief 预览中的嵌入图片（按占位行定位绘制）。 */
         struct PreviewEmbeddedImage
         {
+            std::size_t sourceStart = std::string::npos, sourceEnd = std::string::npos;
             int line = 0;
             std::shared_ptr<ZufyUI::Image> image;
             float width = 0.0f;

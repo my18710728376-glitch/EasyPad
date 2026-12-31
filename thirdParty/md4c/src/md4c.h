@@ -352,6 +352,9 @@ typedef struct MD_SPAN_A_DETAIL {
 typedef struct MD_SPAN_IMG_DETAIL {
     MD_ATTRIBUTE src;
     MD_ATTRIBUTE title;
+    /* EasyPad: half-open range of the image use, including reference syntax. */
+    MD_OFFSET source_begin;
+    MD_OFFSET source_end;
 } MD_SPAN_IMG_DETAIL;
 
 /* Detailed info for MD_SPAN_WIKILINK. */

@@ -4796,20 +4796,27 @@ md_analyze_link_contents(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines,
 static int
 md_enter_leave_span_a(MD_CTX* ctx, int enter, MD_SPANTYPE type,
                       const CHAR* dest, SZ dest_size, int is_autolink,
-                      const CHAR* title, SZ title_size)
+                      const CHAR* title, SZ title_size, OFF begin, OFF end)
 {
     MD_ATTRIBUTE_BUILD href_build = { 0 };
     MD_ATTRIBUTE_BUILD title_build = { 0 };
     MD_SPAN_A_DETAIL det;
     int ret = 0;
 
-    /* Note we here rely on fact that MD_SPAN_A_DETAIL and
-     * MD_SPAN_IMG_DETAIL are binary-compatible. */
+
     memset(&det, 0, sizeof(MD_SPAN_A_DETAIL));
     MD_CHECK(md_build_attribute(ctx, dest, dest_size,
                     (is_autolink ? MD_BUILD_ATTR_NO_ESCAPES : 0),
                     &det.href, &href_build));
     MD_CHECK(md_build_attribute(ctx, title, title_size, 0, &det.title, &title_build));
+    if(type == MD_SPAN_IMG) {
+        MD_SPAN_IMG_DETAIL image = { det.href, det.title, begin, end };
+        if(enter)
+            MD_ENTER_SPAN(type, &image);
+        else
+            MD_LEAVE_SPAN(type, &image);
+        goto abort;
+    }
     det.is_autolink = is_autolink;
     if(enter)
         MD_ENTER_SPAN(type, &det);
@@ -5072,7 +5079,7 @@ md_process_inlines(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines)
                                 (opener->ch == '!' ? MD_SPAN_IMG : MD_SPAN_A),
                                 STR(dest_mark->beg), dest_mark->end - dest_mark->beg, false,
                                 md_mark_get_ptr(ctx, (int)(title_mark - ctx->marks)),
-								title_mark->prev));
+								title_mark->prev, opener->beg, closer->end));
 
                     /* link/image closer may span multiple lines. */
                     if(mark->ch == ']') {
@@ -5128,7 +5135,7 @@ md_process_inlines(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines)
 
                     if(closer->flags & MD_MARK_VALIDPERMISSIVEAUTOLINK)
                         MD_CHECK(md_enter_leave_span_a(ctx, (mark->flags & MD_MARK_OPENER),
-                                    MD_SPAN_A, dest, dest_size, true, NULL, 0));
+                                    MD_SPAN_A, dest, dest_size, true, NULL, 0, 0, 0));
                     break;
                 }
 

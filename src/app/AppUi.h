@@ -460,6 +460,21 @@ namespace easypad
 
         int ActiveIndex() const { return activeIndex_; }
 
+        ZufyUI::UIElement* HitTest(float x, float y) override
+        {
+            // ColumnBox 会先遍历子控件，隐藏面板中的旧行仍可能命中。
+            if (!IsVisible()) return nullptr;
+            if (activeIndex_ >= 0 && activeIndex_ < static_cast<int>(panels_.size()))
+            {
+                const auto& panel = panels_[static_cast<std::size_t>(activeIndex_)];
+                if (panel && panel->IsVisible())
+                {
+                    if (auto* hit = panel->HitTest(x, y)) return hit;
+                }
+            }
+            return ZufyUI::UIElement::HitTest(x, y);
+        }
+
         D2D1::Matrix3x2F GetChildRenderTransform(ZufyUI::UIElement* child) const override
         {
             if (activeIndex_ < 0 || activeIndex_ >= static_cast<int>(panels_.size())

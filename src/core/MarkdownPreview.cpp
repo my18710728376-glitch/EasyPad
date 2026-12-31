@@ -802,6 +802,11 @@ namespace easypad
                         const int lineIndex = static_cast<int>(document_.lines.size());
                         PreviewLine placeholder;
                         placeholder.style = PreviewLineStyle::IMAGE;
+                        if (const auto* image = static_cast<const MD_SPAN_IMG_DETAIL*>(detail))
+                        {
+                            placeholder.sourceStart = image->source_begin;
+                            placeholder.sourceEnd = image->source_end;
+                        }
                         placeholder.quoteId = currentQuoteId_;
                         placeholder.quoteDepth = quoteDepth_;
                         placeholder.runs.push_back({ L" ", PreviewInlineStyle{} });

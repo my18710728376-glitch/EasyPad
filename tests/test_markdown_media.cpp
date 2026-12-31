@@ -135,6 +135,29 @@ TEST_CASE("图片：解析图片块信息", "[markdown][image]")
         == PreviewLineStyle::IMAGE);
 }
 
+TEST_CASE("Image source ranges preserve surrounding text and reference definitions", "[markdown][image]")
+{
+    using namespace easypad;
+    const std::string prefix = "# 标题\n\n";
+    const std::string first = "![图](a(b).png \"标题\")";
+    const std::string second = "![][id]";
+    const std::string source = prefix + "左" + first + second + "右\n\n[id]: demo.png\n";
+    for (const auto& preview : {buildMarkdownPreview(source),
+             buildMarkdownPreviewChunk(source, prefix.size(), source.size()).document})
+    {
+        REQUIRE(preview.images.size() == 2);
+        const auto& a = preview.lines.at(preview.images[0].line);
+        const auto& b = preview.lines.at(preview.images[1].line);
+        REQUIRE(a.sourceStart == source.find(first));
+        CHECK(a.sourceEnd == a.sourceStart + first.size());
+        REQUIRE(b.sourceStart == source.find(second));
+        CHECK(b.sourceEnd == b.sourceStart + second.size());
+        auto edited = source;
+        edited.erase(b.sourceStart, b.sourceEnd - b.sourceStart);
+        CHECK(edited == prefix + "左" + first + "右\n\n[id]: demo.png\n");
+    }
+}
+
 TEST_CASE("Mermaid：流程图解析、布局与预览渲染", "[markdown][mermaid]")
 {
     using namespace easypad;

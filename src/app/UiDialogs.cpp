@@ -1120,8 +1120,7 @@ namespace easypad
 
         // 内部页眉同时提供拖动区和关闭按钮。
         dialog->SetTitleBarVisible(false);
-        // 拖动时把窗口限制在主窗口客户区内，保证不会被拖出主界面可视区域。
-        dialog->SetMoveBounds(ZufyUI::Window::MoveBounds::OwnerClient);
+        dialog->SetMoveBounds(ZufyUI::Window::MoveBounds::MonitorWorkArea);
 
         auto makeStatusLabel = []()
         {
@@ -1303,7 +1302,8 @@ namespace easypad
 
         // 页眉：放大镜 + 标题 + 关闭。页眉整行作为拖动区，关闭按钮保持可点击。
         auto header = std::make_shared<ZufyUI::RowBox>();
-        header->SetHeight(24.0f);
+        header->SetHeight(32.0f);
+        header->SetFillWidth(true);
         header->SetSpacing(8.0f);
         header->SetCrossAlign(ZufyUI::LayoutAlignment::Center);
         header->SetDraggable(true);
@@ -1316,7 +1316,8 @@ namespace easypad
         headerTitle->SetDraggable(true);
         header->AddChild(headerTitle);
         auto headerStretch = std::make_shared<ZufyUI::Label>(L"");
-        headerStretch->SetHeight(24.0f);
+        headerStretch->SetHeight(32.0f);
+        headerStretch->SetFillWidth(true);
         headerStretch->SetHorizontalStretchWeight(1.0f);
         headerStretch->SetDraggable(true);
         header->AddChild(headerStretch);

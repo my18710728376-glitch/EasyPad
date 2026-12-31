@@ -487,6 +487,8 @@ namespace easypad
                         {
                             lines.push_back({ placeholder });
                             PreviewEmbeddedImage item;
+                            item.sourceStart = line.sourceStart;
+                            item.sourceEnd = line.sourceEnd;
                             item.line = static_cast<int>(lines.size()) - 1;
                             item.alt = block->alt;
                             item.remoteUrl = pendingUrl;

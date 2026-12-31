@@ -1661,6 +1661,25 @@ namespace easypad
             };
             preview->onInlineLineEditDismiss = [this]() { FinishInlineObjectEdit(); };
             preview->onToggleCodeFold = [this](int blockId) { TogglePreviewCodeFold(blockId); };
+            preview->onDeleteImage = [this](std::size_t start, std::size_t end)
+            {
+                auto* document = ActiveDocument();
+                if (!document || !editor_ || previewBuiltDocumentIndex_ != activeIndex_) return;
+                const auto source = previewLazy_ ? previewLazy_->source : parsedSource_;
+                const auto current = editor_->TextSnapshot();
+                if (!source || !current || (source != current && *source != *current)
+                    || start >= end || end > current->size() || current->compare(start, 2, "![") != 0)
+                    return;
+                const float offset = previewEdit_->GetScrollOffsetY();
+                editor_->ReplaceTextRange(start, end, "");
+                document->snapshot = editor_->TextSnapshot();
+                document->dirty = true;
+                BuildPreview(false);
+                previewEdit_->SnapScrollOffsetY(offset);
+                RefreshTabStrip();
+                UpdateWindowTitle();
+                UpdateStatus();
+            };
             preview->onTableCellClicked = [this](int tableId, int row, int column)
             {
                 OnPreviewTableCellClicked(tableId, row, column);
@@ -1770,6 +1789,7 @@ namespace easypad
         auto sidebarHeader = std::make_shared<ZufyUI::RowBox>();
         sidebarHeader->SetSpacing(4.0f);
         sidebarHeader->SetHeight(28.0f);
+        sidebarHeader->SetFillWidth(true);
         sidebarHeader->AddChild(sidebarTabOutline_);
         sidebarHeader->AddChild(sidebarTabFunctions_);
         sidebarHeader->AddChild(outlineCloseButton_);
@@ -1805,12 +1825,6 @@ namespace easypad
         toolsStretch->SetFillWidth(true);
         toolsStretch->SetHorizontalStretchWeight(1.0f);
         outlineTools->AddChild(toolsStretch);
-        auto search = std::make_shared<ZufyUI::Button>(L"查找");
-        search->SetWidth(44);
-        search->SetHeight(22);
-        search->SetToolTip(L"按标题或层级查找");
-        search->Connect(search->Clicked, [this]() { ShowNavigator(true); });
-        outlineTools->AddChild(search);
         outlineTools->AddChild(outlineCollapseAllButton_);
 
         outlineList_ = std::make_shared<ZufyUI::ColumnBox>();
@@ -1847,6 +1861,7 @@ namespace easypad
         auto sidebarColumn = std::make_shared<ZufyUI::ColumnBox>();
         sidebarColumn->SetSpacing(6.0f);
         sidebarColumn->SetFillHeight(true);
+        sidebarColumn->SetFillWidth(true);
         sidebarColumn->AddChild(sidebarHeader);
         sidebarColumn->AddChild(outlineScroll_);
         sidebar->SetContent(sidebarColumn);

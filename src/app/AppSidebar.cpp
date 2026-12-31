@@ -813,15 +813,10 @@ namespace easypad
                 ApplySplitRatio();
             }
         }
-        else if (animate && sidebar->IsVisible())
-        {
-            // 点击关闭后先快速收拢宽度，动画结束再真正隐藏。
-            sidebar->AnimateWidthTo(0.0f, true);
-        }
         else
         {
-            sidebar->SetWidth(0.0f);
-            sidebar->SetVisible(false);
+            // 关闭时立即释放布局空间，同时终止可能尚未结束的展开动画。
+            sidebar->HideImmediately();
             ApplySplitRatio();
         }
     }
