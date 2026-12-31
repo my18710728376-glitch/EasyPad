@@ -718,10 +718,9 @@ namespace easypad
             nodeHeights[static_cast<std::size_t>(i)] = height;
         }
 
-        // 分层：先按 DFS 标记回边打破环路，再在剩余 DAG 上按到汇点的最长路径反向分层，
-        // 避免含环流程图（如重试回路）的分层距离被无限抬高导致节点挤在同一层。
-        std::vector<int> distToSink(static_cast<std::size_t>(nodeCount), 0);
-        std::vector<bool> connected(static_cast<std::size_t>(nodeCount), false);
+        // 分层：先按 DFS 标记回边打破环路，再把回边反向用于分层 DAG，
+        // 然后从源点按最长路径逐层展开。回边反向能让环路节点留在目标节点附近，
+        // 避免只忽略回边导致环路起点（如「调整参数」「是否重试」）被甩到最底层。
         std::vector<std::vector<std::size_t>> outgoingEdges(static_cast<std::size_t>(nodeCount));
         for (std::size_t i = 0; i < chart.edges.size(); ++i)
         {
@@ -731,12 +730,22 @@ namespace easypad
             {
                 continue;
             }
-            connected[static_cast<std::size_t>(edge.from)] = true;
-            connected[static_cast<std::size_t>(edge.to)] = true;
             outgoingEdges[static_cast<std::size_t>(edge.from)].push_back(i);
         }
         std::vector<unsigned char> visitState(static_cast<std::size_t>(nodeCount), 0);
         std::vector<bool> feedbackEdge(chart.edges.size(), false);
+        std::vector<bool> connected(static_cast<std::size_t>(nodeCount), false);
+        std::vector<int> distToSink(static_cast<std::size_t>(nodeCount), 0);
+        for (const MermaidEdge& edge : chart.edges)
+        {
+            if (edge.from < 0 || edge.from >= nodeCount || edge.to < 0 || edge.to >= nodeCount
+                || edge.from == edge.to)
+            {
+                continue;
+            }
+            connected[static_cast<std::size_t>(edge.from)] = true;
+            connected[static_cast<std::size_t>(edge.to)] = true;
+        }
         const auto visit = [&](auto&& self, int node) -> void
         {
             visitState[static_cast<std::size_t>(node)] = 1;
@@ -746,7 +755,7 @@ namespace easypad
                 const int target = edge.to;
                 if (visitState[static_cast<std::size_t>(target)] == 1)
                 {
-                    // 指向当前递归栈中的祖先：回边，仅参与绘制不参与分层。
+                    // 指向当前递归栈中的祖先：回边，在分层 DAG 中反向参与约束。
                     feedbackEdge[edgeIndex] = true;
                     continue;
                 }
@@ -770,16 +779,67 @@ namespace easypad
                 visit(visit, node);
             }
         }
-        int maxDist = 0;
-        for (const int dist : distToSink)
-        {
-            maxDist = std::max(maxDist, dist);
-        }
+
         std::vector<int> layers(static_cast<std::size_t>(nodeCount), 0);
-        for (int i = 0; i < nodeCount; ++i)
+        const bool hasFeedback = std::any_of(feedbackEdge.begin(), feedbackEdge.end(),
+            [](bool value) { return value; });
+        if (!hasFeedback)
         {
-            layers[static_cast<std::size_t>(i)] = connected[static_cast<std::size_t>(i)]
-                ? maxDist - distToSink[static_cast<std::size_t>(i)] : 0;
+            int maxDist = 0;
+            for (const int dist : distToSink)
+            {
+                maxDist = std::max(maxDist, dist);
+            }
+            for (int i = 0; i < nodeCount; ++i)
+            {
+                layers[static_cast<std::size_t>(i)] = connected[static_cast<std::size_t>(i)]
+                    ? maxDist - distToSink[static_cast<std::size_t>(i)] : 0;
+            }
+        }
+        else
+        {
+            std::vector<std::vector<int>> dagOut(static_cast<std::size_t>(nodeCount));
+            std::vector<int> inDegree(static_cast<std::size_t>(nodeCount), 0);
+            for (std::size_t i = 0; i < chart.edges.size(); ++i)
+            {
+                const MermaidEdge& edge = chart.edges[i];
+                if (edge.from < 0 || edge.from >= nodeCount || edge.to < 0 || edge.to >= nodeCount
+                    || edge.from == edge.to)
+                {
+                    continue;
+                }
+                int fromNode = edge.from;
+                int toNode = edge.to;
+                if (feedbackEdge[i])
+                {
+                    std::swap(fromNode, toNode);
+                }
+                dagOut[static_cast<std::size_t>(fromNode)].push_back(toNode);
+                ++inDegree[static_cast<std::size_t>(toNode)];
+            }
+            std::vector<int> queue;
+            queue.reserve(static_cast<std::size_t>(nodeCount));
+            for (int node = 0; node < nodeCount; ++node)
+            {
+                if (inDegree[static_cast<std::size_t>(node)] == 0)
+                {
+                    queue.push_back(node);
+                }
+            }
+            for (std::size_t head = 0; head < queue.size(); ++head)
+            {
+                const int node = queue[head];
+                for (const int target : dagOut[static_cast<std::size_t>(node)])
+                {
+                    layers[static_cast<std::size_t>(target)] = std::max(
+                        layers[static_cast<std::size_t>(target)],
+                        layers[static_cast<std::size_t>(node)] + 1);
+                    if (--inDegree[static_cast<std::size_t>(target)] == 0)
+                    {
+                        queue.push_back(target);
+                    }
+                }
+            }
         }
         int maxLayer = 0;
         for (const int layer : layers)
@@ -1184,6 +1244,88 @@ namespace easypad
         }
         assignPositions();
 
+        // 子图成员应被分组框完整包围，同层的外部节点不能落进分组框内部造成串框。
+        // 在生成连线前先按成员包围盒做一次水平分离，把与分组框重叠的外部节点推到框外。
+        {
+            const float subTitleHeight = fontSize * 1.55f + 10.0f;
+            const float subPadX = 18.0f;
+            const float subPadBottom = 16.0f;
+            const float subGap = 24.0f;
+            for (const MermaidSubgraph& subgraph : chart.subgraphs)
+            {
+                if (subgraph.nodes.empty())
+                {
+                    continue;
+                }
+                std::vector<bool> isMember(static_cast<std::size_t>(nodeCount), false);
+                bool hasAny = false;
+                float minX = 0.0f;
+                float minY = 0.0f;
+                float maxX = 0.0f;
+                float maxY = 0.0f;
+                for (const int member : subgraph.nodes)
+                {
+                    if (member < 0 || member >= nodeCount)
+                    {
+                        continue;
+                    }
+                    isMember[static_cast<std::size_t>(member)] = true;
+                    const MermaidLayoutNode& geom = placed[static_cast<std::size_t>(member)];
+                    if (!hasAny)
+                    {
+                        minX = geom.x;
+                        minY = geom.y;
+                        maxX = geom.x + geom.width;
+                        maxY = geom.y + geom.height;
+                        hasAny = true;
+                    }
+                    else
+                    {
+                        minX = std::min(minX, geom.x);
+                        minY = std::min(minY, geom.y);
+                        maxX = std::max(maxX, geom.x + geom.width);
+                        maxY = std::max(maxY, geom.y + geom.height);
+                    }
+                }
+                if (!hasAny)
+                {
+                    continue;
+                }
+                const float boxLeft = minX - subPadX;
+                const float boxRight = maxX + subPadX;
+                const float boxTop = minY - subTitleHeight;
+                const float boxBottom = maxY + subPadBottom;
+                const float boxCenter = (boxLeft + boxRight) * 0.5f;
+                for (int node = 0; node < nodeCount; ++node)
+                {
+                    if (isMember[static_cast<std::size_t>(node)])
+                    {
+                        continue;
+                    }
+                    MermaidLayoutNode& geom = placed[static_cast<std::size_t>(node)];
+                    const bool verticalOverlap = geom.y < boxBottom && geom.y + geom.height > boxTop;
+                    const bool horizontalOverlap = geom.x < boxRight && geom.x + geom.width > boxLeft;
+                    if (!verticalOverlap || !horizontalOverlap)
+                    {
+                        continue;
+                    }
+                    const float centerX = geom.x + geom.width * 0.5f;
+                    if (centerX < boxCenter)
+                    {
+                        geom.x = boxLeft - subGap - geom.width;
+                    }
+                    else
+                    {
+                        geom.x = boxRight + subGap;
+                    }
+                }
+            }
+            for (const MermaidLayoutNode& geom : placed)
+            {
+                totalWidth = std::max(totalWidth, geom.x + geom.width);
+            }
+        }
+
         layout.width = totalWidth;
         layout.height = totalHeight;
         layout.edges.reserve(chart.edges.size());
@@ -1338,6 +1480,227 @@ namespace easypad
             layout.edges.push_back(result);
         }
 
+        const auto updateLabelAnchor = [](MermaidLayoutEdge& geom)
+        {
+            geom.labelX = (geom.x1 + 3.0f * geom.control1X
+                + 3.0f * geom.control2X + geom.x2) * 0.125f;
+            geom.labelY = (geom.y1 + 3.0f * geom.control1Y
+                + 3.0f * geom.control2Y + geom.y2) * 0.125f;
+        };
+        // 回边与无法微调绕开的长边改走节点簇外侧的贝塞尔旁路：
+        // 从节点侧边出线，沿外部通道绕行后从目标节点侧边进入。
+        const auto sideRoute = [&](int fromNode, int toNode, MermaidLayoutEdge& out) -> bool
+        {
+            const MermaidLayoutNode& source = placed[static_cast<std::size_t>(fromNode)];
+            const MermaidLayoutNode& target = placed[static_cast<std::size_t>(toNode)];
+            const float cx1 = source.x + source.width * 0.5f;
+            const float cy1 = source.y + source.height * 0.5f;
+            const float cx2 = target.x + target.width * 0.5f;
+            const float cy2 = target.y + target.height * 0.5f;
+            const auto curveClear = [&](const MermaidLayoutEdge& geom) -> bool
+            {
+                constexpr int steps = 40;
+                for (int step = 1; step < steps; ++step)
+                {
+                    const float t = static_cast<float>(step) / static_cast<float>(steps);
+                    const float u = 1.0f - t;
+                    const float px = u * u * u * geom.x1 + 3.0f * u * u * t * geom.control1X
+                        + 3.0f * u * t * t * geom.control2X + t * t * t * geom.x2;
+                    const float py = u * u * u * geom.y1 + 3.0f * u * u * t * geom.control1Y
+                        + 3.0f * u * t * t * geom.control2Y + t * t * t * geom.y2;
+                    for (int node = 0; node < nodeCount; ++node)
+                    {
+                        if (node == fromNode || node == toNode)
+                        {
+                            continue;
+                        }
+                        const MermaidLayoutNode& box = placed[static_cast<std::size_t>(node)];
+                        // 留出 4px 间距，避免贴边擦过节点。
+                        if (px > box.x - 4.0f && px < box.x + box.width + 4.0f
+                            && py > box.y - 4.0f && py < box.y + box.height + 4.0f)
+                        {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            };
+            const auto routeLength = [](const MermaidLayoutEdge& geom) -> float
+            {
+                constexpr int steps = 24;
+                float length = 0.0f;
+                float prevX = geom.x1;
+                float prevY = geom.y1;
+                for (int step = 1; step <= steps; ++step)
+                {
+                    const float t = static_cast<float>(step) / static_cast<float>(steps);
+                    const float u = 1.0f - t;
+                    const float px = u * u * u * geom.x1 + 3.0f * u * u * t * geom.control1X
+                        + 3.0f * u * t * t * geom.control2X + t * t * t * geom.x2;
+                    const float py = u * u * u * geom.y1 + 3.0f * u * u * t * geom.control1Y
+                        + 3.0f * u * t * t * geom.control2Y + t * t * t * geom.y2;
+                    length += std::hypot(px - prevX, py - prevY);
+                    prevX = px;
+                    prevY = py;
+                }
+                return length;
+            };
+            std::vector<float> lanes;
+            auto addLanes = [&](float boundary)
+            {
+                for (const float gap : {12.0f, 20.0f, 32.0f})
+                {
+                    lanes.push_back(boundary - gap);
+                    lanes.push_back(boundary + gap);
+                }
+            };
+            for (const MermaidLayoutNode& node : placed)
+            {
+                if (!horizontal)
+                {
+                    if (node.y + node.height < std::min(cy1, cy2) - 4.0f
+                        || node.y > std::max(cy1, cy2) + 4.0f)
+                    {
+                        continue;
+                    }
+                    addLanes(node.x);
+                    addLanes(node.x + node.width);
+                }
+                else
+                {
+                    if (node.x + node.width < std::min(cx1, cx2) - 4.0f
+                        || node.x > std::max(cx1, cx2) + 4.0f)
+                    {
+                        continue;
+                    }
+                    addLanes(node.y);
+                    addLanes(node.y + node.height);
+                }
+            }
+            std::sort(lanes.begin(), lanes.end());
+            lanes.erase(std::unique(lanes.begin(), lanes.end(), [](float a, float b)
+            {
+                return std::abs(a - b) < 0.01f;
+            }), lanes.end());
+
+            bool found = false;
+            float bestLength = 0.0f;
+            MermaidLayoutEdge best;
+            const auto consider = [&](const MermaidLayoutEdge& candidate)
+            {
+                if (!curveClear(candidate))
+                {
+                    return;
+                }
+                const float length = routeLength(candidate);
+                if (!found || length < bestLength)
+                {
+                    best = candidate;
+                    bestLength = length;
+                    found = true;
+                }
+            };
+            if (!horizontal)
+            {
+                // 左侧旁路：左右端口分别从两节点左边缘出/入。
+                const float leftX1 = source.x;
+                const float leftX2 = target.x;
+                const float leftLimit = std::min(leftX1, leftX2) - 4.0f;
+                for (const float lane : lanes)
+                {
+                    if (lane > leftLimit)
+                    {
+                        continue;
+                    }
+                    MermaidLayoutEdge geom;
+                    geom.x1 = leftX1;
+                    geom.y1 = cy1;
+                    geom.x2 = leftX2;
+                    geom.y2 = cy2;
+                    geom.control1X = lane;
+                    geom.control1Y = cy1;
+                    geom.control2X = lane;
+                    geom.control2Y = cy2;
+                    updateLabelAnchor(geom);
+                    consider(geom);
+                }
+                // 右侧旁路。
+                const float rightX1 = source.x + source.width;
+                const float rightX2 = target.x + target.width;
+                const float rightLimit = std::max(rightX1, rightX2) + 4.0f;
+                for (const float lane : lanes)
+                {
+                    if (lane < rightLimit)
+                    {
+                        continue;
+                    }
+                    MermaidLayoutEdge geom;
+                    geom.x1 = rightX1;
+                    geom.y1 = cy1;
+                    geom.x2 = rightX2;
+                    geom.y2 = cy2;
+                    geom.control1X = lane;
+                    geom.control1Y = cy1;
+                    geom.control2X = lane;
+                    geom.control2Y = cy2;
+                    updateLabelAnchor(geom);
+                    consider(geom);
+                }
+            }
+            else
+            {
+                // 上方旁路：上下端口分别从两节点上边缘出/入。
+                const float topY1 = source.y;
+                const float topY2 = target.y;
+                const float topLimit = std::min(topY1, topY2) - 4.0f;
+                for (const float lane : lanes)
+                {
+                    if (lane > topLimit)
+                    {
+                        continue;
+                    }
+                    MermaidLayoutEdge geom;
+                    geom.x1 = cx1;
+                    geom.y1 = topY1;
+                    geom.x2 = cx2;
+                    geom.y2 = topY2;
+                    geom.control1X = cx1;
+                    geom.control1Y = lane;
+                    geom.control2X = cx2;
+                    geom.control2Y = lane;
+                    updateLabelAnchor(geom);
+                    consider(geom);
+                }
+                // 下方旁路。
+                const float bottomY1 = source.y + source.height;
+                const float bottomY2 = target.y + target.height;
+                const float bottomLimit = std::max(bottomY1, bottomY2) + 4.0f;
+                for (const float lane : lanes)
+                {
+                    if (lane < bottomLimit)
+                    {
+                        continue;
+                    }
+                    MermaidLayoutEdge geom;
+                    geom.x1 = cx1;
+                    geom.y1 = bottomY1;
+                    geom.x2 = cx2;
+                    geom.y2 = bottomY2;
+                    geom.control1X = cx1;
+                    geom.control1Y = lane;
+                    geom.control2X = cx2;
+                    geom.control2Y = lane;
+                    updateLabelAnchor(geom);
+                    consider(geom);
+                }
+            }
+            if (found)
+            {
+                out = best;
+            }
+            return found;
+        };
+
         // 跨层长边若擦过中间节点，微调控制点绕开，避免连线被节点遮挡后看似粘连。
         const auto hitsObstacle = [&](const MermaidLayoutEdge& geom, int fromNode,
             int toNode) -> bool
@@ -1377,8 +1740,19 @@ namespace easypad
         };
         for (std::size_t k = 0; k < validEdges.size(); ++k)
         {
-            const MermaidEdge& edge = chart.edges[validEdges[k]];
+            const std::size_t edgeIndex = validEdges[k];
+            const MermaidEdge& edge = chart.edges[edgeIndex];
             MermaidLayoutEdge& geom = layout.edges[k];
+            // 回边从节点侧面绕行，避免向上穿越前驱节点。
+            if (feedbackEdge[edgeIndex])
+            {
+                MermaidLayoutEdge routed;
+                if (sideRoute(edge.from, edge.to, routed))
+                {
+                    geom = routed;
+                    continue;
+                }
+            }
             if (!hitsObstacle(geom, edge.from, edge.to))
             {
                 continue;
@@ -1411,17 +1785,22 @@ namespace easypad
                 }
                 if (!hitsObstacle(geom, edge.from, edge.to))
                 {
-                    geom.labelX = (geom.x1 + 3.0f * geom.control1X
-                        + 3.0f * geom.control2X + geom.x2) * 0.125f;
-                    geom.labelY = (geom.y1 + 3.0f * geom.control1Y
-                        + 3.0f * geom.control2Y + geom.y2) * 0.125f;
+                    updateLabelAnchor(geom);
                     avoided = true;
                     break;
                 }
             }
             if (!avoided)
             {
-                geom = original;
+                MermaidLayoutEdge routed;
+                if (sideRoute(edge.from, edge.to, routed))
+                {
+                    geom = routed;
+                }
+                else
+                {
+                    geom = original;
+                }
             }
         }
 
@@ -1479,59 +1858,81 @@ namespace easypad
             subLayouts.push_back(std::move(subLayout));
         }
 
-        if (!subLayouts.empty())
+        // 全局归一化：节点、子图框、连线控制点与标签都纳入边界，侧旁路可能产生负坐标。
+        float contentMinX = 0.0f;
+        float contentMinY = 0.0f;
+        float contentMaxX = totalWidth;
+        float contentMaxY = totalHeight;
+        const auto includeX = [&](float value)
         {
-            float minX = 0.0f;
-            float minY = 0.0f;
-            for (const MermaidLayoutNode& node : placed)
-            {
-                minX = std::min(minX, node.x);
-                minY = std::min(minY, node.y);
-            }
-            for (const MermaidLayoutSubgraph& subLayout : subLayouts)
-            {
-                minX = std::min(minX, subLayout.x);
-                minY = std::min(minY, subLayout.y);
-            }
-            const float shiftX = minX < 0.0f ? -minX : 0.0f;
-            const float shiftY = minY < 0.0f ? -minY : 0.0f;
-            if (shiftX > 0.0f || shiftY > 0.0f)
-            {
-                for (MermaidLayoutNode& node : placed)
-                {
-                    node.x += shiftX;
-                    node.y += shiftY;
-                }
-                for (MermaidLayoutEdge& edge : layout.edges)
-                {
-                    edge.x1 += shiftX;
-                    edge.y1 += shiftY;
-                    edge.x2 += shiftX;
-                    edge.y2 += shiftY;
-                    // 贝塞尔控制点必须与端点同步平移，否则连线会相对节点扭曲偏移。
-                    edge.control1X += shiftX;
-                    edge.control1Y += shiftY;
-                    edge.control2X += shiftX;
-                    edge.control2Y += shiftY;
-                    edge.labelX += shiftX;
-                    edge.labelY += shiftY;
-                }
-                for (MermaidLayoutSubgraph& subLayout : subLayouts)
-                {
-                    subLayout.x += shiftX;
-                    subLayout.y += shiftY;
-                }
-                totalWidth += shiftX;
-                totalHeight += shiftY;
-            }
-            for (const MermaidLayoutSubgraph& subLayout : subLayouts)
-            {
-                totalWidth = std::max(totalWidth, subLayout.x + subLayout.width);
-                totalHeight = std::max(totalHeight, subLayout.y + subLayout.height);
-            }
-            totalWidth += 6.0f;
-            totalHeight += 6.0f;
+            contentMinX = std::min(contentMinX, value);
+            contentMaxX = std::max(contentMaxX, value);
+        };
+        const auto includeY = [&](float value)
+        {
+            contentMinY = std::min(contentMinY, value);
+            contentMaxY = std::max(contentMaxY, value);
+        };
+        for (const MermaidLayoutNode& node : placed)
+        {
+            includeX(node.x);
+            includeX(node.x + node.width);
+            includeY(node.y);
+            includeY(node.y + node.height);
         }
+        for (const MermaidLayoutSubgraph& subLayout : subLayouts)
+        {
+            includeX(subLayout.x);
+            includeX(subLayout.x + subLayout.width);
+            includeY(subLayout.y);
+            includeY(subLayout.y + subLayout.height);
+        }
+        for (const MermaidLayoutEdge& edge : layout.edges)
+        {
+            includeX(edge.x1);
+            includeX(edge.x2);
+            includeX(edge.control1X);
+            includeX(edge.control2X);
+            includeX(edge.labelX - 18.0f);
+            includeX(edge.labelX + 18.0f);
+            includeY(edge.y1);
+            includeY(edge.y2);
+            includeY(edge.control1Y);
+            includeY(edge.control2Y);
+            includeY(edge.labelY - 18.0f);
+            includeY(edge.labelY + 18.0f);
+        }
+        const float shiftX = contentMinX < 0.0f ? -contentMinX : 0.0f;
+        const float shiftY = contentMinY < 0.0f ? -contentMinY : 0.0f;
+        if (shiftX > 0.0f || shiftY > 0.0f)
+        {
+            for (MermaidLayoutNode& node : placed)
+            {
+                node.x += shiftX;
+                node.y += shiftY;
+            }
+            for (MermaidLayoutEdge& edge : layout.edges)
+            {
+                edge.x1 += shiftX;
+                edge.y1 += shiftY;
+                edge.x2 += shiftX;
+                edge.y2 += shiftY;
+                // 贝塞尔控制点必须与端点同步平移，否则连线会相对节点扭曲偏移。
+                edge.control1X += shiftX;
+                edge.control1Y += shiftY;
+                edge.control2X += shiftX;
+                edge.control2Y += shiftY;
+                edge.labelX += shiftX;
+                edge.labelY += shiftY;
+            }
+            for (MermaidLayoutSubgraph& subLayout : subLayouts)
+            {
+                subLayout.x += shiftX;
+                subLayout.y += shiftY;
+            }
+        }
+        totalWidth = contentMaxX + shiftX + 6.0f;
+        totalHeight = contentMaxY + shiftY + 6.0f;
         layout.width = totalWidth;
         layout.height = totalHeight;
         // 节点布局在子图归一化平移完成后回写，确保节点与连线、分组框处于同一坐标系。

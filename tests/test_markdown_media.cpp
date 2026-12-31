@@ -781,3 +781,185 @@ TEST_CASE("Mermaid 插入模板经 Markdown 预览后可校验和布局", "[mark
     CHECK_FALSE(validateMermaidSource("gantt\nA :after unknown, 4d").valid);
     CHECK_FALSE(validateMermaidSource("classDiagram\nclass Foo {").valid);
 }
+
+TEST_CASE("Mermaid 流程图：子图与回边布局不穿节点且不串框", "[markdown][mermaid][layout]")
+{
+    using namespace easypad;
+
+    const std::string src =
+        "flowchart TD\n"
+        "    StartNode([开始]) --> Input[/读取原始数据/]\n"
+        "    Input --> Validate[校验数据格式]\n"
+        "    Validate --> Valid{数据是否有效}\n"
+        "    Valid -->|是| Init[初始化任务]\n"
+        "    Valid -->|否| LogError[记录错误日志]\n"
+        "    LogError --> Retry{是否重试}\n"
+        "    Retry -->|是| Input\n"
+        "    Retry -->|否| EndNode([结束])\n"
+        "    subgraph CoreFlow [核心处理子流程]\n"
+        "        direction TB\n"
+        "        Init --> StepA[执行第一步处理]\n"
+        "        StepA --> StepB[执行第二步处理]\n"
+        "        StepB --> Check{结果是否达标}\n"
+        "        Check -->|是| Merge((汇总结果))\n"
+        "        Check -->|否| Adjust[调整参数]\n"
+        "        Adjust --> StepA\n"
+        "    end\n"
+        "    Merge --> Save[保存并输出结果]\n"
+        "    Save --> EndNode\n";
+    MermaidFlowchart chart;
+    REQUIRE(parseMermaidFlowchart(src, chart));
+    const MermaidLayout layout = layoutMermaidFlowchart(chart, 720.0f, 16.0f);
+    REQUIRE(layout.nodes.size() == chart.nodes.size());
+    REQUIRE(layout.edges.size() == chart.edges.size());
+    REQUIRE(layout.subgraphs.size() == 1);
+
+    const auto nodeOf = [&](const char* id) -> int
+    {
+        for (std::size_t i = 0; i < chart.nodes.size(); ++i)
+        {
+            if (chart.nodes[i].id == id)
+            {
+                return static_cast<int>(i);
+            }
+        }
+        return -1;
+    };
+    const auto centerY = [&](const char* id) -> float
+    {
+        const int index = nodeOf(id);
+        REQUIRE(index >= 0);
+        const MermaidLayoutNode& node = layout.nodes[static_cast<std::size_t>(index)];
+        return node.y + node.height * 0.5f;
+    };
+
+    // 分组框只包裹成员节点；记录错误日志 / 是否重试等外部节点应被推到框外。
+    const MermaidLayoutSubgraph& box = layout.subgraphs[0];
+    std::vector<bool> member(chart.nodes.size(), false);
+    for (const int index : chart.subgraphs[0].nodes)
+    {
+        member[static_cast<std::size_t>(index)] = true;
+        const MermaidLayoutNode& node = layout.nodes[static_cast<std::size_t>(index)];
+        CHECK(node.x >= box.x);
+        CHECK(node.y >= box.y);
+        CHECK(node.x + node.width <= box.x + box.width + 0.01f);
+        CHECK(node.y + node.height <= box.y + box.height + 0.01f);
+    }
+    for (std::size_t i = 0; i < layout.nodes.size(); ++i)
+    {
+        if (member[i])
+        {
+            continue;
+        }
+        const MermaidLayoutNode& node = layout.nodes[i];
+        const bool overlapX = node.x < box.x + box.width && node.x + node.width > box.x;
+        const bool overlapY = node.y < box.y + box.height && node.y + node.height > box.y;
+        CHECK_FALSE((overlapX && overlapY));
+    }
+
+    // 主链路与分支应逐层向下，回边不会把节点压平或甩到底部。
+    CHECK(centerY("StartNode") < centerY("Input"));
+    CHECK(centerY("Input") < centerY("Validate"));
+    CHECK(centerY("Validate") < centerY("Valid"));
+    CHECK(centerY("Valid") < centerY("Init"));
+    CHECK(centerY("Valid") < centerY("LogError"));
+    CHECK(centerY("LogError") < centerY("Retry"));
+    CHECK(centerY("Init") < centerY("StepA"));
+    CHECK(centerY("StepA") < centerY("StepB"));
+    CHECK(centerY("StepB") < centerY("Check"));
+    CHECK(centerY("Check") < centerY("Merge"));
+    CHECK(centerY("Check") < centerY("Adjust"));
+    CHECK(centerY("Merge") < centerY("Save"));
+    CHECK(centerY("Save") < centerY("EndNode"));
+
+    const auto onNodeBoundary = [](MermaidNodeShape shape, const MermaidLayoutNode& node,
+        float px, float py)
+    {
+        const float cx = node.x + node.width * 0.5f;
+        const float cy = node.y + node.height * 0.5f;
+        const float hw = std::max(0.01f, node.width * 0.5f);
+        const float hh = std::max(0.01f, node.height * 0.5f);
+        const float dx = std::abs(px - cx);
+        const float dy = std::abs(py - cy);
+        if (dx > hw + 0.75f || dy > hh + 0.75f)
+        {
+            return false;
+        }
+        if (shape == MermaidNodeShape::DIAMOND)
+        {
+            return std::abs(dx / hw + dy / hh - 1.0f) < 0.03f;
+        }
+        if (shape == MermaidNodeShape::CIRCLE)
+        {
+            return std::abs((dx / hw) * (dx / hw) + (dy / hh) * (dy / hh) - 1.0f) < 0.05f;
+        }
+        return std::min(hw - dx, hh - dy) <= 0.75f;
+    };
+
+    for (std::size_t i = 0; i < layout.edges.size(); ++i)
+    {
+        const MermaidEdge& edge = chart.edges[i];
+        const MermaidLayoutEdge& geom = layout.edges[i];
+        const MermaidLayoutNode& sourceNode = layout.nodes[static_cast<std::size_t>(edge.from)];
+        const MermaidLayoutNode& targetNode = layout.nodes[static_cast<std::size_t>(edge.to)];
+        CHECK(onNodeBoundary(chart.nodes[static_cast<std::size_t>(edge.from)].shape,
+            sourceNode, geom.x1, geom.y1));
+        CHECK(onNodeBoundary(chart.nodes[static_cast<std::size_t>(edge.to)].shape,
+            targetNode, geom.x2, geom.y2));
+        const float midX = (geom.x1 + 3.0f * geom.control1X + 3.0f * geom.control2X
+            + geom.x2) * 0.125f;
+        const float midY = (geom.y1 + 3.0f * geom.control1Y + 3.0f * geom.control2Y
+            + geom.y2) * 0.125f;
+        CHECK(geom.labelX == Approx(midX).margin(0.05f));
+        CHECK(geom.labelY == Approx(midY).margin(0.05f));
+
+        // 连线采样不可穿过非端点节点。
+        for (int step = 1; step < 40; ++step)
+        {
+            const float t = static_cast<float>(step) / 40.0f;
+            const float u = 1.0f - t;
+            const float px = u * u * u * geom.x1 + 3.0f * u * u * t * geom.control1X
+                + 3.0f * u * t * t * geom.control2X + t * t * t * geom.x2;
+            const float py = u * u * u * geom.y1 + 3.0f * u * u * t * geom.control1Y
+                + 3.0f * u * t * t * geom.control2Y + t * t * t * geom.y2;
+            for (int node = 0; node < static_cast<int>(layout.nodes.size()); ++node)
+            {
+                if (node == edge.from || node == edge.to)
+                {
+                    continue;
+                }
+                const MermaidLayoutNode& boxNode = layout.nodes[static_cast<std::size_t>(node)];
+                const bool inside = px > boxNode.x + 3.0f
+                    && px < boxNode.x + boxNode.width - 3.0f
+                    && py > boxNode.y + 3.0f
+                    && py < boxNode.y + boxNode.height - 3.0f;
+                CHECK_FALSE(inside);
+            }
+        }
+    }
+
+    // 回边与跨层长边应走节点外侧旁路，控制点位于端点列之外。
+    const auto edgeGeometry = [&](const char* fromId, const char* toId) -> const MermaidLayoutEdge*
+    {
+        for (std::size_t i = 0; i < chart.edges.size(); ++i)
+        {
+            if (chart.edges[i].from == nodeOf(fromId) && chart.edges[i].to == nodeOf(toId))
+            {
+                return &layout.edges[i];
+            }
+        }
+        return nullptr;
+    };
+    const MermaidLayoutEdge* retryInput = edgeGeometry("Retry", "Input");
+    REQUIRE(retryInput != nullptr);
+    CHECK(retryInput->control1X <= layout.nodes[static_cast<std::size_t>(nodeOf("Retry"))].x + 0.01f);
+    CHECK(retryInput->control2X <= layout.nodes[static_cast<std::size_t>(nodeOf("Input"))].x + 0.01f);
+    const MermaidLayoutEdge* adjustStep = edgeGeometry("Adjust", "StepA");
+    REQUIRE(adjustStep != nullptr);
+    CHECK(adjustStep->control1X <= layout.nodes[static_cast<std::size_t>(nodeOf("Adjust"))].x + 0.01f);
+    CHECK(adjustStep->control2X <= layout.nodes[static_cast<std::size_t>(nodeOf("StepA"))].x + 0.01f);
+    const MermaidLayoutEdge* retryEnd = edgeGeometry("Retry", "EndNode");
+    REQUIRE(retryEnd != nullptr);
+    CHECK(retryEnd->control1X <= layout.nodes[static_cast<std::size_t>(nodeOf("Retry"))].x + 0.01f);
+    CHECK(retryEnd->control2X <= layout.nodes[static_cast<std::size_t>(nodeOf("EndNode"))].x + 0.01f);
+}
