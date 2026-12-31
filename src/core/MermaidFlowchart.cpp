@@ -718,11 +718,14 @@ namespace easypad
             nodeHeights[static_cast<std::size_t>(i)] = height;
         }
 
-        // 分层：按到汇点的最长路径反向分层，让跨层连线贴近后继而不是穿越中间层
+        // 分层：先按 DFS 标记回边打破环路，再在剩余 DAG 上按到汇点的最长路径反向分层，
+        // 避免含环流程图（如重试回路）的分层距离被无限抬高导致节点挤在同一层。
         std::vector<int> distToSink(static_cast<std::size_t>(nodeCount), 0);
         std::vector<bool> connected(static_cast<std::size_t>(nodeCount), false);
-        for (const MermaidEdge& edge : chart.edges)
+        std::vector<std::vector<std::size_t>> outgoingEdges(static_cast<std::size_t>(nodeCount));
+        for (std::size_t i = 0; i < chart.edges.size(); ++i)
         {
+            const MermaidEdge& edge = chart.edges[i];
             if (edge.from < 0 || edge.from >= nodeCount || edge.to < 0 || edge.to >= nodeCount
                 || edge.from == edge.to)
             {
@@ -730,28 +733,41 @@ namespace easypad
             }
             connected[static_cast<std::size_t>(edge.from)] = true;
             connected[static_cast<std::size_t>(edge.to)] = true;
+            outgoingEdges[static_cast<std::size_t>(edge.from)].push_back(i);
         }
-        for (int pass = 0; pass < nodeCount; ++pass)
+        std::vector<unsigned char> visitState(static_cast<std::size_t>(nodeCount), 0);
+        std::vector<bool> feedbackEdge(chart.edges.size(), false);
+        const auto visit = [&](auto&& self, int node) -> void
         {
-            bool changed = false;
-            for (const MermaidEdge& edge : chart.edges)
+            visitState[static_cast<std::size_t>(node)] = 1;
+            for (const std::size_t edgeIndex : outgoingEdges[static_cast<std::size_t>(node)])
             {
-                if (edge.from < 0 || edge.from >= nodeCount || edge.to < 0 || edge.to >= nodeCount
-                    || edge.from == edge.to)
+                const MermaidEdge& edge = chart.edges[edgeIndex];
+                const int target = edge.to;
+                if (visitState[static_cast<std::size_t>(target)] == 1)
                 {
+                    // 指向当前递归栈中的祖先：回边，仅参与绘制不参与分层。
+                    feedbackEdge[edgeIndex] = true;
                     continue;
                 }
-                const int candidate = distToSink[static_cast<std::size_t>(edge.to)] + 1;
-                if (candidate < nodeCount
-                    && distToSink[static_cast<std::size_t>(edge.from)] < candidate)
+                if (visitState[static_cast<std::size_t>(target)] == 0)
                 {
-                    distToSink[static_cast<std::size_t>(edge.from)] = candidate;
-                    changed = true;
+                    self(self, target);
+                }
+                if (!feedbackEdge[edgeIndex])
+                {
+                    distToSink[static_cast<std::size_t>(node)] = std::max(
+                        distToSink[static_cast<std::size_t>(node)],
+                        distToSink[static_cast<std::size_t>(target)] + 1);
                 }
             }
-            if (!changed)
+            visitState[static_cast<std::size_t>(node)] = 2;
+        };
+        for (int node = 0; node < nodeCount; ++node)
+        {
+            if (visitState[static_cast<std::size_t>(node)] == 0)
             {
-                break;
+                visit(visit, node);
             }
         }
         int maxDist = 0;
@@ -986,9 +1002,11 @@ namespace easypad
                 {
                     float sum = 0.0f;
                     float weight = 0.0f;
-                    for (const MermaidEdge& edge : chart.edges)
+                    for (std::size_t edgeIndex = 0; edgeIndex < chart.edges.size(); ++edgeIndex)
                     {
-                        if (edge.from < 0 || edge.from >= nodeCount
+                        const MermaidEdge& edge = chart.edges[edgeIndex];
+                        if (feedbackEdge[edgeIndex]
+                            || edge.from < 0 || edge.from >= nodeCount
                             || edge.to < 0 || edge.to >= nodeCount || edge.from == edge.to)
                         {
                             continue;
@@ -1055,7 +1073,8 @@ namespace easypad
                 for (std::size_t i = 0; i < chart.edges.size(); ++i)
                 {
                     const MermaidEdge& a = chart.edges[i];
-                    if (a.from < 0 || a.from >= nodeCount || a.to < 0 || a.to >= nodeCount)
+                    if (feedbackEdge[i] || a.from < 0 || a.from >= nodeCount
+                        || a.to < 0 || a.to >= nodeCount)
                     {
                         continue;
                     }
@@ -1064,7 +1083,8 @@ namespace easypad
                     for (std::size_t j = i + 1; j < chart.edges.size(); ++j)
                     {
                         const MermaidEdge& b = chart.edges[j];
-                        if (b.from < 0 || b.from >= nodeCount || b.to < 0 || b.to >= nodeCount
+                        if (feedbackEdge[j] || b.from < 0 || b.from >= nodeCount
+                            || b.to < 0 || b.to >= nodeCount
                             || a.from == b.from || a.from == b.to || a.to == b.from
                             || a.to == b.to)
                         {
@@ -1166,7 +1186,6 @@ namespace easypad
 
         layout.width = totalWidth;
         layout.height = totalHeight;
-        layout.nodes = placed;
         layout.edges.reserve(chart.edges.size());
         const auto boundaryScale = [](MermaidNodeShape shape, const MermaidLayoutNode& geom,
             float dx, float dy) -> float
@@ -1489,6 +1508,11 @@ namespace easypad
                     edge.y1 += shiftY;
                     edge.x2 += shiftX;
                     edge.y2 += shiftY;
+                    // 贝塞尔控制点必须与端点同步平移，否则连线会相对节点扭曲偏移。
+                    edge.control1X += shiftX;
+                    edge.control1Y += shiftY;
+                    edge.control2X += shiftX;
+                    edge.control2Y += shiftY;
                     edge.labelX += shiftX;
                     edge.labelY += shiftY;
                 }
@@ -1510,6 +1534,8 @@ namespace easypad
         }
         layout.width = totalWidth;
         layout.height = totalHeight;
+        // 节点布局在子图归一化平移完成后回写，确保节点与连线、分组框处于同一坐标系。
+        layout.nodes = placed;
         layout.subgraphs = std::move(subLayouts);
         return layout;
     }

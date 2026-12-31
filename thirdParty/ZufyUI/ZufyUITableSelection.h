@@ -1,7 +1,45 @@
 #pragma once
 
+#include <utility>
+#include <vector>
+
 namespace ZufyUI
 {
+    /**
+     * @brief 把一条表格网格线标志展开为连续可见区间 [start, end)。
+     * @details flags 按行优先存放，offset 为起始下标，stride 为相邻单元的下标步长
+     *          （横线为 1，竖线为列数 + 1）。标志缺失时按整段可见处理；
+     *          合并单元格对应的位置标志为 0，会被拆分成两侧独立区间，内部不再残留线条。
+     */
+    inline std::vector<std::pair<int, int>> TableVisibleLineRuns(
+        const std::vector<unsigned char>& flags, int offset, int count, int stride = 1)
+    {
+        std::vector<std::pair<int, int>> runs;
+        if (count <= 0) return runs;
+        if (offset < 0 || stride <= 0
+            || offset + (count - 1) * stride >= static_cast<int>(flags.size()))
+        {
+            runs.emplace_back(0, count);
+            return runs;
+        }
+        int index = 0;
+        while (index < count)
+        {
+            if (!flags[static_cast<std::size_t>(offset + index * stride)])
+            {
+                ++index;
+                continue;
+            }
+            const int start = index;
+            while (index < count && flags[static_cast<std::size_t>(offset + index * stride)])
+            {
+                ++index;
+            }
+            runs.emplace_back(start, index);
+        }
+        return runs;
+    }
+
     /** @brief 预览表格的行/列选择；行只包含数据行，列包含整列。 */
     struct TableSelection
     {

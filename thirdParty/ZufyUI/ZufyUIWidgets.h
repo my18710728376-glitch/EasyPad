@@ -11117,20 +11117,29 @@ namespace ZufyUI {
                 ID2D1SolidColorBrush* lineBrush = BrushFor(rt, Argba(g.lineColor));
                 if (lineBrush) {
                     const int columns = (int)geo.xs.size() - 1;
-                    // 内部横线
+                    // 内部横线：按 horizontal 标志分段绘制，合并单元格内部不残留线条。
                     for (int r = 1; r < g.rowCount; ++r) {
                         const float y = floorf(geo.ys[(size_t)r]) + 0.5f;
-                        rt->DrawLine(D2D1::Point2F(geo.left, y),
-                            D2D1::Point2F(geo.right, y), lineBrush, g.lineWidth);
+                        for (const auto& run : TableVisibleLineRuns(g.horizontal, r * columns, columns)) {
+                            const float x0 = floorf(geo.xs[(size_t)run.first]) + 0.5f;
+                            const float x1 = floorf(geo.xs[(size_t)run.second]) + 0.5f;
+                            if (x1 > x0) {
+                                rt->DrawLine(D2D1::Point2F(x0, y), D2D1::Point2F(x1, y),
+                                    lineBrush, g.lineWidth);
+                            }
+                        }
                     }
-                    // 内部竖线
-                    for (int r = 0; r < g.rowCount; ++r) {
-                        const float y0 = geo.ys[(size_t)r];
-                        const float y1 = geo.ys[(size_t)r + 1];
-                        for (int c = 1; c < columns; ++c) {
-                            const float x = floorf(geo.xs[(size_t)c]) + 0.5f;
-                            rt->DrawLine(D2D1::Point2F(x, y0), D2D1::Point2F(x, y1),
-                                lineBrush, g.lineWidth);
+                    // 内部竖线：按 vertical 标志逐列分段绘制，合并单元格内部不残留线条。
+                    for (int c = 1; c < columns; ++c) {
+                        const float x = floorf(geo.xs[(size_t)c]) + 0.5f;
+                        for (const auto& run : TableVisibleLineRuns(
+                            g.vertical, c, g.rowCount, columns + 1)) {
+                            const float y0 = geo.ys[(size_t)run.first];
+                            const float y1 = geo.ys[(size_t)run.second];
+                            if (y1 > y0) {
+                                rt->DrawLine(D2D1::Point2F(x, y0), D2D1::Point2F(x, y1),
+                                    lineBrush, g.lineWidth);
+                            }
                         }
                     }
                     // 外框圆角

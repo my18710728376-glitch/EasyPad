@@ -924,27 +924,108 @@ namespace easypad
                 }
                 y += rowHeight;
             }
-            // 网格线
-            HPEN pen = CreatePen(PS_SOLID, 1, RgbOf(kBorderColor));
-            HPEN oldPen = static_cast<HPEN>(SelectObject(hdc, pen));
-            int lineY = top;
-            for (int r = 0; r <= table.rows; ++r)
+            // 网格线：按合并归属逐段绘制，合并单元格内部不画线。
+            const int rows = table.rows;
+            const int cols = table.cols;
+            std::vector<int> owner(static_cast<std::size_t>(rows * cols), -1);
+            int nextOwner = 0;
+            for (int r = 0; r < rows; ++r)
             {
-                MoveToEx(hdc, contentLeft, lineY, nullptr);
-                LineTo(hdc, contentLeft + table.width, lineY);
-                if (r < table.rows)
+                for (int c = 0; c < cols; ++c)
                 {
-                    lineY += table.rowHeights[static_cast<std::size_t>(r)];
+                    const std::size_t index = static_cast<std::size_t>(r * cols + c);
+                    if (owner[index] >= 0)
+                    {
+                        continue;
+                    }
+                    const PrintTableLayout::Cell& cell = table.cells[index];
+                    const int hspan = cell.covered ? 1 : std::max(1, cell.hspan);
+                    const int vspan = cell.covered ? 1 : std::max(1, cell.vspan);
+                    const int id = nextOwner++;
+                    for (int rr = r; rr < std::min(rows, r + vspan); ++rr)
+                    {
+                        for (int cc = c; cc < std::min(cols, c + hspan); ++cc)
+                        {
+                            owner[static_cast<std::size_t>(rr * cols + cc)] = id;
+                        }
+                    }
                 }
             }
-            int lineX = contentLeft;
-            for (int c = 0; c <= table.cols; ++c)
+            std::vector<int> columnX(static_cast<std::size_t>(cols + 1), 0);
+            std::vector<int> rowY(static_cast<std::size_t>(rows + 1), 0);
+            for (int c = 0; c < cols; ++c)
             {
-                MoveToEx(hdc, lineX, top, nullptr);
-                LineTo(hdc, lineX, top + table.height);
-                if (c < table.cols)
+                columnX[static_cast<std::size_t>(c) + 1] = columnX[static_cast<std::size_t>(c)]
+                    + table.colWidths[static_cast<std::size_t>(c)];
+            }
+            for (int r = 0; r < rows; ++r)
+            {
+                rowY[static_cast<std::size_t>(r) + 1] = rowY[static_cast<std::size_t>(r)]
+                    + table.rowHeights[static_cast<std::size_t>(r)];
+            }
+            HPEN pen = CreatePen(PS_SOLID, 1, RgbOf(kBorderColor));
+            HPEN oldPen = static_cast<HPEN>(SelectObject(hdc, pen));
+            const auto drawHorizontal = [&](int r, int firstColumn, int endColumn)
+            {
+                const int y = top + rowY[static_cast<std::size_t>(r)];
+                MoveToEx(hdc, contentLeft + columnX[static_cast<std::size_t>(firstColumn)], y,
+                    nullptr);
+                LineTo(hdc, contentLeft + columnX[static_cast<std::size_t>(endColumn)], y);
+            };
+            const auto drawVertical = [&](int c, int firstRow, int endRow)
+            {
+                const int x = contentLeft + columnX[static_cast<std::size_t>(c)];
+                MoveToEx(hdc, x, top + rowY[static_cast<std::size_t>(firstRow)], nullptr);
+                LineTo(hdc, x, top + rowY[static_cast<std::size_t>(endRow)]);
+            };
+            for (int r = 0; r <= rows; ++r)
+            {
+                if (r == 0 || r == rows)
                 {
-                    lineX += table.colWidths[static_cast<std::size_t>(c)];
+                    drawHorizontal(r, 0, cols);
+                    continue;
+                }
+                for (int c = 0; c < cols;)
+                {
+                    const bool visible = owner[static_cast<std::size_t>((r - 1) * cols + c)]
+                        != owner[static_cast<std::size_t>(r * cols + c)];
+                    if (!visible)
+                    {
+                        ++c;
+                        continue;
+                    }
+                    const int start = c;
+                    while (c < cols && owner[static_cast<std::size_t>((r - 1) * cols + c)]
+                        != owner[static_cast<std::size_t>(r * cols + c)])
+                    {
+                        ++c;
+                    }
+                    drawHorizontal(r, start, c);
+                }
+            }
+            for (int c = 0; c <= cols; ++c)
+            {
+                if (c == 0 || c == cols)
+                {
+                    drawVertical(c, 0, rows);
+                    continue;
+                }
+                for (int r = 0; r < rows;)
+                {
+                    const bool visible = owner[static_cast<std::size_t>(r * cols + c - 1)]
+                        != owner[static_cast<std::size_t>(r * cols + c)];
+                    if (!visible)
+                    {
+                        ++r;
+                        continue;
+                    }
+                    const int start = r;
+                    while (r < rows && owner[static_cast<std::size_t>(r * cols + c - 1)]
+                        != owner[static_cast<std::size_t>(r * cols + c)])
+                    {
+                        ++r;
+                    }
+                    drawVertical(c, start, r);
                 }
             }
             SelectObject(hdc, oldPen);

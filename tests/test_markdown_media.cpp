@@ -249,6 +249,75 @@ TEST_CASE("Mermaid 子图：解析分组框、布局包围盒与校验器注释/
         CHECK(node.y + node.height <= sub.y + sub.height + 0.01f);
     }
 
+    // 回归：子图归一化平移后，节点、连线端点、控制点与标签必须处于同一坐标系。
+    {
+        const std::string shiftedSource =
+            "flowchart TD\n"
+            "  Start([开始]) --> A[执行]\n"
+            "  subgraph Core [核心处理]\n"
+            "    direction TB\n"
+            "    A --> B[校验]\n"
+            "    B --> C[汇总]\n"
+            "  end\n"
+            "  C --> End([结束])\n";
+        MermaidFlowchart shifted;
+        REQUIRE(parseMermaidFlowchart(shiftedSource, shifted));
+        const float fontSize = 16.0f;
+        const MermaidLayout shiftedLayout = layoutMermaidFlowchart(shifted, 520.0f, fontSize);
+        REQUIRE(shiftedLayout.subgraphs.size() == 1);
+        const MermaidLayoutSubgraph& box = shiftedLayout.subgraphs[0];
+        for (const int nodeIndex : shifted.subgraphs[0].nodes)
+        {
+            const MermaidLayoutNode& node = shiftedLayout.nodes[static_cast<std::size_t>(nodeIndex)];
+            // 成员节点应让开分组框顶部的标题区，并保留左右内边距
+            CHECK(node.y >= box.y + fontSize * 1.4f);
+            CHECK(node.x >= box.x + 8.0f);
+            CHECK(node.x + node.width <= box.x + box.width - 8.0f + 0.01f);
+        }
+        const auto onNodeBoundary = [](MermaidNodeShape shape, const MermaidLayoutNode& node,
+            float px, float py)
+        {
+            const float cx = node.x + node.width * 0.5f;
+            const float cy = node.y + node.height * 0.5f;
+            const float hw = std::max(0.01f, node.width * 0.5f);
+            const float hh = std::max(0.01f, node.height * 0.5f);
+            const float dx = std::abs(px - cx);
+            const float dy = std::abs(py - cy);
+            if (dx > hw + 0.75f || dy > hh + 0.75f)
+            {
+                return false;
+            }
+            if (shape == MermaidNodeShape::DIAMOND)
+            {
+                return std::abs(dx / hw + dy / hh - 1.0f) < 0.03f;
+            }
+            if (shape == MermaidNodeShape::CIRCLE)
+            {
+                return std::abs((dx / hw) * (dx / hw) + (dy / hh) * (dy / hh) - 1.0f) < 0.05f;
+            }
+            return std::min(hw - dx, hh - dy) <= 0.75f;
+        };
+        REQUIRE(shiftedLayout.edges.size() == shifted.edges.size());
+        for (std::size_t i = 0; i < shifted.edges.size(); ++i)
+        {
+            const MermaidEdge& edge = shifted.edges[i];
+            const MermaidLayoutEdge& geom = shiftedLayout.edges[i];
+            const MermaidLayoutNode& sourceNode = shiftedLayout.nodes[static_cast<std::size_t>(edge.from)];
+            const MermaidLayoutNode& targetNode = shiftedLayout.nodes[static_cast<std::size_t>(edge.to)];
+            CHECK(onNodeBoundary(shifted.nodes[static_cast<std::size_t>(edge.from)].shape,
+                sourceNode, geom.x1, geom.y1));
+            CHECK(onNodeBoundary(shifted.nodes[static_cast<std::size_t>(edge.to)].shape,
+                targetNode, geom.x2, geom.y2));
+            // 标签锚点应与控制点形成的贝塞尔曲线中点一致（控制点未被平移时会错位）
+            const float midX = (geom.x1 + 3.0f * geom.control1X + 3.0f * geom.control2X
+                + geom.x2) * 0.125f;
+            const float midY = (geom.y1 + 3.0f * geom.control1Y + 3.0f * geom.control2Y
+                + geom.y2) * 0.125f;
+            CHECK(geom.labelX == Approx(midX).margin(0.05f));
+            CHECK(geom.labelY == Approx(midY).margin(0.05f));
+        }
+    }
+
     const MermaidValidationResult commentQuote = validateMermaidSource(
         "flowchart TD\n    %% 注释包含 \" 引号\n    A --> B\n");
     CHECK(commentQuote.valid);
@@ -262,6 +331,61 @@ TEST_CASE("Mermaid 子图：解析分组框、布局包围盒与校验器注释/
         "flowchart TD\n    A[\"未闭合] --> B\n");
     CHECK_FALSE(realBroken.valid);
     CHECK(realBroken.message.find(L"引号未闭合") != std::wstring::npos);
+}
+
+TEST_CASE("Mermaid 流程图：含重试回边时分层不塌陷", "[markdown][mermaid][layout]")
+{
+    using namespace easypad;
+
+    const std::string source =
+        "flowchart TD\n"
+        "  Start([开始]) --> A[读取原始数据]\n"
+        "  A --> B{数据是否有效}\n"
+        "  B -->|是| C[执行处理]\n"
+        "  B -->|否| D[记录错误日志]\n"
+        "  D --> E{是否重试}\n"
+        "  E -->|是| A\n"
+        "  E -->|否| F[结束]\n"
+        "  C --> F\n";
+    MermaidFlowchart chart;
+    REQUIRE(parseMermaidFlowchart(source, chart));
+    const MermaidLayout layout = layoutMermaidFlowchart(chart, 640.0f, 16.0f);
+    REQUIRE(layout.nodes.size() == chart.nodes.size());
+
+    const auto centerY = [&](const char* id)
+    {
+        for (std::size_t i = 0; i < chart.nodes.size(); ++i)
+        {
+            if (chart.nodes[i].id == id)
+            {
+                return layout.nodes[i].y + layout.nodes[i].height * 0.5f;
+            }
+        }
+        return -1.0f;
+    };
+    // 主链路应逐层向下排列；回边 E --> A 不应把各层压平到同一行。
+    CHECK(centerY("Start") < centerY("A"));
+    CHECK(centerY("A") < centerY("B"));
+    CHECK(centerY("B") < centerY("C"));
+    CHECK(centerY("B") < centerY("D"));
+    CHECK(centerY("D") < centerY("E"));
+    CHECK(centerY("E") < centerY("F"));
+    CHECK(centerY("C") < centerY("F"));
+    // 回边仍需真实连回目标节点：端点应落在来源与目标节点边界上。
+    REQUIRE(layout.edges.size() == chart.edges.size());
+    for (std::size_t i = 0; i < chart.edges.size(); ++i)
+    {
+        const MermaidEdge& edge = chart.edges[i];
+        const MermaidLayoutEdge& geom = layout.edges[i];
+        const MermaidLayoutNode& from = layout.nodes[static_cast<std::size_t>(edge.from)];
+        const MermaidLayoutNode& to = layout.nodes[static_cast<std::size_t>(edge.to)];
+        const bool fromInside = geom.x1 >= from.x - 0.75f && geom.x1 <= from.x + from.width + 0.75f
+            && geom.y1 >= from.y - 0.75f && geom.y1 <= from.y + from.height + 0.75f;
+        const bool toInside = geom.x2 >= to.x - 0.75f && geom.x2 <= to.x + to.width + 0.75f
+            && geom.y2 >= to.y - 0.75f && geom.y2 <= to.y + to.height + 0.75f;
+        CHECK(fromInside);
+        CHECK(toInside);
+    }
 }
 
 TEST_CASE("数学公式：预览保留原始 LaTeX 供排版引擎使用", "[markdown][math]")

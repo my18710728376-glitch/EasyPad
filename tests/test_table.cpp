@@ -621,6 +621,61 @@ TEST_CASE("表格实时编辑：权限判定、单元格规范化与网格写回
     CHECK(foundUpdated);
 }
 
+TEST_CASE("预览表格：合并单元格内部不残留边框线", "[table][markdown]")
+{
+    using namespace easypad;
+    using namespace ZufyUI;
+
+    const std::string markdown =
+        "| 合并区域" + horizontalSpanMarker() + " |  | 对齐示例 |\n"
+        "| --- | --- | --- |\n"
+        "| 横向合并跨两列" + horizontalSpanMarker() + " |  | 100.00 |\n"
+        "| 纵向合并跨两行" + verticalSpanMarker() + " | 居中内容 | 200.00 |\n"
+        "|  | 续行内容 | 300.00 |\n";
+    const PreviewDocument document = buildMarkdownPreview(markdown);
+    REQUIRE(document.tables.size() == 1);
+    const PreviewTableGrid& grid = document.tables.front();
+    REQUIRE(grid.rowCount == 4);
+    REQUIRE(grid.columnCount == 3);
+    REQUIRE(grid.vertical.size() == static_cast<std::size_t>(grid.rowCount * 4));
+    REQUIRE(grid.horizontal.size() == static_cast<std::size_t>(5 * grid.columnCount));
+
+    // 第 1 列右侧竖线：表头与第 1 条数据行横向合并后隐藏，其余数据行保留为连续线段。
+    const std::vector<std::pair<int, int>> mergedVertical =
+        TableVisibleLineRuns(grid.vertical, 1, grid.rowCount, grid.columnCount + 1);
+    REQUIRE(mergedVertical.size() == 1);
+    CHECK(mergedVertical[0].first == 2);
+    CHECK(mergedVertical[0].second == 4);
+
+    // 未合并的列边界保持整列贯通。
+    const std::vector<std::pair<int, int>> intactVertical =
+        TableVisibleLineRuns(grid.vertical, 2, grid.rowCount, grid.columnCount + 1);
+    REQUIRE(intactVertical.size() == 1);
+    CHECK(intactVertical[0].first == 0);
+    CHECK(intactVertical[0].second == 4);
+
+    // 纵向合并单元格所在行之间的横线：合并列隐藏，仅保留右侧两列。
+    const std::vector<std::pair<int, int>> mergedHorizontal =
+        TableVisibleLineRuns(grid.horizontal, 3 * grid.columnCount, grid.columnCount);
+    REQUIRE(mergedHorizontal.size() == 1);
+    CHECK(mergedHorizontal[0].first == 1);
+    CHECK(mergedHorizontal[0].second == 3);
+
+    // 未合并的行边界保持整行贯通。
+    const std::vector<std::pair<int, int>> intactHorizontal =
+        TableVisibleLineRuns(grid.horizontal, 1 * grid.columnCount, grid.columnCount);
+    REQUIRE(intactHorizontal.size() == 1);
+    CHECK(intactHorizontal[0].first == 0);
+    CHECK(intactHorizontal[0].second == 3);
+
+    // 未提供网格标志时按整段可见处理，兼容旧调用方。
+    const std::vector<std::pair<int, int>> fallback =
+        TableVisibleLineRuns({}, 0, 4);
+    REQUIRE(fallback.size() == 1);
+    CHECK(fallback[0].first == 0);
+    CHECK(fallback[0].second == 4);
+}
+
 TEST_CASE("Markdown table at EOF has one editable landing line in live preview", "[markdown][table]")
 {
     using namespace easypad;
