@@ -386,10 +386,18 @@ namespace easypad
     {
         for (const MarkdownMermaidRange& block : scanMermaidBlocks(markdown))
         {
-            if (caret >= block.start && caret <= block.end)
+            // 已闭合代码块的 end 指向关闭围栏下一行的起点；该位置属于后续内容，
+            // 若用 <= 判断会把相邻图表或紧接图表下方的新行误判为上一个代码块。
+            const bool inside = caret >= block.start
+                && (caret < block.end || (!block.closed && caret <= block.end));
+            if (inside)
             {
                 out = block;
                 return true;
+            }
+            if (caret < block.start)
+            {
+                break;
             }
         }
         return false;

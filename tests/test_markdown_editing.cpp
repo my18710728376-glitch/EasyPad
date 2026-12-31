@@ -428,6 +428,88 @@ TEST_CASE("Markdown 对象编辑：公式与 Mermaid 范围可定位并精确重
     CHECK((!rebuilt.empty() && rebuilt.back() == '\n'));
 }
 
+TEST_CASE("Markdown 对象编辑：多 Mermaid 图表边界定位与点击目标准确", "[markdown][editor]")
+{
+    using namespace easypad;
+
+    // 连续插入多个图表时围栏块可能紧邻（无空行）：前一块的 end 就是后一块的 start。
+    const std::string adjacent =
+        "```mermaid\n"
+        "flowchart LR\n"
+        "    A1[第一图] --> B1[结束]\n"
+        "```\n"
+        "```mermaid\n"
+        "sequenceDiagram\n"
+        "    participant U as 用户\n"
+        "    participant S as 系统\n"
+        "    U->>S: 请求一\n"
+        "```\n"
+        "```mermaid\n"
+        "classDiagram\n"
+        "    class Animal\n"
+        "    class Dog\n"
+        "    Animal <|-- Dog\n"
+        "```";
+    const std::vector<MarkdownMermaidRange> blocks = scanMermaidBlocks(adjacent);
+    REQUIRE(blocks.size() == 3);
+    CHECK(blocks[1].start == blocks[0].end);
+    CHECK(blocks[2].start == blocks[1].end);
+    CHECK(blocks[0].source.find("flowchart LR") != std::string::npos);
+    CHECK(blocks[1].source.find("sequenceDiagram") != std::string::npos);
+    CHECK(blocks[2].source.find("classDiagram") != std::string::npos);
+
+    // 预览模型的 sourceStart 应逐一命中各自图表，点击最后一个图表不能回落到前一个。
+    const PreviewDocument preview = buildMarkdownPreview(adjacent);
+    REQUIRE(preview.mermaid.size() == 3);
+    for (std::size_t i = 0; i < blocks.size(); ++i)
+    {
+        CHECK(preview.mermaid[i].sourceStart == blocks[i].start);
+        MarkdownMermaidRange hit;
+        REQUIRE(findMermaidBlockAt(adjacent, preview.mermaid[i].sourceStart, hit));
+        CHECK(hit.start == blocks[i].start);
+        CHECK(hit.end == blocks[i].end);
+        CHECK(hit.source == blocks[i].source);
+    }
+
+    // 编辑最后一个图表时重建范围只能替换它自身，前面两个图表和内容顺序保持不变。
+    MarkdownMermaidRange lastBlock;
+    REQUIRE(findMermaidBlockAt(adjacent, preview.mermaid[2].sourceStart, lastBlock));
+    CHECK(lastBlock.start == blocks[2].start);
+    const std::string newLastBlock = rebuildMermaidBlock(adjacent, lastBlock,
+        "classDiagram\n    class Cat");
+    const std::string rebuilt = adjacent.substr(0, lastBlock.start) + newLastBlock
+        + adjacent.substr(lastBlock.end);
+    CHECK(rebuilt.rfind("```mermaid\nflowchart LR", 0) == 0);
+    CHECK(rebuilt.find("sequenceDiagram") < rebuilt.find("classDiagram\n    class Cat"));
+    CHECK(rebuilt.find("classDiagram\n    class Cat") != std::string::npos);
+    CHECK(rebuilt.find("Animal <|-- Dog") == std::string::npos);
+
+    // 光标落在已闭合图表块之后的下一行行首时不应被识别为块内：
+    // 这正是插入新图表必须走“在光标处插入”而不是“编辑已有图表”的边界。
+    const std::string withNextLine = adjacent + "\n下一段内容";
+    const std::vector<MarkdownMermaidRange> nextLineBlocks = scanMermaidBlocks(withNextLine);
+    REQUIRE(nextLineBlocks.size() == 3);
+    const std::size_t nextLineStart = nextLineBlocks.back().end;
+    CHECK(nextLineStart == withNextLine.find("下一段内容"));
+    MarkdownMermaidRange afterBlock;
+    CHECK_FALSE(findMermaidBlockAt(withNextLine, nextLineStart, afterBlock));
+    // 在图表之间/之前的行首插入同样不会被误判。
+    const std::string betweenLine = "第一行\n```mermaid\nflowchart TD\n    A --> B\n```\n第二行";
+    const std::vector<MarkdownMermaidRange> betweenBlocks = scanMermaidBlocks(betweenLine);
+    REQUIRE(betweenBlocks.size() == 1);
+    CHECK_FALSE(findMermaidBlockAt(betweenLine, betweenLine.find("第二行"), afterBlock));
+    CHECK(betweenLine.find("第二行") == betweenBlocks[0].end);
+
+    // 未闭合围栏在文档末尾仍应视为块内，便于继续编辑。
+    const std::string unclosed = "```mermaid\nflowchart LR\n    A --> B";
+    const std::vector<MarkdownMermaidRange> unclosedBlocks = scanMermaidBlocks(unclosed);
+    REQUIRE(unclosedBlocks.size() == 1);
+    CHECK_FALSE(unclosedBlocks[0].closed);
+    MarkdownMermaidRange openHit;
+    REQUIRE(findMermaidBlockAt(unclosed, unclosed.size(), openHit));
+    CHECK(openHit.start == unclosedBlocks[0].start);
+}
+
 TEST_CASE("Markdown 对象编辑：公式与 Mermaid 语法校验提示", "[markdown][editor]")
 {
     using namespace easypad;
